@@ -1,9 +1,16 @@
 # Monorepo
 
-- Keep deployable applications in `apps/` and reusable libraries in `packages/`. Install from the repo root with the pinned Node and npm versions and the shared lockfile.
+- Keep deployable applications in `apps/` and reusable libraries in `packages/`.
 - Name packages for the capabilities they provide. Include a platform or provider in the name when the package’s contract depends on it.
-- Keep shared formatting, linting, and CLI dependencies at the root. Keep runtime configuration, routes, migrations, and deployment order with the owning apps.
+- Keep runtime configuration, routes, migrations, and deployment order with the owning apps.
 - Use `npm run check` for repository checks. Before releasing an app, run `npm run ready` and verify its production build. Select an app explicitly for local development or deployment.
+
+## Shared toolchain
+
+- Install from the repo root with the pinned Node and npm versions. Keep one root lockfile and let npm regenerate it when dependencies change. Keep shared tooling dependencies at the root and runtime dependencies in their consuming workspaces.
+- Inherit lint and formatting from the [root Vite+ configuration](vite.config.ts). Use app-local Vite configs for plugins, development, and builds. Keep lint warnings blocking and scope any rule exceptions to the code that needs them. Add workspaces that adopt Effect to the root Effect lint rule scope.
+- Extend [`tsconfig.base.json`](tsconfig.base.json) from workspace TypeScript configs. Keep file scope, runtime libraries, and binding types with the workspace that uses them.
+- Give independently deployed apps `build`, `deploy:dry-run`, and `deploy:prebuilt` scripts. The root release checks discover apps by `deploy:prebuilt`. Release supporting workspaces through the owning app’s scripts.
 
 ## Documentation
 
@@ -14,7 +21,7 @@
 
 ## App agent instructions
 
-Always read the linked `AGENTS.md` before working on an app.
+Always read the linked `AGENTS.md` before working on an app. When adding an app, add a row pointing to the instructions that apply to it.
 
 | App                      | Agent instructions                                   |
 | ------------------------ | ---------------------------------------------------- |
