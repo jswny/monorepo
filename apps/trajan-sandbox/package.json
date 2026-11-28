@@ -1,5 +1,5 @@
 {
-  "name": "@trajan/code-mode-sandbox",
+  "name": "@trajan/sandbox",
   "version": "0.1.0",
   "private": true,
   "type": "module",

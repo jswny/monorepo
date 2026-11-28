@@ -1,5 +1,5 @@
 import { bindings, defineConfig, exports } from "cf/config";
-import { sandboxWorker } from "../code-mode-sandbox/cloudflare.config.ts";
+import { sandboxWorker } from "../trajan-sandbox/cloudflare.config.ts";
 // oxlint-disable-next-line import/no-namespace -- The cf-worker namespace import preserves the typed Durable Object exports.
 import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
 
@@ -27,7 +27,7 @@ export default defineConfig(({ mode }) => {
       env: {
         AI: bindings.ai({ dev: { remote: true } }),
         BROWSER: bindings.browser({ dev: { remote: true } }),
-        CODE_MODE_SANDBOX: bindings.durableObject({
+        SANDBOX: bindings.durableObject({
           worker: sandboxWorker,
           exportName: "CodemodeSandbox",
         }),

@@ -8,7 +8,7 @@ const testsDir = import.meta.dirname;
 const workerTests = path.join(testsDir, "**/*.workers.test.ts");
 const sandboxOutput = path.resolve(
   testsDir,
-  "../../../code-mode-sandbox/.cloudflare/output/v1/workers/default",
+  "../../../trajan-sandbox/.cloudflare/output/v1/workers/default",
 );
 const sandboxBundle = path.join(sandboxOutput, "bundle");
 const sandbox = BuildOutputWorkerConfigSchema.parse(

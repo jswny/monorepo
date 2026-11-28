@@ -1416,7 +1416,7 @@ test("the SDK route restores the singleton chat from durable history", async () 
       bindings,
     );
   expect((await route(`/${ChatAgentPrefix}/trajan/elsewhere`)).status).toBe(404);
-  expect((await route(`/${ChatAgentPrefix}/code-mode-sandbox/${ChatName}`)).status).toBe(404);
+  expect((await route(`/${ChatAgentPrefix}/trajan-sandbox/${ChatName}`)).status).toBe(404);
   expect((await route(`${ChatLivePath}?name=elsewhere`)).status).toBe(404);
   expect((await route(ChatLivePath, "https://elsewhere.invalid")).status).toBe(403);
   const response = await route(`${ChatLivePath}?_pk=fixture-client`);

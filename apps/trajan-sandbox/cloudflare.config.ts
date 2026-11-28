@@ -3,7 +3,7 @@ import { defineConfig, defineWorker, exports } from "cf/config";
 import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
 
 export const sandboxWorker = defineWorker({
-  name: "trajan-code-mode",
+  name: "trajan-sandbox",
   entrypoint,
   compatibilityDate: "2026-11-16",
   workersDev: false,

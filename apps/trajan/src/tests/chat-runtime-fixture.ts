@@ -146,7 +146,7 @@ export class ChatTestObject extends TrajanChatObject {
   readonly #codeMode = createCodeModeFixture(
     this.#workspace,
     this.ctx.storage,
-    this.env.CODE_MODE_SANDBOX,
+    this.env.SANDBOX,
     (point, signal) => this.#pauseAt(point, signal),
   );
   readSettledTools(runId: string) {
@@ -200,7 +200,7 @@ export class ChatTestObject extends TrajanChatObject {
     const branch = faultBeforeCommit(git.branch, "during-replay-git");
     const scheduleTools = this.#scheduleTools;
     const schedule = faultBeforeCommit(scheduleTools.scheduleTurn, "during-replay-schedule");
-    return createChatExec(this.env.CODE_MODE_SANDBOX, storage, {
+    return createChatExec(this.env.SANDBOX, storage, {
       instructions: `${instructions}\n${scheduleInstructions}`,
       catalog: {
         "codemode:tools": {
@@ -1028,7 +1028,7 @@ sequenceDiagram
   workspaceTool(name: string, input: Schema.Json, recovering = false): Promise<string> {
     const runId = crypto.randomUUID();
     const { catalog, instructions } = workspaceToolset(this.#workspace);
-    const tools = createChatExec(this.env.CODE_MODE_SANDBOX, this.ctx.storage, {
+    const tools = createChatExec(this.env.SANDBOX, this.ctx.storage, {
       catalog: {
         ...catalog,
         "codemode:tools": { ...catalog["codemode:tools"], ...this.#scheduleTools },

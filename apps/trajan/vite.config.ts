@@ -11,7 +11,7 @@ import { defineConfig } from "vite-plus";
 // Pierre ships the SVGs in its tarball, outside the package's JS export map.
 const pierreIconAssets = fileURLToPath(new URL("../", import.meta.resolve("@pierre/icons")));
 const sandboxPath = fileURLToPath(
-  new URL("../code-mode-sandbox/cloudflare.config.ts", import.meta.url),
+  new URL("../trajan-sandbox/cloudflare.config.ts", import.meta.url),
 );
 
 async function sandboxWorker(mode: string) {

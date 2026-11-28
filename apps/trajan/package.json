@@ -6,12 +6,12 @@
   "type": "module",
   "scripts": {
     "dev": "cf dev",
-    "build": "npm run build -w @trajan/code-mode-sandbox && cf build --mode production",
+    "build": "npm run build -w @trajan/sandbox && cf build --mode production",
     "deploy": "npm run build && npm run deploy:prebuilt --",
-    "deploy:prebuilt": "sh -c 'env -u CLOUDFLARE_CI_OVERRIDE_WORKER_NAME -u CLOUDFLARE_CI_MATCH_WORKER_TAG -u WRANGLER_CI_MATCH_TAG npm run deploy -w @trajan/code-mode-sandbox -- --prebuilt --mode production \"$@\" && cf deploy --prebuilt --mode production --force \"$@\"' --",
+    "deploy:prebuilt": "sh -c 'env -u CLOUDFLARE_CI_OVERRIDE_WORKER_NAME -u CLOUDFLARE_CI_MATCH_WORKER_TAG -u WRANGLER_CI_MATCH_TAG npm run deploy -w @trajan/sandbox -- --prebuilt --mode production \"$@\" && cf deploy --prebuilt --mode production --force \"$@\"' --",
     "deploy:dry-run": "npm run deploy:prebuilt -- --dry-run",
     "types": "cf workers types",
-    "test": "npm run build -w @trajan/code-mode-sandbox && vp test run --config src/tests/vitest.config.ts",
+    "test": "npm run build -w @trajan/sandbox && vp test run --config src/tests/vitest.config.ts",
     "test:browser": "playwright test --config src/tests/browser/playwright.config.ts",
     "smoke": "node scripts/smoke.mjs"
   },
