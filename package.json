@@ -17,6 +17,7 @@
     "@cloudflare/config": "1.0.0-rc.5",
     "@cloudflare/oxlint-config": "0.2.0",
     "@cloudflare/vite-plugin": "2.0.0-rc.6",
+    "@cloudflare/workers-types": "^5.20261014.1",
     "@effect/tsgo": "0.73.4",
     "@types/node": "26.6.6",
     "cf": "1.0.0-rc.6",
