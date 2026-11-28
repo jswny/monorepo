@@ -3,9 +3,7 @@ import { sandboxWorker } from "../code-mode-sandbox/cloudflare.config.ts";
 // oxlint-disable-next-line import/no-namespace -- The cf-worker namespace import preserves the typed Durable Object exports.
 import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
 
-// Use npm run deploy:prebuilt -w @trajan/app as the Workers Builds deploy command.
-// This deploys the sandbox first so the cross-Worker binding resolves on initial deployment.
-// The root README lists the Workers Builds watch paths, including the sandbox and packages.
+// Deploy the sandbox first so the cross-Worker binding resolves on initial deployment.
 // Workers Builds injects Trajan's target name and tag. Apply them only to Trajan's deploy.
 // The deploy script uses --force because dashboard secret updates have triggered false
 // configuration conflicts in Workers Builds. See cloudflare/cf#69 and cloudflare/cf#466.

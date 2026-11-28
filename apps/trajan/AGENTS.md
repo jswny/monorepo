@@ -1,17 +1,13 @@
 # Trajan
 
-Keep this file focused on durable decisions that contributors cannot infer from the code or existing documentation. Keep the README focused on what Trajan does and put implementation notes next to the code they explain.
-
 ## Goals
 
-- Build an Effect-native custom harness for Cloudflare Workers.
+- Build an Effect-native custom harness and frontend for a personal assistant on Cloudflare Workers. Use OpenAI Dots and Meta Muse as product references.
 - Follow Cloudflare’s [custom harness guidance](https://developers.cloudflare.com/agents/harnesses/build-your-own/) and prefer native Agents SDK capabilities wherever they support the harness’s goals.
 - Use Pi Durable as the design reference for durability guarantees in turn execution, replay, and recovery. Use the [Pi Durable implementation on Cloudflare](https://developers.cloudflare.com/agents/harnesses/pi/) as the reference for how those guarantees fit the Workers runtime and Agents SDK lifecycle.
-- Build an Effect-native frontend for the harness. Design Trajan as a personal assistant, with OpenAI Dots and Meta Muse as product references.
 
 ## Contributor guidance
 
-- Name packages for the capabilities they provide. Use platform or provider qualifiers when the platform or provider is part of the package's contract.
 - Extract reusable capabilities with interfaces that can be tested independently. Have platform adapters depend on the platform-neutral core. Keep product policy and composition in the deployable app.
 - Use Effect for app-owned asynchronous workflows and Effect atoms for shared UI state. Compose workflows before running them at integration boundaries. Use plain functions for pure transformations.
 - Give the model one tool surface through Code Mode. Expose only `exec` to the model. Route script effects through registered tools with an explicit replay policy.
@@ -29,15 +25,15 @@ Keep this file focused on durable decisions that contributors cannot infer from 
 - Preserve consequential failures, partial results, and uncertain outcomes across recovery. Surface them in chat and in the model’s context when relevant to its next decision. State what took effect and what remains uncertain.
 - Verify the failure and recovery paths of lifecycle changes. Exercise user-facing recovery in a real browser against a local Worker.
 - Review per-chat authorization before widening Cloudflare Access.
-- Treat checked-in Worker configuration as authoritative.
-- Run the repository checks and verify the production bundle before publishing.
+
+## Effect documentation
+
 - Before writing or changing Effect code, read the installed `node_modules/effect/AGENTS.md` in full. Follow its links for relevant examples and consult `node_modules/effect/src` for API details the guide doesn’t cover.
-- Check current Cloudflare documentation before changing Workers or Agents SDK behavior. Use `cf docs search` to find platform guidance and `cf cli search` to discover commands. For Pi lifecycle and recovery, consult the [Pi harness guide](https://developers.cloudflare.com/agents/harnesses/pi/).
+- Consult the installed `node_modules/@effect/ui/AGENTS.md` before changing Effect UI components or lifecycle code.
 
 ## UI design
 
 - Keep view-local state in Effect UI component models. Use scoped commands, subscriptions, and mounts for browser effects. Give third-party DOM renderers dedicated hosts and release their resources when those hosts unmount.
-- Consult the installed `node_modules/@effect/ui/AGENTS.md` before changing Effect UI components or lifecycle code.
 - Keep the conversation primary. Use compact controls and let users reveal supporting details on demand.
 - Surface transient progress in the live UI. Keep conversation history focused on messages and outcomes worth revisiting.
 - Reuse shared visual tokens for color, shape, and spacing. Give elements with the same role a consistent treatment across states, and keep nested surfaces visually secondary.
