@@ -1,0 +1,48 @@
+{
+	"name": "@trajan/app",
+	"version": "0.1.0",
+	"private": true,
+	"description": "A durable personal agent on Cloudflare Workers",
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "sh -c 'env -u CLOUDFLARE_CI_OVERRIDE_WORKER_NAME -u CLOUDFLARE_CI_MATCH_WORKER_TAG -u WRANGLER_CI_MATCH_TAG npm run deploy -w @trajan/code-mode-sandbox -- \"$@\" && cf deploy --force \"$@\"' --",
+		"types": "cf workers types",
+		"test": "npm run build -w @trajan/code-mode-sandbox && vp test run --config src/tests/vitest.config.ts",
+		"test:browser": "playwright test --config src/tests/browser/playwright.config.ts",
+		"smoke": "node scripts/smoke.mjs"
+	},
+	"dependencies": {
+		"@cloudflare/codemode": "^0.5.6",
+		"@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@1015b18",
+		"@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@1015b18",
+		"@pierre/diffs": "1.7.2",
+		"@pierre/highlights": "0.5.2",
+		"@pierre/words": "0.3.0",
+		"@trajan/code-mode": "0.1.0",
+		"@trajan/code-mode-cloudflare": "0.1.0",
+		"@trajan/harness": "0.1.0",
+		"@trajan/harness-cloudflare": "0.1.0",
+		"@trajan/model-openai": "0.1.0",
+		"@trajan/workspace-cloudflare": "0.1.0",
+		"agents": "^0.34.0",
+		"effect": "4.1.6",
+		"pele": "1.13.0",
+		"prettier": "3.10.1",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@cloudflare/computer": "^0.10.0",
+		"@cloudflare/vitest-plugin": "^1.8.3",
+		"@cloudflare/workers-types": "^5.20261014.1",
+		"@pierre/icons": "2.0.0-beta.6",
+		"@pierre/theme": "2.1.0",
+		"@playwright/test": "1.65.1",
+		"@tailwindcss/vite": "^4",
+		"@types/node": "26.6.6",
+		"tailwindcss": "^4.3.2",
+		"typescript": "^7.0.2",
+		"vitest": "5.1.1"
+	}
+}

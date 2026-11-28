@@ -1,0 +1,156 @@
+import { createPiTools } from "@cloudflare/computer/tools/pi-ai";
+import type { Workspace } from "@cloudflare/computer";
+import type { PiToolCall, ToolCallContext } from "@cloudflare/computer/tools/pi-ai";
+import { formatPatch, structuredPatch } from "diff";
+import { Effect, Predicate, Schema } from "effect";
+
+export const FileMutationReceipt = Schema.Union([
+	Schema.Struct({
+		isError: Schema.Literal(false),
+		text: Schema.String,
+		details: Schema.Struct({ path: Schema.NonEmptyString, bytesWritten: Schema.Int }),
+	}),
+	Schema.Struct({ isError: Schema.Literal(true), text: Schema.String }),
+]);
+
+type FileChange = {
+	readonly path: string;
+	readonly kind: "added" | "modified" | "unchanged";
+	readonly diff?: string;
+};
+
+const snapshotBytes = 32 * 1024;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function decodeText(bytes: Uint8Array) {
+	if (bytes.byteLength <= snapshotBytes && !bytes.includes(0)) {
+		try {
+			return decoder.decode(bytes);
+		} catch {
+			// Content that cannot be decoded as UTF-8 has no text preview.
+		}
+	}
+}
+
+async function snapshot(fs: Workspace["fs"], path: string) {
+	try {
+		const stat = await fs.stat(path);
+		const text =
+			stat.isFile && stat.size <= snapshotBytes
+				? decodeText(
+						new Uint8Array(
+							await new Response(
+								await fs.readFile(path, { byteLength: snapshotBytes + 1 }),
+							).arrayBuffer(),
+						),
+					)
+				: undefined;
+		return { exists: true, text };
+	} catch (error) {
+		if (Predicate.hasProperty(error, "code") && error.code === "ENOENT") {
+			return { exists: false, text: "" };
+		}
+		// Preview IO may fail independently of the mutation.
+		return undefined;
+	}
+}
+
+function describeChange(
+	path: string,
+	before: Awaited<ReturnType<typeof snapshot>>,
+	bytes: Uint8Array,
+	maxDiffBytes: number,
+): FileChange | undefined {
+	if (!before) {
+		return undefined;
+	}
+	const after = decodeText(bytes);
+	const kind = !before.exists
+		? "added"
+		: before.text !== undefined && before.text === after
+			? "unchanged"
+			: "modified";
+	const change = { path, kind } as const;
+	if (before.text === undefined || after === undefined || before.text === after) {
+		return change;
+	}
+	const name = path.slice(1);
+	try {
+		const patch = structuredPatch(
+			`a/${name}`,
+			`b/${name}`,
+			before.text,
+			after,
+			undefined,
+			undefined,
+			{ context: 3, timeout: 30 },
+		);
+		const diff = patch && formatPatch({ ...patch, isGit: true, isCreate: !before.exists });
+		return diff && encoder.encode(diff).byteLength <= maxDiffBytes ? { ...change, diff } : change;
+	} catch {
+		return change;
+	}
+}
+
+type ObservedWrite = {
+	readonly path: string;
+	readonly bytesWritten: number;
+	readonly change?: FileChange;
+};
+
+export function workspaceFileTools(workspace: Workspace, root: string, maxDiffBytes: number) {
+	const fs = workspace.fs;
+	// Computer still validates arguments, confines paths, and applies the write or edit.
+	// The filesystem adapter observes the exact path and bytes within the same mutation.
+	function createFiles(observe?: (write: ObservedWrite) => void) {
+		const adapter: Parameters<typeof createPiTools>[0]["workspace"]["fs"] &
+			Pick<Workspace["fs"], "lstat"> = {
+			stat: fs.stat.bind(fs),
+			lstat: fs.lstat.bind(fs),
+			readFile: (path, options) => fs.readFile(path, options ?? {}),
+			mkdir: fs.mkdir.bind(fs),
+			rm: fs.rm.bind(fs),
+			find: fs.find.bind(fs),
+			grep: fs.grep.bind(fs),
+			readdir: fs.readdir.bind(fs),
+			async writeFile(path, bytes, options) {
+				const before = observe && (await snapshot(fs, path));
+				await fs.writeFile(path, bytes, options);
+				if (!observe) {
+					return;
+				}
+				const change = describeChange(path, before, bytes, maxDiffBytes);
+				observe({ path, bytesWritten: bytes.byteLength, ...(change && { change }) });
+			},
+		};
+		return createPiTools({
+			workspace: {
+				fs: adapter,
+				runtime: workspace.runtime,
+				sessionId: workspace.sessionId,
+				...(workspace.assets && { assets: workspace.assets }),
+			},
+			root,
+			exec: { backends: {} },
+		});
+	}
+	const files = createFiles();
+
+	function execute(call: PiToolCall, context: ToolCallContext) {
+		const tracksWrite = call.name === "write" || call.name === "edit";
+		return Effect.tryPromise(async () => {
+			context.abortSignal?.throwIfAborted();
+			let observed: ObservedWrite | undefined;
+			const tools = tracksWrite
+				? createFiles((write) => {
+						observed = write;
+					})
+				: files;
+			const result = await tools.execute(call, context);
+			return { result, observed };
+		});
+	}
+
+	return { tools: files.tools, execute };
+}
