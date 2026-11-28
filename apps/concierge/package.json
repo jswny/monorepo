@@ -1,0 +1,37 @@
+{
+  "name": "concierge",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cf build --mode production && npm run test:build",
+    "deploy": "npm run build && npm run deploy:prebuilt --",
+    "deploy:prebuilt": "cf deploy --prebuilt --mode production --no-provision --force",
+    "dev": "cf dev",
+    "start": "npm run dev",
+    "preview": "vite preview",
+    "test": "node --test tests/json.test.mjs tests/worker.test.mjs tests/events.test.mjs",
+    "test:build": "node --test tests/build.test.mjs",
+    "type-check": "tsc --noEmit",
+    "lint": "effect-tsgo vp lint src tests cloudflare.config.ts vite.config.ts",
+    "deploy:dry-run": "cf deploy --prebuilt --mode production --no-provision --dry-run",
+    "types": "cf workers types --mode production"
+  },
+  "dependencies": {
+    "@cloudflare/codemode": "0.5.3",
+    "@cloudflare/workers-oauth-provider": "1.2.3",
+    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/server": "2.0.0",
+    "agents": "0.28.0",
+    "jose": "6.2.12",
+    "json-stable-stringify": "1.3.0",
+    "oauth4webapi": "3.8.8",
+    "standardwebhooks": "1.1.1",
+    "twilio": "6.2.0",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.0"
+  }
+}

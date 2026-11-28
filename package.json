@@ -8,15 +8,17 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "vp run -r types && effect-tsgo vp check && vp run -r test",
-    "ready": "vp run check && vp run -r build"
+    "check": "vp run -r types && effect-tsgo vp check && vp run -r type-check && vp run -r test",
+    "build": "npm run build -w @trajan/app -w concierge",
+    "ready": "vp run check && npm run build"
   },
   "devDependencies": {
-    "@cloudflare/config": "1.0.0-rc.1",
+    "@cloudflare/config": "1.0.0-rc.5",
     "@cloudflare/oxlint-config": "0.2.0",
-    "@cloudflare/vite-plugin": "2.0.0-rc.1",
+    "@cloudflare/vite-plugin": "2.0.0-rc.6",
     "@effect/tsgo": "0.73.4",
-    "cf": "1.0.0-rc.1",
+    "@types/node": "26.6.6",
+    "cf": "1.0.0-rc.6",
     "typescript": "^7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
     "vite-plus": "1.8.0"

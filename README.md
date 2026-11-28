@@ -4,18 +4,33 @@ Cloudflare Workers live in `apps/` and shared TypeScript libraries live in `pack
 
 ## Local development
 
-Use the Node version in `.node-version` and the npm version in the root `package.json`. Run these from the repo root.
+Use the Node version in `.node-version` and the npm version in the root `package.json`. Install and run the repository checks from the root.
 
 ```sh
 npm ci
 npm run check
-npm run ready
 ```
 
-`check` runs repository checks and tests. `ready` also builds the deployable workspaces. GitHub Actions runs `check` on branch pushes and pull requests.
+`check` generates types and runs lint, formatting, type checks, and tests. Lint warnings are reported and lint errors fail the check. `npm run ready` runs those checks once and then builds both apps. On branch pushes and pull requests, GitHub Actions runs `ready` and dry-runs both deployments.
+
+## Build and deploy an app
+
+After running `npm run check`, select a workspace for each release step. For example, for Concierge:
+
+```sh
+npm run build -w concierge
+npm run deploy:dry-run -w concierge
+npm run deploy:prebuilt -w concierge
+```
+
+`build` creates production output and runs any app-specific bundle tests. The dry run validates that output, and `deploy:prebuilt` uploads it. The `deploy` script also supports building and deploying in one command.
 
 ## Trajan
 
 [Trajan](apps/trajan/README.md) consists of the app Worker and its Code Mode sandbox Worker. Start it locally with `npm run dev -w @trajan/app`.
 
-The production deploy command is `npm run deploy -w @trajan/app`. It deploys the sandbox before the app because the app binds to the sandbox's Durable Object. Workers Builds runs from the repository root on `main`, using `npm run check` as the build command before deploying.
+Building `@trajan/app` includes its sandbox. Deploys and dry runs process the sandbox first because the app binds to its Durable Object. Workers Builds runs from the repository root on `main`, with `npm run check` followed by `npm run deploy -w @trajan/app`.
+
+## Concierge
+
+[Concierge](apps/concierge/README.md) is a personal MCP server. Start it with `npm run dev -w concierge`. The monorepo Workers Builds setup runs from the repository root on `main`, with `npm run check && npm run build -w concierge` followed by `npm run deploy:prebuilt -w concierge`.

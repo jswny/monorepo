@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["./.cloudflare/types/index", "node"],
+    "allowJs": true,
+    // Preserve Concierge's class-field initialization in the Worker bundle.
+    "useDefineForClassFields": false
+  },
+  "include": ["src", "tests", "cloudflare.config.ts", "vite.config.ts"]
+}

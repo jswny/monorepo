@@ -4,3 +4,4 @@
 - Keep shared formatting, linting, and CLI dependencies at the root. Keep Worker bindings, routes, migrations, and deployment order with the owning apps.
 - Use `npm run check` for the repository checks and `npm run ready` to also build the deployable workspaces. Select an app explicitly for local development or deployment.
 - Follow the [Trajan contributor guidance](apps/trajan/AGENTS.md) when working on Trajan, its sandbox, or its supporting packages.
+- Follow the [Concierge contributor guidance](apps/concierge/AGENTS.md) when working on Concierge.

@@ -3,6 +3,9 @@ dist/
 .cloudflare/
 .wrangler/
 test-results/
+coverage/
+.cache/
+*.tsbuildinfo
 .dev.vars*
 !.dev.vars.example
 .env*

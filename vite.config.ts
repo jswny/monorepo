@@ -4,13 +4,26 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   lint: {
-    extends: [cloudflare, recommended],
+    extends: [
+      cloudflare,
+      {
+        options: recommended.options,
+        plugins: recommended.plugins,
+        overrides: [
+          {
+            files: ["**/*"],
+            excludeFiles: ["apps/concierge/**"],
+            rules: {
+              ...recommended.rules,
+              // Trajan intentionally uses Effect's unstable atoms, AI toolkit, and test helpers.
+              "effecttsgo/unstable-api-usage": "off",
+            },
+          },
+        ],
+      },
+    ],
     env: cloudflare.env,
     ignorePatterns: cloudflare.ignorePatterns,
     options: { typeAware: true, typeCheck: true },
-    rules: {
-      // Trajan intentionally uses Effect's unstable atoms, AI toolkit, and test helpers.
-      "effecttsgo/unstable-api-usage": "off",
-    },
   },
 });
