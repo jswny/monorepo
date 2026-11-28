@@ -2,281 +2,281 @@
 @import "@pierre/words/styles.css" layer(components);
 
 @theme inline {
-	--color-canvas: var(--pierre-canvas);
-	--color-surface: var(--pierre-surface);
-	--color-ink: var(--pierre-ink);
-	--color-muted: var(--pierre-muted);
-	--color-control: var(--pierre-control);
-	--color-hover: var(--pierre-hover);
-	--color-accent: var(--pierre-accent);
-	--color-line: var(--chat-line);
-	--color-focus-ring: var(--chat-focus-ring);
-	--color-success: color-mix(in srgb, var(--pierre-success), var(--pierre-ink) 36%);
-	--color-danger: color-mix(in srgb, var(--pierre-danger), var(--pierre-ink) 18%);
-	--color-success-tint: color-mix(in srgb, var(--pierre-success) 12%, var(--pierre-surface));
-	--color-danger-tint: color-mix(in srgb, var(--pierre-danger) 12%, var(--pierre-surface));
+  --color-canvas: var(--pierre-canvas);
+  --color-surface: var(--pierre-surface);
+  --color-ink: var(--pierre-ink);
+  --color-muted: var(--pierre-muted);
+  --color-control: var(--pierre-control);
+  --color-hover: var(--pierre-hover);
+  --color-accent: var(--pierre-accent);
+  --color-line: var(--chat-line);
+  --color-focus-ring: var(--chat-focus-ring);
+  --color-success: color-mix(in srgb, var(--pierre-success), var(--pierre-ink) 36%);
+  --color-danger: color-mix(in srgb, var(--pierre-danger), var(--pierre-ink) 18%);
+  --color-success-tint: color-mix(in srgb, var(--pierre-success) 12%, var(--pierre-surface));
+  --color-danger-tint: color-mix(in srgb, var(--pierre-danger) 12%, var(--pierre-surface));
 }
 
 :root {
-	color-scheme: light dark;
-	accent-color: var(--pierre-accent);
-	--chat-line: color-mix(in srgb, var(--pierre-line), var(--pierre-ink) 10%);
-	--chat-focus-ring: color-mix(in srgb, var(--pierre-accent), var(--pierre-ink) 30%);
-	--chat-control-height: 3.25rem;
-	--chat-compact-control-height: 2.75rem;
-	--chat-surface-radius: calc(var(--chat-control-height) / 2);
-	--chat-inset-radius: 0.625rem;
-	/* The same dark foreground stays readable on the shared blue accent in either mode. */
-	--pierre-on-accent: light-dark(var(--pierre-ink), var(--pierre-canvas));
+  color-scheme: light dark;
+  accent-color: var(--pierre-accent);
+  --chat-line: color-mix(in srgb, var(--pierre-line), var(--pierre-ink) 10%);
+  --chat-focus-ring: color-mix(in srgb, var(--pierre-accent), var(--pierre-ink) 30%);
+  --chat-control-height: 3.25rem;
+  --chat-compact-control-height: 2.75rem;
+  --chat-surface-radius: calc(var(--chat-control-height) / 2);
+  --chat-inset-radius: 0.625rem;
+  /* The same dark foreground stays readable on the shared blue accent in either mode. */
+  --pierre-on-accent: light-dark(var(--pierre-ink), var(--pierre-canvas));
 }
 
 :root[data-theme="light"] {
-	color-scheme: light;
+  color-scheme: light;
 }
 
 :root[data-theme="dark"] {
-	color-scheme: dark;
+  color-scheme: dark;
 }
 
 ::selection {
-	background: var(--pierre-selection);
+  background: var(--pierre-selection);
 }
 
 html,
 body,
 #root {
-	min-width: 320px;
-	min-height: 100%;
-	margin: 0;
+  min-width: 320px;
+  min-height: 100%;
+  margin: 0;
 }
 
 body {
-	position: relative;
-	min-height: 100dvh;
-	background: var(--pierre-canvas);
-	color: var(--pierre-ink);
+  position: relative;
+  min-height: 100dvh;
+  background: var(--pierre-canvas);
+  color: var(--pierre-ink);
 }
 
 #root {
-	isolation: isolate;
+  isolation: isolate;
 }
 
 .chat-layout {
-	--chat-edge-gap: 0.75rem;
-	--chat-column-gutter: 1.25rem;
-	--chat-transcript-top: calc(var(--chat-edge-gap) + var(--chat-control-height) + 1rem);
-	padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-		env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  --chat-edge-gap: 0.75rem;
+  --chat-column-gutter: 1.25rem;
+  --chat-transcript-top: calc(var(--chat-edge-gap) + var(--chat-control-height) + 1rem);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .chat-layout::before,
 .chat-footer::before {
-	position: absolute;
-	background: linear-gradient(
-		var(--chat-fade-direction, to bottom),
-		var(--pierre-canvas),
-		color-mix(in srgb, var(--pierre-canvas) 88%, transparent) 56%,
-		transparent
-	);
-	pointer-events: none;
-	content: "";
+  position: absolute;
+  background: linear-gradient(
+    var(--chat-fade-direction, to bottom),
+    var(--pierre-canvas),
+    color-mix(in srgb, var(--pierre-canvas) 88%, transparent) 56%,
+    transparent
+  );
+  pointer-events: none;
+  content: "";
 }
 
 .chat-layout::before {
-	inset: 0 0 auto;
-	z-index: 5;
-	height: calc(env(safe-area-inset-top, 0px) + var(--chat-transcript-top));
+  inset: 0 0 auto;
+  z-index: 5;
+  height: calc(env(safe-area-inset-top, 0px) + var(--chat-transcript-top));
 }
 
 .chat-footer::before {
-	--chat-fade-direction: to top;
-	inset: -1rem 0 0;
-	z-index: -1;
+  --chat-fade-direction: to top;
+  inset: -1rem 0 0;
+  z-index: -1;
 }
 
 .chat-transcript {
-	scroll-padding-top: calc(var(--chat-transcript-top) - 0.5rem);
+  scroll-padding-top: calc(var(--chat-transcript-top) - 0.5rem);
 }
 
 .browser-viewer {
-	padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-		env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 @media (pointer: coarse) {
-	.chat-composer {
-		font-size: 1rem;
-	}
+  .chat-composer {
+    font-size: 1rem;
+  }
 }
 
 @layer components {
-	.chat-button {
-		@apply inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 font-medium hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent;
-	}
+  .chat-button {
+    @apply inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 font-medium hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent;
+  }
 
-	.chat-floating-surface {
-		@apply pointer-events-auto border border-line bg-surface/90 shadow-sm backdrop-blur-xl;
-	}
+  .chat-floating-surface {
+    @apply pointer-events-auto border border-line bg-surface/90 shadow-sm backdrop-blur-xl;
+  }
 
-	.chat-activity-chip {
-		@apply mx-auto flex w-fit items-center gap-1.5 px-3 text-xs font-medium;
-	}
+  .chat-activity-chip {
+    @apply mx-auto flex w-fit items-center gap-1.5 px-3 text-xs font-medium;
+  }
 
-	.chat-badge {
-		--chat-pill-height: 1.25rem;
-		@apply inline-flex shrink-0 items-center bg-control px-2 py-0.5 text-xs font-medium text-muted;
-	}
+  .chat-badge {
+    --chat-pill-height: 1.25rem;
+    @apply inline-flex shrink-0 items-center bg-control px-2 py-0.5 text-xs font-medium text-muted;
+  }
 
-	.chat-compact-control,
-	.chat-tool-card {
-		--chat-pill-height: var(--chat-compact-control-height);
-	}
+  .chat-compact-control,
+  .chat-tool-card {
+    --chat-pill-height: var(--chat-compact-control-height);
+  }
 
-	.chat-activity-chip,
-	.chat-floating-surface[role="alert"] {
-		--chat-pill-height: 2.25rem;
-	}
+  .chat-activity-chip,
+  .chat-floating-surface[role="alert"] {
+    --chat-pill-height: 2.25rem;
+  }
 
-	.chat-button,
-	.chat-floating-surface,
-	.chat-activity-chip,
-	.chat-badge,
-	.chat-compact-control,
-	.chat-tool-card,
-	.chat-tool-card > summary {
-		border-radius: calc(var(--chat-pill-height, var(--chat-control-height)) / 2);
-	}
+  .chat-button,
+  .chat-floating-surface,
+  .chat-activity-chip,
+  .chat-badge,
+  .chat-compact-control,
+  .chat-tool-card,
+  .chat-tool-card > summary {
+    border-radius: calc(var(--chat-pill-height, var(--chat-control-height)) / 2);
+  }
 
-	.chat-activity-chip,
-	.chat-badge,
-	.chat-compact-control,
-	.chat-tool-card > summary {
-		min-height: var(--chat-pill-height);
-	}
+  .chat-activity-chip,
+  .chat-badge,
+  .chat-compact-control,
+  .chat-tool-card > summary {
+    min-height: var(--chat-pill-height);
+  }
 
-	.chat-badge[data-tone="success"] {
-		@apply bg-success-tint text-success;
-	}
+  .chat-badge[data-tone="success"] {
+    @apply bg-success-tint text-success;
+  }
 
-	.chat-badge[data-tone="danger"] {
-		@apply bg-danger-tint text-danger;
-	}
+  .chat-badge[data-tone="danger"] {
+    @apply bg-danger-tint text-danger;
+  }
 }
 
 .send-button {
-	background: var(--pierre-accent);
-	color: var(--pierre-on-accent);
+  background: var(--pierre-accent);
+  color: var(--pierre-on-accent);
 }
 .send-button:hover:not(:disabled) {
-	background: var(--pierre-accent-hover);
+  background: var(--pierre-accent-hover);
 }
 .send-button:disabled {
-	background: var(--pierre-control);
-	color: var(--pierre-muted);
-	opacity: 1;
+  background: var(--pierre-control);
+  color: var(--pierre-muted);
+  opacity: 1;
 }
 
 [data-markdown="a"] {
-	color: var(--chat-focus-ring);
+  color: var(--chat-focus-ring);
 }
 [data-markdown="blockquote"] {
-	border-color: var(--chat-line);
-	color: var(--pierre-muted);
-	opacity: 1;
+  border-color: var(--chat-line);
+  color: var(--pierre-muted);
+  opacity: 1;
 }
 [data-markdown="table"] {
-	inline-size: fit-content;
-	max-inline-size: 100%;
-	border: 1px solid var(--chat-line);
-	border-radius: var(--chat-inset-radius);
-	border-collapse: separate;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  border: 1px solid var(--chat-line);
+  border-radius: var(--chat-inset-radius);
+  border-collapse: separate;
 }
 [data-markdown="root"] :is(th, td) {
-	border-color: var(--chat-line);
-	border-block-start-width: 0;
-	border-inline-start-width: 0;
-	overflow-wrap: normal;
+  border-color: var(--chat-line);
+  border-block-start-width: 0;
+  border-inline-start-width: 0;
+  overflow-wrap: normal;
 }
 [data-markdown="table"] tr > :last-child {
-	border-inline-end-width: 0;
+  border-inline-end-width: 0;
 }
 [data-markdown="table"] > :last-child > tr:last-child > * {
-	border-block-end-width: 0;
+  border-block-end-width: 0;
 }
 [data-markdown="th"] {
-	white-space: nowrap;
+  white-space: nowrap;
 }
 [data-markdown="code"] {
-	background: var(--pierre-control);
+  background: var(--pierre-control);
 }
 [data-markdown="code-block"] {
-	background: var(--pierre-canvas);
-	border-color: var(--chat-line);
-	border-radius: var(--chat-inset-radius);
+  background: var(--pierre-canvas);
+  border-color: var(--chat-line);
+  border-radius: var(--chat-inset-radius);
 }
 [data-markdown="code-block"] pre code {
-	background: transparent;
+  background: transparent;
 }
 [data-markdown="code-header"] {
-	display: none;
+  display: none;
 }
 [data-markdown="mermaid"] {
-	--pele-bg: var(--pierre-canvas);
-	--pele-fg: var(--pierre-ink);
-	--pele-fg-on-light: light-dark(var(--pierre-ink), var(--pierre-canvas));
-	--pele-fg-on-dark: light-dark(var(--pierre-canvas), var(--pierre-ink));
-	--pele-muted: var(--pierre-muted);
-	--pele-line: var(--pierre-muted);
-	--pele-surface: var(--pierre-surface);
-	--pele-surface-alt: var(--pierre-control);
-	--pele-border: var(--chat-line);
-	--pele-accent: var(--pierre-accent);
-	--pele-critical: var(--color-danger);
-	--pele-radius: var(--chat-inset-radius);
-	/* Some Pele charts paint their labels with --pele-bg on top of a series fill. */
-	--pele-series-1: color-mix(in srgb, var(--pierre-plot-blue) 64%, var(--pierre-ink));
-	--pele-series-2: color-mix(in srgb, var(--pierre-plot-green) 64%, var(--pierre-ink));
-	--pele-series-3: color-mix(in srgb, var(--pierre-plot-violet) 64%, var(--pierre-ink));
-	--pele-series-4: color-mix(in srgb, var(--pierre-plot-yellow) 62%, var(--pierre-ink));
-	--pele-series-5: color-mix(in srgb, var(--pierre-plot-magenta) 64%, var(--pierre-ink));
-	--pele-series-6: color-mix(in srgb, var(--pierre-plot-cyan) 64%, var(--pierre-ink));
-	--pele-series-7: color-mix(in srgb, var(--pierre-plot-red) 64%, var(--pierre-ink));
-	--pele-series-8: var(--pierre-muted);
+  --pele-bg: var(--pierre-canvas);
+  --pele-fg: var(--pierre-ink);
+  --pele-fg-on-light: light-dark(var(--pierre-ink), var(--pierre-canvas));
+  --pele-fg-on-dark: light-dark(var(--pierre-canvas), var(--pierre-ink));
+  --pele-muted: var(--pierre-muted);
+  --pele-line: var(--pierre-muted);
+  --pele-surface: var(--pierre-surface);
+  --pele-surface-alt: var(--pierre-control);
+  --pele-border: var(--chat-line);
+  --pele-accent: var(--pierre-accent);
+  --pele-critical: var(--color-danger);
+  --pele-radius: var(--chat-inset-radius);
+  /* Some Pele charts paint their labels with --pele-bg on top of a series fill. */
+  --pele-series-1: color-mix(in srgb, var(--pierre-plot-blue) 64%, var(--pierre-ink));
+  --pele-series-2: color-mix(in srgb, var(--pierre-plot-green) 64%, var(--pierre-ink));
+  --pele-series-3: color-mix(in srgb, var(--pierre-plot-violet) 64%, var(--pierre-ink));
+  --pele-series-4: color-mix(in srgb, var(--pierre-plot-yellow) 62%, var(--pierre-ink));
+  --pele-series-5: color-mix(in srgb, var(--pierre-plot-magenta) 64%, var(--pierre-ink));
+  --pele-series-6: color-mix(in srgb, var(--pierre-plot-cyan) 64%, var(--pierre-ink));
+  --pele-series-7: color-mix(in srgb, var(--pierre-plot-red) 64%, var(--pierre-ink));
+  --pele-series-8: var(--pierre-muted);
 }
 
 /* A compaction summary is pi's notes, headed by sections: keep them small. */
 .chat-summary :is(h1, h2, h3, h4, h5, h6) {
-	margin: 0.75rem 0 0.25rem;
-	font-size: 0.75rem;
-	font-weight: 600;
-	line-height: 1.25rem;
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25rem;
 }
 .chat-summary > :first-child {
-	margin-top: 0;
+  margin-top: 0;
 }
 
 @keyframes chat-cursor-pulse {
-	from {
-		opacity: 0.25;
-	}
-	to {
-		opacity: 1;
-	}
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .streaming-cursor {
-	display: inline-block;
-	width: 0.5rem;
-	height: 1rem;
-	margin-left: 0.15rem;
-	vertical-align: text-bottom;
-	background: var(--pierre-accent);
-	animation: chat-cursor-pulse 0.8s step-start infinite;
+  display: inline-block;
+  width: 0.5rem;
+  height: 1rem;
+  margin-left: 0.15rem;
+  vertical-align: text-bottom;
+  background: var(--pierre-accent);
+  animation: chat-cursor-pulse 0.8s step-start infinite;
 }
 
 .pierre-icon {
-	background-color: currentColor;
-	mask-repeat: no-repeat;
-	mask-size: contain;
-	vertical-align: middle;
+  background-color: currentColor;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+  vertical-align: middle;
 }

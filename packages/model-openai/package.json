@@ -1,20 +1,20 @@
 {
-	"name": "@trajan/model-openai",
-	"version": "0.1.0",
-	"private": true,
-	"type": "module",
-	"exports": "./src/index.ts",
-	"scripts": {
-		"test": "vp test run"
-	},
-	"dependencies": {
-		"@trajan/harness": "0.1.0"
-	},
-	"devDependencies": {
-		"effect": "4.1.6",
-		"vitest": "5.1.1"
-	},
-	"peerDependencies": {
-		"effect": "^4.1.6"
-	}
+  "name": "@trajan/model-openai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@trajan/harness": "0.1.0"
+  },
+  "devDependencies": {
+    "effect": "4.1.6",
+    "vitest": "5.1.1"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.6"
+  }
 }

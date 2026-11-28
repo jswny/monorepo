@@ -13,9 +13,9 @@ import stop from "pierre-icon-assets/beta/svg/IconSquircle/fill-12px.svg?url";
 const icons = { arrowShortUp, arrowUp, check, chevron, close, ellipsis, globe, loader, stop };
 
 export function Icon<M>(h: Html.H<M>, name: keyof typeof icons, size = 16, classes = "") {
-	return h.span.class(`pierre-icon inline-block shrink-0 ${classes}`).attrs({
-		"aria-hidden": "true",
-		"data-icon": name,
-		style: `width:${size}px;height:${size}px;mask-image:url("${icons[name]}")`,
-	});
+  return h.span.class(`pierre-icon inline-block shrink-0 ${classes}`).attrs({
+    "aria-hidden": "true",
+    "data-icon": name,
+    style: `width:${size}px;height:${size}px;mask-image:url("${icons[name]}")`,
+  });
 }

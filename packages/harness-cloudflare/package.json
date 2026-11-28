@@ -1,19 +1,19 @@
 {
-	"name": "@trajan/harness-cloudflare",
-	"version": "0.1.0",
-	"private": true,
-	"type": "module",
-	"exports": "./src/index.ts",
-	"dependencies": {
-		"@trajan/harness": "0.1.0",
-		"agents": "^0.34.0"
-	},
-	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20261014.1",
-		"@types/node": "26.6.6",
-		"effect": "4.1.6"
-	},
-	"peerDependencies": {
-		"effect": "^4.1.6"
-	}
+  "name": "@trajan/harness-cloudflare",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@trajan/harness": "0.1.0",
+    "agents": "^0.34.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261014.1",
+    "@types/node": "26.6.6",
+    "effect": "4.1.6"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.6"
+  }
 }
