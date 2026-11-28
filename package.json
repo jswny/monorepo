@@ -9,7 +9,8 @@
   "type": "module",
   "scripts": {
     "check": "vp run -r types && effect-tsgo vp check && vp run -r type-check && vp run -r test",
-    "build": "npm run build -w @trajan/app -w concierge",
+    "build": "node scripts/run-worker-task.mjs build",
+    "deploy:dry-run": "node scripts/run-worker-task.mjs deploy:dry-run",
     "ready": "vp run check && npm run build"
   },
   "devDependencies": {

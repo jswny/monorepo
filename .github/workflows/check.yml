@@ -37,4 +37,4 @@ jobs:
         run: npm run ready
 
       - name: Dry-run the Worker deployments
-        run: npm run deploy:dry-run -w @trajan/app -w concierge
+        run: npm run deploy:dry-run

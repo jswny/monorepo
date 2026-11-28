@@ -11,8 +11,15 @@ export default defineConfig({
         plugins: recommended.plugins,
         overrides: [
           {
-            files: ["**/*"],
-            excludeFiles: ["apps/concierge/**"],
+            files: [
+              "apps/trajan/**",
+              "packages/code-mode/**",
+              "packages/code-mode-cloudflare/**",
+              "packages/harness/**",
+              "packages/harness-cloudflare/**",
+              "packages/model-openai/**",
+              "packages/workspace-cloudflare/**",
+            ],
             rules: {
               ...recommended.rules,
               // Trajan intentionally uses Effect's unstable atoms, AI toolkit, and test helpers.
