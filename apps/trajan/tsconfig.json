@@ -3,7 +3,16 @@
   "compilerOptions": {
     "types": ["@cloudflare/vitest-plugin/types", "node", "vite/client"],
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
-    "exactOptionalPropertyTypes": true
+    "exactOptionalPropertyTypes": true,
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        // The shared Oxlint preset runs Effect diagnostics.
+        "diagnostics": false,
+        // Trajan's frontend intentionally uses these pinned experimental packages.
+        "allowedExperimentalApis": ["@effect/ui", "@effect/ui-kit"]
+      }
+    ]
   },
   "include": ["src/**/*.ts", "cloudflare.config.ts", "vite.config.ts", ".cloudflare/types"]
 }

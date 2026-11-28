@@ -31,6 +31,6 @@ export default defineConfig({
     ],
     env: cloudflare.env,
     ignorePatterns: cloudflare.ignorePatterns,
-    options: { typeAware: true, typeCheck: true },
+    options: { typeAware: true, typeCheck: true, denyWarnings: true },
   },
 });

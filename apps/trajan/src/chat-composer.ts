@@ -9,51 +9,50 @@ import { Icon } from "./icons";
 // The browser owns the editable value, so incoming stream updates cannot
 // rewind a keystroke or disturb the caret. The atom still owns draft recovery.
 const bindDraft = Mount.make("BindChatDraft", {}, (node: HTMLTextAreaElement) =>
-  Effect.acquireRelease(
-    Effect.gen(function* () {
-      const registry = yield* AtomRegistry.AtomRegistry;
-      const events = new AbortController();
-      let composing = false;
-      const unsubscribe = registry.subscribe(
-        draftAtom,
-        ({ text }) => {
-          if (!composing && node.value !== text) {
-            node.value = text;
-          }
-        },
-        { immediate: true },
-      );
+  Effect.gen(function* () {
+    const registry = yield* AtomRegistry.AtomRegistry;
+    let composing = false;
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        registry.subscribe(
+          draftAtom,
+          ({ text }) => {
+            if (!composing && node.value !== text) {
+              node.value = text;
+            }
+          },
+          { immediate: true },
+        ),
+      ),
+      (unsubscribe) => Effect.sync(unsubscribe),
+    );
 
-      const recordEdit = () => {
-        const text = node.value;
-        if (registry.get(draftAtom).text !== text) {
-          registry.set(draftAtom, { text });
-        }
-      };
-      const options = { signal: events.signal };
-      node.addEventListener("input", recordEdit, options);
-      node.addEventListener(
-        "compositionstart",
-        () => {
-          composing = true;
-        },
-        options,
-      );
-      node.addEventListener(
-        "compositionend",
-        () => {
-          composing = false;
-          recordEdit();
-        },
-        options,
-      );
-      return () => {
-        events.abort();
-        unsubscribe();
-      };
-    }),
-    (dispose) => Effect.sync(dispose),
-  ).pipe(Effect.andThen(Effect.never)),
+    const signal = yield* Effect.abortSignal;
+    const recordEdit = () => {
+      const text = node.value;
+      if (registry.get(draftAtom).text !== text) {
+        registry.set(draftAtom, { text });
+      }
+    };
+    const options = { signal };
+    node.addEventListener("input", recordEdit, options);
+    node.addEventListener(
+      "compositionstart",
+      () => {
+        composing = true;
+      },
+      options,
+    );
+    node.addEventListener(
+      "compositionend",
+      () => {
+        composing = false;
+        recordEdit();
+      },
+      options,
+    );
+    return yield* Effect.never;
+  }),
 );
 
 export function Composer<M>(
