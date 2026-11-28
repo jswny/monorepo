@@ -25,6 +25,15 @@ npm run deploy:prebuilt -w concierge
 
 `build` creates production output and runs any app-specific bundle tests. The dry run validates that output, and `deploy:prebuilt` uploads it. The `deploy` script also supports building and deploying in one command.
 
+## Automatic production deployments
+
+Cloudflare Workers Builds uses [build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/) on `main`. Manage these paths under **Settings → Build → Build watch paths** for each Worker.
+
+- Trajan and its Code Mode sandbox watch `apps/trajan/*`, `apps/code-mode-sandbox/*`, and `packages/*`.
+- Concierge watches `apps/concierge/*`.
+
+Both triggers also watch `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.base.json`, `tsconfig.json`, `.node-version`, and `.npmrc`. Add a shared package path to an app's trigger when that app starts depending on it. Cloudflare bypasses watch paths for pushes with zero changed files, at least 3,000 changed files, or at least 20 commits.
+
 ## Trajan
 
 [Trajan](apps/trajan/README.md) consists of the app Worker and its Code Mode sandbox Worker. Start it locally with `npm run dev -w @trajan/app`.
