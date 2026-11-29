@@ -29,6 +29,7 @@ export default defineConfig({
         ],
       },
     ],
+    overrides: [{ files: ["apps/website/**/*.astro"], globals: { Astro: "readonly" } }],
     env: cloudflare.env,
     ignorePatterns: cloudflare.ignorePatterns,
     options: { typeAware: true, typeCheck: true, denyWarnings: true },

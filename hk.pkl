@@ -6,7 +6,10 @@ local npmExec = List("npm", "exec", "--no", "--")
 local viteCheck = npmExec + List("effect-tsgo", "vp", "check", "--no-error-on-unmatched-pattern")
 
 steps {
-  ["check-added-large-files"] = Builtins.check_added_large_files
+  ["check-added-large-files"] = (Builtins.check_added_large_files) {
+    // npm generates the shared lockfile for all workspaces.
+    exclude = Regex(#"^package-lock\.json$"#)
+  }
   ["check-case-conflict"] = Builtins.check_case_conflict
   ["check-merge-conflict"] = Builtins.check_merge_conflict
   ["detect-private-key"] = Builtins.detect_private_key
