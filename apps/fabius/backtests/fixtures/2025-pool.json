@@ -1,0 +1,1970 @@
+{
+  "season": 2025,
+  "weeks": [
+    {
+      "week": 1,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "NE",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-013",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-029",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-030",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "MIA",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "NE",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "WAS",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "MIA",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "CAR",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-020",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-010",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "CIN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "PHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "PIT",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-008",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "PHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-043",
+          "pick": "DET",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-026",
+          "pick": "MIA",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-019",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "PHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "JAX",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-025",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "JAX",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "MIA",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-005",
+          "pick": "ARI",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 2,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-013",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-029",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-030",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "NO",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "MIA",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-020",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-010",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "SF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-008",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-043",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-026",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-019",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "ARI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-025",
+          "pick": "DAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-005",
+          "pick": "PIT",
+          "result": "lost"
+        }
+      ]
+    },
+    {
+      "week": 3,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-013",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-029",
+          "pick": "GB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-030",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "WAS",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "JAX",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-020",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-010",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "GB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-008",
+          "pick": "GB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-043",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-026",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-019",
+          "pick": "GB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "GB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-025",
+          "pick": "JAX",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "IND",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 4,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "LAC",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "LAC",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-013",
+          "pick": "GB",
+          "result": "tied"
+        },
+        {
+          "entry_id": "entry-029",
+          "pick": "CIN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-030",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "GB",
+          "result": "tied"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-020",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-010",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "GB",
+          "result": "tied"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "LAC",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-008",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-043",
+          "pick": "WAS",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-026",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-019",
+          "pick": "SF",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-025",
+          "pick": "BAL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "LAC",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "DET",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 5,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "NYG",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "NYG",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "MIN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "NO",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "ARI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-030",
+          "pick": "MIN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "ARI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "SEA",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "NO",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "MIN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "MIN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "ARI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-020",
+          "pick": "LAR",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-010",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "PHI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "MIN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "LAR",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "PHI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-008",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "ARI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-043",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "CAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-026",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "NO",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-019",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "BUF",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "ARI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "MIN",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 6,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "PIT",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "PIT",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-030",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "PIT",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "LV",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "PIT",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "LV",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-020",
+          "pick": "WAS",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-010",
+          "pick": "PHI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-008",
+          "pick": "PHI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-043",
+          "pick": "BUF",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-026",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-019",
+          "pick": "BUF",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "PIT",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "DEN",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 7,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "CHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-030",
+          "pick": "PIT",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "CHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "CLE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-026",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "CHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "KC",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 8,
+      "entries": [
+        {
+          "entry_id": "entry-018",
+          "pick": "CIN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-034",
+          "pick": "PHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-024",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-003",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "KC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-015",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-014",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "TB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-035",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-011",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-041",
+          "pick": "CIN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-021",
+          "pick": "CIN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-023",
+          "pick": "TEN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-039",
+          "pick": "CIN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-016",
+          "pick": "ATL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-022",
+          "pick": "CIN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-033",
+          "pick": "CIN",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "TB",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 9,
+      "entries": [
+        {
+          "entry_id": "entry-034",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-017",
+          "pick": "GB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-036",
+          "pick": "GB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-001",
+          "pick": "DET",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "NE",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "LAR",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 10,
+      "entries": [
+        {
+          "entry_id": "entry-034",
+          "pick": "BUF",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-032",
+          "pick": "BUF",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-004",
+          "pick": "CHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-037",
+          "pick": "CAR",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "CHI",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-006",
+          "pick": "CAR",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-007",
+          "pick": "BUF",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "IND",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "HOU",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-031",
+          "pick": "CAR",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "LAR",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "SEA",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 11,
+      "entries": [
+        {
+          "entry_id": "entry-004",
+          "pick": "GB",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "SF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "PIT",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "BUF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "NE",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 12,
+      "entries": [
+        {
+          "entry_id": "entry-004",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "BAL",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "DET",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "JAX",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "JAX",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "SEA",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "SF",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "BAL",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 13,
+      "entries": [
+        {
+          "entry_id": "entry-004",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-002",
+          "pick": "PHI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "LAC",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-009",
+          "pick": "LAR",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "DEN",
+          "result": "won"
+        },
+        {
+          "entry_id": "entry-040",
+          "pick": "PHI",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-038",
+          "pick": "BAL",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "JAX",
+          "result": "won"
+        }
+      ]
+    },
+    {
+      "week": 14,
+      "entries": [
+        {
+          "entry_id": "entry-004",
+          "pick": "TB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-012",
+          "pick": "TB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-028",
+          "pick": "TB",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-027",
+          "pick": "CLE",
+          "result": "lost"
+        },
+        {
+          "entry_id": "entry-042",
+          "pick": "GB",
+          "result": "won"
+        }
+      ]
+    }
+  ]
+}

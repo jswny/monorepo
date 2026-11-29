@@ -1,0 +1,54 @@
+{
+  "source": "Silver Bulletin 2025 ELWAY game projection Datawrapper chart",
+  "chart": "https://datawrapper.dwcdn.net/KOo33/",
+  "snapshots": [
+    {
+      "week": 7,
+      "version": 8,
+      "published_at": "2025-10-16T20:05:43.000Z",
+      "sha256": "78e91ae83fb8a5a598887edca037562549f13b96dd64e8b87fff1e6a98ae73c0"
+    },
+    {
+      "week": 8,
+      "version": 11,
+      "published_at": "2025-10-22T01:05:53.000Z",
+      "sha256": "d259ba82d27a303471ef9a3220437c2354478ee919cfb82071fa95eaf727d4b4"
+    },
+    {
+      "week": 9,
+      "version": 13,
+      "published_at": "2025-10-29T00:37:01.000Z",
+      "sha256": "48a82bc872052e361455a29ebfc1e1923a34dc1fe5c7969cae10a30ed6554ee8"
+    },
+    {
+      "week": 10,
+      "version": 14,
+      "published_at": "2025-11-05T16:03:26.000Z",
+      "sha256": "d06f77b017e4a912b330c4704023168176d7b89b96e14449742ec18a2fc12e91"
+    },
+    {
+      "week": 11,
+      "version": 15,
+      "published_at": "2025-11-11T19:46:14.000Z",
+      "sha256": "2f17e2d0b3078c1a6aeadc22a78048350a290aad13e1ab3de40c5e1a3b2515df"
+    },
+    {
+      "week": 12,
+      "version": 16,
+      "published_at": "2025-11-18T23:53:47.000Z",
+      "sha256": "b32f7dee3debbd52375ab1877165f26d5d91b4f3bc2457c45e027de2382425d9"
+    },
+    {
+      "week": 13,
+      "version": 17,
+      "published_at": "2025-11-25T18:37:39.000Z",
+      "sha256": "6ad80f6c1b4705cad5f6de829bfd18488e96b764deeb82b44a08547d55617072"
+    },
+    {
+      "week": 14,
+      "version": 18,
+      "published_at": "2025-12-02T18:45:38.000Z",
+      "sha256": "e344aa73e9aa796c3d276691a00ab14e1e8b44622498b0d8fcb91b6b1cbdafb3"
+    }
+  ]
+}

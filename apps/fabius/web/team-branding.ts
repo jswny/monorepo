@@ -1,0 +1,38 @@
+import type { NflTeamCode } from "../src/data/team-codes";
+
+// Team colors: nflverse/nflverse-pbp teams_colors_logos.csv.
+// Logos: its ESPN logo URLs, stored locally at 96 px in public/team-logos/.
+export const teamColors: Record<NflTeamCode, string> = {
+  ARI: "#97233F",
+  ATL: "#A71930",
+  BAL: "#241773",
+  BUF: "#00338D",
+  CAR: "#0085CA",
+  CHI: "#0B162A",
+  CIN: "#FB4F14",
+  CLE: "#FF3C00",
+  DAL: "#002244",
+  DEN: "#002244",
+  DET: "#0076B6",
+  GB: "#203731",
+  HOU: "#03202F",
+  IND: "#002C5F",
+  JAX: "#006778",
+  KC: "#E31837",
+  LAC: "#007BC7",
+  LAR: "#003594",
+  LV: "#000000",
+  MIA: "#008E97",
+  MIN: "#4F2683",
+  NE: "#002244",
+  NO: "#D3BC8D",
+  NYG: "#0B2265",
+  NYJ: "#003F2D",
+  PHI: "#004C54",
+  PIT: "#000000",
+  SEA: "#002244",
+  SF: "#AA0000",
+  TB: "#A71930",
+  TEN: "#4495D2",
+  WAS: "#5A1414",
+};

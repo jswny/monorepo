@@ -1,0 +1,40 @@
+{
+  "name": "fabius",
+  "version": "0.0.0",
+  "private": true,
+  "description": "NFL survivor-pool dashboard and pick analysis",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build --mode production",
+    "deploy": "npm run build && npm run deploy:prebuilt --",
+    "types": "cf workers types",
+    "type-check": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "deploy:prebuilt": "cf deploy --prebuilt --mode production",
+    "deploy:dry-run": "npm run deploy:prebuilt -- --dry-run",
+    "backtest": "npm run backtest:rival-picks && npm run backtest:rebuys && npm run backtest:popularity && npm run backtest:attrition && npm run backtest:pool-ev && npm run backtest:field-information",
+    "backtest:rival-picks": "node backtests/2025-rival-picks.mjs",
+    "backtest:rebuys": "node backtests/2025-rebuys.mjs",
+    "backtest:popularity": "node backtests/2025-popularity.mjs",
+    "backtest:attrition": "node backtests/2025-field-attrition.mjs",
+    "backtest:pool-ev": "node backtests/2025-pool-ev.mjs",
+    "backtest:field-information": "node backtests/2025-field-information.mjs",
+    "backtest:single-entry-audit": "node backtests/2025-single-entry-audit.mjs",
+    "audit:snapshot": "node backtests/audit-snapshot.mjs",
+    "audit:sensitivity": "node backtests/sensitivity-snapshot.mjs",
+    "audit:linked-shortlist": "node backtests/linked-shortlist-audit.mjs"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.11.1",
+    "fflate": "^0.8.3",
+    "hono": "^4.13.9",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1"
+  }
+}

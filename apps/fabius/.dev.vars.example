@@ -1,0 +1,17 @@
+# Set the game-projections CSV URL for the pool model:
+ELWAY_FORECASTS_CSV_URL=your-elway-csv-url
+# Optional local timer test override (milliseconds; default is one hour):
+# ELWAY_REFRESH_INTERVAL_MS=3000
+# Optional pool workbook XLSX export URL. Keep the real link in .dev.vars or a Worker secret:
+# POOL_WORKBOOK_URL=https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/export?format=xlsx
+# Optional local pool refresh timer test override (milliseconds; default is five minutes):
+# POOL_REFRESH_INTERVAL_MS=3000
+# Required for Kalshi odds: key ID and matching RSA or Ed25519 PEM private key.
+# Keep the full PEM, including its header and footer, inside a multiline quoted value.
+# KALSHI_API_KEY_ID=your-kalshi-key-id
+# KALSHI_PRIVATE_KEY="your-complete-pem"
+# Optional ESPN game refresh intervals (milliseconds; defaults are five minutes and one day):
+# GAME_REFRESH_INTERVAL_MS=3000
+# GAME_FULL_REFRESH_INTERVAL_MS=60000
+# Optional Kalshi pre-kickoff odds refresh interval (milliseconds; default is fifteen minutes):
+# HISTORICAL_ODDS_REFRESH_INTERVAL_MS=3000

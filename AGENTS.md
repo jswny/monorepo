@@ -26,6 +26,7 @@ Always read the linked `AGENTS.md` before working on an app. When adding an app,
 | App                   | Agent instructions                                   |
 | --------------------- | ---------------------------------------------------- |
 | `apps/concierge`      | [apps/concierge/AGENTS.md](apps/concierge/AGENTS.md) |
+| `apps/fabius`         | [apps/fabius/AGENTS.md](apps/fabius/AGENTS.md)       |
 | `apps/sturm`          | [apps/sturm/AGENTS.md](apps/sturm/AGENTS.md)         |
 | `apps/trajan`         | [apps/trajan/AGENTS.md](apps/trajan/AGENTS.md)       |
 | `apps/trajan-sandbox` | [apps/trajan/AGENTS.md](apps/trajan/AGENTS.md)       |
@@ -43,5 +44,5 @@ Trajan’s agent instructions also apply to its supporting packages.
 ### Workers Builds
 
 - Configure production triggers on `main` from the repository root. Use `npm run check && npm run build -w <workspace>` as the build command and `npm run deploy:prebuilt -w <workspace>` as the deploy command. GitHub Actions runs checks and dry runs, while Workers Builds deploys.
-- Configure [build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/) under **Settings → Build**. Trajan watches `apps/trajan/*`, `apps/trajan-sandbox/*`, and `packages/*`. The sandbox deploys with Trajan in sandbox-first order. Concierge watches `apps/concierge/*`. Sturm watches `apps/sturm/*`.
+- Configure [build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/) under **Settings → Build**. Trajan watches `apps/trajan/*`, `apps/trajan-sandbox/*`, and `packages/*`. The sandbox deploys with Trajan in sandbox-first order. Concierge watches `apps/concierge/*`. Fabius watches `apps/fabius/*`. Sturm watches `apps/sturm/*`.
 - App triggers also watch `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.base.json`, `tsconfig.json`, `.node-version`, and `.npmrc`. Add a shared package path to an app’s trigger when the app starts depending on it. Cloudflare bypasses these filters on pushes with zero changed files, at least 3,000 changed files, or at least 20 commits.
