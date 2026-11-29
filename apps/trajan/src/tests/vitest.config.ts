@@ -50,7 +50,7 @@ export default defineConfig({
                     ...wasm,
                   ],
                   durableObjects: {
-                    CodemodeSandbox: { className: "CodemodeSandbox", useSQLite: true },
+                    Sandbox: { className: "Sandbox", useSQLite: true },
                   },
                 },
               ],

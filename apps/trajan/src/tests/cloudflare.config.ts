@@ -12,7 +12,7 @@ export default defineConfig(() => ({
     env: {
       SANDBOX: bindings.durableObject({
         worker: sandboxWorker,
-        exportName: "CodemodeSandbox",
+        exportName: "Sandbox",
       }),
       CHAT_TEST: bindings.durableObject({
         worker: "trajan-test",

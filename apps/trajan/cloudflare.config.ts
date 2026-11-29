@@ -29,7 +29,7 @@ export default defineConfig(({ mode }) => {
         BROWSER: bindings.browser({ dev: { remote: true } }),
         SANDBOX: bindings.durableObject({
           worker: sandboxWorker,
-          exportName: "CodemodeSandbox",
+          exportName: "Sandbox",
         }),
         Trajan: bindings.durableObject({ worker: name, exportName: "Trajan" }),
       },
