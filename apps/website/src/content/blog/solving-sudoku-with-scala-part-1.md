@@ -9,7 +9,7 @@ Sudoku is a simple game with simple rules. However, solving a Sudoku board is no
 
 For the first part of this series of tutorials, we will be learning how to **calculate the peers of a coordinate**.
 
-### Calculating Peers
+## Calculating Peers
 
 The first step in this process will be to write a simple function which will return the peers of a given coordinate. For this tutorial, we will be using a Sudoku board which starts at the location **(0,0)**, and ends at the location **(8,8)**.
 

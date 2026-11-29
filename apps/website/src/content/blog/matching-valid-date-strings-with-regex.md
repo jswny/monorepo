@@ -18,83 +18,17 @@ Let's start by defining exactly what we need to do. Dates are quirky, so we are 
 
 Let's start by figuring out which months have which amounts of days, their digit equivalents, and an applicable regex which will match each group of months as `MM`:
 
-<table>
-  <tr>
-    <td>
-      # of Days
-    </td>
-    <td>
-      Months
-    </td>
-    <td>
-      Digit Equivalent
-    </td>
-    <td>
-      Regex
-    </td>
-  </tr>
-  <tr>
-    <td>
-      28
-    </td>
-    <td>
-      Feb (no leap)
-    </td>
-    <td>
-      02
-    </td>
-    <td>
-      <code>(02)</code>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      29
-    </td>
-    <td>
-      Feb (leap)
-    </td>
-    <td>
-      02
-    </td>
-    <td>
-      <code>(02)</code>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      30
-    </td>
-    <td>
-      Apr, Jun, Sep, Nov
-    </td>
-    <td>
-      04, 06, 09, 11
-    </td>
-    <td>
-      <code>((0[469])|11)</code>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      31
-    </td>
-    <td>
-      Jan, Mar, May, Jul, Aug, Oct, Dec
-    </td>
-    <td>
-      01, 03, 05, 07, 08, 10, 12
-    </td>
-    <td>
-      <code>((0[13578])|1[02])</code>
-    </td>
-  </tr>
-</table>
+| # of Days | Months                            | Digit Equivalent           | Regex                 |
+| --------- | --------------------------------- | -------------------------- | --------------------- |
+| 28        | Feb (no leap)                     | 02                         | `(02)`                |
+| 29        | Feb (leap)                        | 02                         | `(02)`                |
+| 30        | Apr, Jun, Sep, Nov                | 04, 06, 09, 11             | `((0[469])\|11)`      |
+| 31        | Jan, Mar, May, Jul, Aug, Oct, Dec | 01, 03, 05, 07, 08, 10, 12 | `((0[13578])\|1[02])` |
 
-28 Days - Feb (non-leap) - 02 - (02)
-29 Days - Feb (leap) - 02 - (02)
-30 Days - Apr, Jun, Sep, Nov - 04, 06, 09, 11 - ((0[469])|11)
-31 Days - Jan, Mar, May, Jul, Aug, Oct, Dec - 01, 03, 05, 07, 08, 10, 12 - ((0[13578])|1[02])
+- 28 Days - Feb (non-leap) - 02 - `(02)`
+- 29 Days - Feb (leap) - 02 - `(02)`
+- 30 Days - Apr, Jun, Sep, Nov - 04, 06, 09, 11 - `((0[469])|11)`
+- 31 Days - Jan, Mar, May, Jul, Aug, Oct, Dec - 01, 03, 05, 07, 08, 10, 12 - `((0[13578])|1[02])`
 
 Now, let's write a few small expressions to match each group of days as `DD`:
 

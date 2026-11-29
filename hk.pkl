@@ -17,14 +17,16 @@ steps {
     glob = "**/*"
     types = null
   }
+  ["rumdl"] = Builtins.rumdl
   ["worker-types"] {
     glob = sourceFiles
+    depends = "rumdl"
     check = new Command {
       argv = npmExec + List("vp", "run", "-r", "types")
     }
   }
   ["vite-check"] {
-    glob = List(sourceFiles, "**/*.{css,html,json,jsonc,md,mdx,toml,yaml,yml}")
+    glob = List(sourceFiles, "**/*.{css,html,json,jsonc,mdx,toml,yaml,yml}")
     depends = "worker-types"
     check = new Command {
       argv = viteCheck + List("--", "{{files}}")
@@ -43,7 +45,7 @@ hooks {
         step_condition = "!exec_ok('git diff --cached --quiet -- apps/website/src " +
           "apps/website/astro.config.mjs apps/website/cloudflare.config.ts " +
           "apps/website/package.json apps/website/tsconfig.json')"
-        depends = "vite-check"
+        depends = List("rumdl", "vite-check")
         check = new Command {
           argv = List("npm", "run", "type-check", "-w", "website")
         }

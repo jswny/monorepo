@@ -65,7 +65,7 @@ Matches only Roman numerals from 0 to 39.
 
 ## Date
 
-Matches date strings in the format of `YYYY-MM-DD` with support for leap years. I've written a guide on how this expression was derived [here](/blog/matching-valid-date-strings-with-regex/).
+Matches date strings in the format of `YYYY-MM-DD` with support for leap years. I've written a [guide to deriving this regular expression](/blog/matching-valid-date-strings-with-regex/).
 
 ```javascript
 (([0-9][0-9]((0[48])|([2468][048])|([13579][26])))(-)(((02)(-)((0[1-9])|([1-2][0-9])))|(((0[469])|11)(-)((0[1-9])|([1-2][0-9])|(30)))|(((0[13578])|1[02])(-)((0[1-9])|([1-2][0-9])|(3[0-1])))))|(([0-9][0-9]((0[1235679])|([2468][1235679])|([13579][1345789])))(-)(((02)(-)((0[1-9])|([1-2][0-8])))|(((0[469])|11)(-)((0[1-9])|([1-2][0-9])|(30)))|(((0[13578])|1[02])(-)((0[1-9])|([1-2][0-9])|(3[0-1])))))

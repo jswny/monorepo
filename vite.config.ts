@@ -3,6 +3,9 @@ import { recommended } from "@effect/tsgo/oxlint-presets";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
+  fmt: {
+    ignorePatterns: ["**/*.md", "**/*.markdown"],
+  },
   lint: {
     extends: [
       cloudflare,
