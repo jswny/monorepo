@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node", "@cloudflare/vitest-plugin/types", "vite/client"],
+    "lib": ["ES2024", "DOM", "DOM.Iterable"]
+  },
+  "include": [
+    "src",
+    "tests",
+    "cloudflare.config.ts",
+    "vite.config.ts",
+    "vitest.config.ts",
+    ".cloudflare/types"
+  ]
+}

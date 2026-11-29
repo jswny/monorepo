@@ -1,0 +1,42 @@
+{
+  "name": "sturm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Discord AI bot built on Cloudflare Workers",
+  "keywords": [
+    "agents",
+    "ai",
+    "cloudflare"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build --mode production",
+    "deploy": "npm run build && npm run deploy:prebuilt --",
+    "types": "cf workers types",
+    "test": "vp test run --config vitest.config.ts",
+    "test:ai": "STURM_RUN_DEBUG_AI_INTEGRATION=true vp test run --config vitest.config.ts tests/debug-ai.integration.test.ts --reporter verbose",
+    "bench:prompt-replay": "STURM_RUN_PROMPT_REPLAY=true vp test run --config vitest.config.ts tests/prompt-replay.benchmark.test.ts --reporter verbose",
+    "deploy:prebuilt": "cf deploy --prebuilt --mode production --force",
+    "deploy:dry-run": "npm run deploy:prebuilt -- --dry-run",
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.27",
+    "@cloudflare/codemode": "0.5.1",
+    "@cloudflare/shell": "0.4.3",
+    "@cloudflare/think": "0.15.1",
+    "agents": "0.20.1",
+    "ai": "7.0.48",
+    "discord-api-types": "0.38.52",
+    "discord-interactions": "4.4.0",
+    "liquidjs": "10.28.0",
+    "workers-ai-provider": "4.0.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.8.3",
+    "vitest": "5.1.1"
+  }
+}

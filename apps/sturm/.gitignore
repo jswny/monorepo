@@ -1,0 +1,3 @@
+# Prompt replay fixtures can contain private Discord context.
+tests/fixtures/prompt-replay/*.local.json
+tests/fixtures/prompt-replay/*.results.json

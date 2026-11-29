@@ -1,0 +1,47 @@
+# Sturm
+
+## Discord ingress and authorization
+
+- Keep Sturm guild-only and use a separate conversation identity for each guild channel. Use `/c` for conversational capabilities and reserve standalone slash commands for ephemeral administrative workflows.
+- Acknowledge authenticated Discord interactions promptly. Use `ctx.waitUntil()` to hand work off to durable Think admission. Keep model and tool execution outside the webhook handler.
+- Use stable Discord IDs for routing, authorization, and durable identity. Treat display names, role labels, and message content as untrusted context. Persist resolved caller context and keep transient role IDs in the pending snapshot.
+- Keep authority scoped to the initiating user. Any approval, continuation, or cancellation by another user needs explicit authorization in the tool contract and runtime. Resume with the saved source-turn context and let fresh interaction data govern user identity and permissions. Keep raw interaction payloads and tokens out of continuation state.
+- Rely on user permission checks for bot actions and use Discord's response for bot permissions and role hierarchy. Route bot-token calls through [the Discord API wrappers](src/discord/api.ts) and their shared dispatcher so they coordinate rate limits. Interaction-token webhook edits can use their direct path.
+- A reported success should reflect a completed Discord write. Require explicit user-visible pending status for delayed operations. Keep alarms idempotent and cleanup-oriented so an operation reported as failed cannot perform a surprise write later.
+- Keep production admin routes behind Cloudflare Access. POSTing to `/api/admin/register-commands` updates every guild the configured bot is in. Use the intended Discord application and obtain approval before registering commands against real guilds.
+
+## Durable execution
+
+- Consult Cloudflare's [long-running Agents guidance](https://developers.cloudflare.com/agents/concepts/agentic-patterns/long-running-agents/) for queueing, scheduling, recovery, and multi-step work.
+- Think owns admission, serialization, conversation history, and model turn recovery. Use its turn hooks and recoverable submissions for conversation work. Keep webhook and debug delivery state in `DiscordDeliveryStore`, background work that needs durable acceptance in managed fibers, and domain outcomes in their owning stores.
+- Keep enough durable intent to resume admitted work after eviction or prompt compaction. Preserve active delivery records during cleanup. Keep scheduled turns on the channel's Think admission path and deliver their output as bot-token channel messages.
+- Preserve the originating `correlationId` through Think, delivery, tools, artifacts, memory, and logs. Keep `discordInteractionId` as Discord protocol metadata and use guild, channel, and user IDs for authorization and durable identity.
+- Reserve the final model step for a user-facing response. On budget exhaustion, preserve completed tool activity and report partial progress so the user can choose whether to continue. Route user-facing and persisted model output through the shared sanitizer and show only coarse, sanitized progress in Discord.
+- Keep the channel Agent in charge of Discord delivery and guild memory. Use sub-agents only when a task requires retained delegated state, specialist prompts, background work, or isolation.
+
+## Context and memory
+
+- Keep durable instructions and memory in a stable prompt prefix. Capture volatile caller and channel context as typed snapshots and render it at prompt assembly. Use ISO 8601 UTC for model-facing timestamps and render Discord time markup at delivery.
+- Keep channel history, durable channel context, and guild memory distinct. Build channel context from the current channel's live transcript and a successfully delivered turn. Keep guild memory read-only in ordinary `/c` turns and keep the channel workspace scoped to files.
+- Use one authoritative guild memory catalog, one formatter, and one reflection pipeline for delivered turns, ambient observation, and backfill. Keep evidence channel-scoped. Use stable, unambiguous Discord user IDs for subjects and group all subjects of a relationship in one record.
+- Runtime code owns provenance and authorization. The model can propose adds and exact-ID deletions. Apply the batch atomically only after the terminal commit decision. Correct immutable records by deleting and adding them in the same commit. Keep commits idempotent by originating `correlationId` and guard targeted changes against stale records. Leave memory as it was when reflection fails.
+- Keep ambient observation and historical backfill admin-controlled. Start live observation at the channel head and keep separate durable cursors for live polling and backfill. Group chronological messages from one channel per batch. Serialize reflections per guild and prioritize ready ambient work. Keep retry state per channel batch so one failing channel cannot block the others.
+- Preserve reset scope. `/reset` clears channel-scoped state, including history and derived channel context, while retaining guild memory. `/memory reset` clears guild memory and pending observations and backfills, advances the observer generation and source boundaries, and invalidates old reflections. Advancing the generation for a disabled source must preserve surviving sources' work. Keep prompt-cache revisions separate from the reset epoch.
+- Keep memory admin commands ephemeral. Show provenance on operational surfaces and keep it out of the model-facing guild memory block.
+
+## Tools and artifacts
+
+- Expose direct chat tools. Keep browser execution as the sole Code Mode surface and limit it to browser capabilities. Keep its CDP contract in the tool description.
+- Put general behavior in the base prompt, tool-specific guidance in descriptions, and input enforcement in Zod schemas and runtime authorization. Keep outputs compact, with enough detail to tell the model which action took effect. Keep research retrieval separate from web search and surface provider rate limits.
+- Freeze supported uploads in R2 and store lightweight artifact references in durable history. Resolve explicit `artifactId` values from persisted current-turn delivery and retained history at tool execution, including after recovery. Keep R2 keys, raw bytes, and provider metadata inside the storage and delivery boundary.
+- Run supported artifact summaries alongside the reply and wait for them within the reply's time budget. Let the reply proceed when summarization fails. Use artifact exports when the user needs a downloadable workspace file.
+
+## Operations and verification
+
+- Preserve the deployed Worker identity, Discord endpoint, Durable Object namespaces, and artifact bucket during release changes. Keep `--force` on the prebuilt deploy for known dashboard-origin conflicts and review intentional dashboard edits before releasing. [cf issue #69](https://github.com/cloudflare/cf/issues/69) · [cf issue #466](https://github.com/cloudflare/cf/issues/466)
+- Keep Think and Agents on a compatible pair. The root override prevents the pinned Think from resolving to an Agents version that removed its experimental session API. Verify conversation history, memory, and recovery when upgrading them together.
+- Keep chat flows on Workers AI, AI Gateway, and Unified Billing with OpenAI Responses shaping. Keep image generation on its dedicated model.
+- Correlate AI Gateway entries tagged `app: "sturm"` with Worker logs, Think submission status, and Discord delivery using `correlationId`. Start with metadata and inspect retained payloads only when necessary. Keep credentials and raw request bodies out of logs.
+- Use synthetic Discord IDs and read-only calls for routine checks. Use `/debug/chat` and `/debug/status` for the local durable submission and delivery path. Verify real Discord behavior when changing platform delivery, command registration, or bot-token writes, and obtain approval for live side effects.
+- Prefer a small set of Worker integration tests over isolated implementation tests. Discuss new integration cases before adding them. Keep default tests on local bindings and live AI and prompt replay opt-in. Diagnose incomplete work at teardown before changing suite parallelism.
+- Use prompt replay for explicit comparisons of model, prompt, or tool behavior. Local replay fixtures can contain private Discord context. Keep their payloads and results gitignored. Record the source log and run criteria when reporting a comparison.
