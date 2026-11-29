@@ -8,10 +8,7 @@ export const sandboxWorker = defineWorker({
   compatibilityDate: "2026-11-16",
   workersDev: false,
   previewUrls: false,
-  exports: {
-    Sandbox: exports.durableObject({ storage: "sqlite" }),
-    CodemodeSandbox: exports.durableObject({ storage: "sqlite" }),
-  },
+  exports: { Sandbox: exports.durableObject({ storage: "sqlite" }) },
   observability: { enabled: true, traces: { enabled: true } },
 });
 
