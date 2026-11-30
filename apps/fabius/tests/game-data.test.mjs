@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { finalOutcomes, mergeEspnGames, parseEspnWeek } from "../src/data/game-data.ts";
 
 function event({
@@ -37,7 +37,7 @@ function scoreboard(events) {
   return { season: { year: 2026 }, week: { number: 3 }, events };
 }
 
-void test("ESPN finals determine outcomes, while scheduled games retain their kickoff state", () => {
+test("ESPN finals determine outcomes, while scheduled games retain their kickoff state", () => {
   const games = parseEspnWeek(
     scoreboard([
       event(),
@@ -63,7 +63,7 @@ void test("ESPN finals determine outcomes, while scheduled games retain their ki
   assert.deepEqual([games[1].home_score, games[1].away_score], [null, null]);
 });
 
-void test("ESPN results require explicit final status and valid scores", () => {
+test("ESPN results require explicit final status and valid scores", () => {
   const tied = parseEspnWeek(scoreboard([event({ homeScore: "21", awayScore: "21" })]), 2026, 3);
   assert.deepEqual(finalOutcomes(tied), { "2026_03_ATL_GB": "tie" });
   assert.deepEqual(
@@ -106,7 +106,7 @@ void test("ESPN results require explicit final status and valid scores", () => {
   assert.throws(() => parseEspnWeek(scoreboard([event()]), 2026, 4), /does not match/);
 });
 
-void test("schedule refresh updates kickoff times but cannot lose a final result", () => {
+test("schedule refresh updates kickoff times but cannot lose a final result", () => {
   const previous = parseEspnWeek(scoreboard([event()]), 2026, 3);
   const changedTime = parseEspnWeek(scoreboard([event({ date: "2026-09-25T01:00Z" })]), 2026, 3);
   assert.equal(mergeEspnGames(previous, changedTime)[0].kickoff_at, "2026-09-25T01:00:00.000Z");

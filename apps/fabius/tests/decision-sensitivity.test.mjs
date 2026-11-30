@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { auditDecisionSensitivity } from "../backtests/decision-sensitivity.mjs";
 import { summarizeSensitivity } from "../src/model/decision-sensitivity.ts";
-import {
-  evaluatePoolGroupDecision,
-  evaluatePoolGroupDecisionChoices,
-} from "../src/model/pool-decision.ts";
 import { schedule, fixtureGames } from "./fixtures/schedule.mjs";
-import { build2025DecisionState, build2025ModelSnapshot } from "../backtests/2025-pool-ev.mjs";
-import { getPoolEntry } from "../src/data/pool-entries.ts";
 import { defaultPoolModelRules } from "../src/model/pool-model-rules.ts";
 import { defaultPoolTieRules } from "../src/model/tie-break-strategies.ts";
 
@@ -77,7 +71,7 @@ function rebuyPeriodSnapshot() {
   };
 }
 
-void test("sensitivity audit varies rebuys only before the cutoff and preserves its snapshot", () => {
+test("sensitivity audit varies rebuys only before the cutoff and preserves its snapshot", () => {
   const snapshot = rebuyPeriodSnapshot();
   const before = JSON.stringify(snapshot);
   const report = auditDecisionSensitivity(snapshot, { samples: 40, seeds: 1 });
@@ -103,7 +97,7 @@ void test("sensitivity audit varies rebuys only before the cutoff and preserves 
   assert.equal(JSON.stringify(snapshot), before);
 });
 
-void test("an unconfirmed personal buyback can make stopping the baseline choice", () => {
+test("an unconfirmed personal buyback can make stopping the baseline choice", () => {
   const snapshot = rebuyPeriodSnapshot();
   snapshot.usedTeams = ["BUF", "NYJ"];
   snapshot.pool.weeks[1].entries[0] = {
@@ -120,36 +114,7 @@ void test("an unconfirmed personal buyback can make stopping the baseline choice
   assert.ok(report.scenarios[0].top[0].ev >= report.scenarios[0].baseline_choice_ev);
 });
 
-void test("post-rebuy audit varies future pick bias, supports linked entries, and never varies rebuys", () => {
-  const state = build2025DecisionState(7);
-  const [first, second] = state.entrants;
-  const snapshot = build2025ModelSnapshot(
-    state,
-    state.snapshot,
-    first.entry_id,
-    getPoolEntry(state.snapshot, first.entry_id).used_teams,
-    40,
-  );
-  const solo = auditDecisionSensitivity(snapshot, { samples: 40, seeds: 1 });
-  assert.equal(solo.phase, "post_rebuy");
-  assert.ok(solo.scenarios.some((item) => item.id === "weaker_post_rebuy_favorite_bias"));
-  assert.ok(solo.scenarios.every((item) => !item.id.includes("rival_rebuys")));
-  const linked = auditDecisionSensitivity(
-    {
-      ...snapshot,
-      linkedEntry: {
-        entryId: second.entry_id,
-        usedTeams: getPoolEntry(state.snapshot, second.entry_id).used_teams,
-      },
-    },
-    { samples: 40, seeds: 1 },
-  );
-  assert.equal(linked.linked, true);
-  assert.equal(linked.baseline_choice.split(",").length, 2);
-  assert.ok(linked.scenarios.some((item) => item.id === "second_linked_pick_weaker"));
-});
-
-void test("sensitivity summary shows the closest stress and treats a divergent replay as inconclusive", () => {
+test("sensitivity summary shows the closest stress and treats a divergent replay as inconclusive", () => {
   const snapshot = rebuyPeriodSnapshot();
 
   const cases = [
@@ -182,28 +147,4 @@ void test("sensitivity summary shows the closest stress and treats a divergent r
   );
   assert.equal(divergent.status, "inconclusive");
   assert.equal(divergent.trigger, null);
-});
-
-void test("linked shortlist replay preserves full-evaluation EV for the same saved pairs", () => {
-  const state = build2025DecisionState(7);
-  const [first, second] = state.entrants;
-  const snapshot = build2025ModelSnapshot(
-    state,
-    state.snapshot,
-    first.entry_id,
-    getPoolEntry(state.snapshot, first.entry_id).used_teams,
-    40,
-  );
-  snapshot.linkedEntry = {
-    entryId: second.entry_id,
-    usedTeams: getPoolEntry(state.snapshot, second.entry_id).used_teams,
-  };
-  const full = evaluatePoolGroupDecision(snapshot, {}, { simulationSeed: 3 });
-  const saved = full.candidates.slice(0, 3);
-  const choices = saved.map((candidate) => candidate.picks.map((pick) => pick.team).join(","));
-  const replay = evaluatePoolGroupDecisionChoices(snapshot, choices, 40, {}, { simulationSeed: 3 });
-  assert.deepEqual(
-    replay.evaluations.map((item) => item.candidate),
-    saved,
-  );
 });

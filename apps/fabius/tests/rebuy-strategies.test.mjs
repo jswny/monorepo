@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vite-plus/test";
 import {
   defaultRebuyPrior,
   estimatedPooledRebuyRate,
@@ -9,7 +9,7 @@ import {
 
 const entry = (entry_id, result, buyback, pick) => ({ entry_id, result, buyback, pick });
 
-void test("prior-season evidence raises the cold-start rate while preserving an unseeded override", () => {
+test("prior-season evidence raises the cold-start rate while preserving an unseeded override", () => {
   const snapshot = { retrieved_at: "2026-09-01T00:00:00Z", weeks: [] };
   const seeded = estimatedPooledRebuyRate(snapshot);
   assert.ok(seeded >= 0.8 && seeded <= 0.85);
@@ -27,7 +27,7 @@ void test("prior-season evidence raises the cold-start rate while preserving an 
   );
 });
 
-void test("a returning pick with an unrecorded buyback counts as a rebuy", () => {
+test("a returning pick with an unrecorded buyback counts as a rebuy", () => {
   const snapshot = {
     retrieved_at: "2026-09-15T00:00:00Z",
     weeks: [

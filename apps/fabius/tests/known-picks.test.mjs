@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import {
   applyKnownCurrentPicks,
   InvalidKnownPick,
@@ -32,7 +32,7 @@ const games = [
   { week: 2, home_team: "BUF", away_team: "NYJ" },
 ];
 
-void test("known picks fill a blank rival cell without changing the sheet snapshot", () => {
+test("known picks fill a blank rival cell without changing the sheet snapshot", () => {
   const picks = parseKnownCurrentPicks('[{"entry_id":"Rival","team":"CHI"}]');
   const { pool, applied } = applyKnownCurrentPicks(snapshot, games, 2, picks, ["mine"]);
   assert.deepEqual(applied, [{ entry_id: "rival", team: "CHI" }]);
@@ -41,7 +41,7 @@ void test("known picks fill a blank rival cell without changing the sheet snapsh
   assert.equal(snapshot.weeks[1].entries[1].pick, null);
 });
 
-void test("the recorded sheet pick wins when a known pick is superseded", () => {
+test("the recorded sheet pick wins when a known pick is superseded", () => {
   const { pool, applied } = applyKnownCurrentPicks(
     snapshot,
     games,
@@ -54,7 +54,7 @@ void test("the recorded sheet pick wins when a known pick is superseded", () => 
   assert.equal(pool.weeks[1].entries[2].pick, "GB");
 });
 
-void test("known picks reject duplicate entries, reused teams, and controlled entries", () => {
+test("known picks reject duplicate entries, reused teams, and controlled entries", () => {
   assert.throws(
     () =>
       parseKnownCurrentPicks(

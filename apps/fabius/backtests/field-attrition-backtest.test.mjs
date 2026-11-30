@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vite-plus/test";
 import {
   independentEntrySurvivors,
   runFieldAttritionBacktest,
   sharedGameSurvivors,
-} from "../backtests/2025-field-attrition.mjs";
+} from "./2025-field-attrition.mjs";
 
-void test("entries on one game share one result, including a tie that eliminates both sides", () => {
+test("entries on one game share one result, including a tie that eliminates both sides", () => {
   const groups = [{ homePicks: 2, awayPicks: 1, homeWin: 0.7, awayWin: 0.295, tie: 0.005 }];
   const shared = sharedGameSurvivors(groups);
   assert.ok(Math.abs(shared[0] - 0.005) < 1e-12);
@@ -19,7 +19,7 @@ void test("entries on one game share one result, including a tie that eliminates
   );
 });
 
-void test("the offline field replay covers every 2025 pick and favors shared outcomes", () => {
+test("the offline field replay covers every 2025 pick and favors shared outcomes", () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = () => {
     throw new Error("Backtests must use local fixtures");

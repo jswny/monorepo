@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { createFuturePickPolicy } from "../src/model/ev-pick-policy.ts";
 
 let seed = 0xc0_ff_ee;
@@ -112,7 +112,7 @@ function exactChoice(forecasts, route, terminalShare = 0.5) {
   return solve(6, new Set());
 }
 
-void test("single-rival three-week policy matches exhaustive game outcomes across seeded cases", () => {
+test("single-rival three-week policy matches exhaustive game outcomes across seeded cases", () => {
   for (let index = 0; index < 40; index++) {
     const { forecasts, route } = scenario(index);
     const expected = exactChoice(forecasts, route);

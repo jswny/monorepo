@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { constants, generateKeyPairSync, verify } from "node:crypto";
+import { test } from "vite-plus/test";
+import { generateKeyPairSync } from "node:crypto";
 import { kalshiSigner } from "../src/data/kalshi-auth.ts";
 import {
   fetchHistoricalOdds,
@@ -27,15 +27,14 @@ const malformedHistoricalFetch = async (url) => {
   throw new Error(`Unexpected URL ${url}`);
 };
 
-const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "der" },
+});
 const credentials = {
   apiKeyId: "test-key-id",
-  privateKeyPem: privateKey
-    .export({
-      type: "pkcs1",
-      format: "pem",
-    })
-    .toString(),
+  privateKeyPem: privateKey,
 };
 
 const game = {
@@ -65,13 +64,37 @@ const archivedCandle = (end, bid, ask) => ({
 const kickoff = Date.parse(game.kickoff_at) / 1000;
 const json = (value, init) => Response.json(value, init);
 
-void test("Kalshi event matching converts source codes and uses the New York kickoff date", () => {
+async function assertKalshiSignature(headers, pathname) {
+  assert.equal(headers.get("KALSHI-ACCESS-KEY"), credentials.apiKeyId);
+  const verificationKey = await crypto.subtle.importKey(
+    "spki",
+    publicKey,
+    { name: "RSA-PSS", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  const message = new TextEncoder().encode(
+    `${headers.get("KALSHI-ACCESS-TIMESTAMP")}GET${pathname}`,
+  );
+  const signature = Buffer.from(headers.get("KALSHI-ACCESS-SIGNATURE"), "base64");
+  assert.equal(
+    await crypto.subtle.verify(
+      { name: "RSA-PSS", saltLength: 32 },
+      verificationKey,
+      signature,
+      message,
+    ),
+    true,
+  );
+}
+
+test("Kalshi event matching converts source codes and uses the New York kickoff date", () => {
   assert.equal(matchesKalshiGame(eventTicker, game), true);
   assert.equal(matchesKalshiGame("KXNFLGAME-26SEP11JACCAR", game), false);
   assert.equal(matchesKalshiGame("KXNFLGAME-26SEP10JACNYG", game), false);
 });
 
-void test("Kalshi requests require credentials and sign the path without query parameters", async () => {
+test("Kalshi requests require credentials and sign the path without query parameters", async () => {
   await assert.rejects(
     fetchHistoricalOdds([game], 2026, { apiKeyId: "", privateKeyPem: "" }, async () => {
       throw new Error("Should not make an unauthenticated request");
@@ -81,24 +104,10 @@ void test("Kalshi requests require credentials and sign the path without query p
   const headers = await (
     await kalshiSigner(credentials)
   )("/trade-api/v2/events?series_ticker=KXNFLGAME");
-  assert.equal(headers.get("KALSHI-ACCESS-KEY"), credentials.apiKeyId);
-  const message = Buffer.from(`${headers.get("KALSHI-ACCESS-TIMESTAMP")}GET/trade-api/v2/events`);
-  assert.equal(
-    verify(
-      "sha256",
-      message,
-      {
-        key: publicKey,
-        padding: constants.RSA_PKCS1_PSS_PADDING,
-        saltLength: constants.RSA_PSS_SALTLEN_DIGEST,
-      },
-      Buffer.from(headers.get("KALSHI-ACCESS-SIGNATURE"), "base64"),
-    ),
-    true,
-  );
+  await assertKalshiSignature(headers, "/trade-api/v2/events");
 });
 
-void test("live candles save the final pre-kickoff bid and ask for both team markets", async () => {
+test("live candles save the final pre-kickoff bid and ask for both team markets", async () => {
   const requests = [];
   const fakeFetch = async (url, init) => {
     requests.push({ url: new URL(url), at: Date.now(), headers: init.headers });
@@ -129,24 +138,7 @@ void test("live candles save the final pre-kickoff bid and ask for both team mar
   assert.ok(requests[1].at - requests[0].at >= 225);
   assert.equal(requests[1].url.searchParams.get("end_ts"), String(kickoff - 1));
   for (const request of requests) {
-    const headers = request.headers;
-    assert.equal(headers.get("KALSHI-ACCESS-KEY"), credentials.apiKeyId);
-    const message = Buffer.from(
-      `${headers.get("KALSHI-ACCESS-TIMESTAMP")}GET${request.url.pathname}`,
-    );
-    assert.equal(
-      verify(
-        "sha256",
-        message,
-        {
-          key: publicKey,
-          padding: constants.RSA_PKCS1_PSS_PADDING,
-          saltLength: constants.RSA_PSS_SALTLEN_DIGEST,
-        },
-        Buffer.from(headers.get("KALSHI-ACCESS-SIGNATURE"), "base64"),
-      ),
-      true,
-    );
+    await assertKalshiSignature(request.headers, request.url.pathname);
   }
   assert.deepEqual(
     quotes.map((quote) => [quote.team, quote.bid, quote.ask]),
@@ -160,7 +152,7 @@ void test("live candles save the final pre-kickoff bid and ask for both team mar
   assert.equal(quotes[0].quoted_at, "2026-09-11T00:19:00.000Z");
 });
 
-void test("Kalshi 429 responses are retried with backoff", async () => {
+test("Kalshi 429 responses are retried with backoff", async () => {
   let eventAttempts = 0;
   const fakeFetch = async (url) => {
     if (url.includes("/events?")) {
@@ -188,7 +180,7 @@ void test("Kalshi 429 responses are retried with backoff", async () => {
   assert.equal(quotes.length, 2);
 });
 
-void test("a successful Kalshi lookup with no NFL game market returns no quotes", async () => {
+test("a successful Kalshi lookup with no NFL game market returns no quotes", async () => {
   let requests = 0;
   const quotes = await fetchHistoricalOdds([game], 2026, credentials, async (url) => {
     assert.match(url, /\/events\?/);
@@ -199,7 +191,7 @@ void test("a successful Kalshi lookup with no NFL game market returns no quotes"
   assert.equal(requests, 1);
 });
 
-void test("completed quotes can be checkpointed before a later Kalshi request fails", async () => {
+test("completed quotes can be checkpointed before a later Kalshi request fails", async () => {
   const laterGame = {
     ...game,
     game_id: "2026_02_CAR_JAX",
@@ -248,7 +240,7 @@ void test("completed quotes can be checkpointed before a later Kalshi request fa
   );
 });
 
-void test("archived markets use the historical candle endpoint when event nesting is empty", async () => {
+test("archived markets use the historical candle endpoint when event nesting is empty", async () => {
   const requests = [];
   const fakeFetch = async (url) => {
     requests.push(new URL(url).pathname);
@@ -282,7 +274,7 @@ void test("archived markets use the historical candle endpoint when event nestin
   );
 });
 
-void test("one archived market failure does not discard the other team quote", async () => {
+test("one archived market failure does not discard the other team quote", async () => {
   const checkpointed = [];
   await assert.rejects(async () => {
     for await (const batch of streamHistoricalOdds(

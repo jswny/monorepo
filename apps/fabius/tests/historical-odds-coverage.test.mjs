@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import {
   historicalOddsCoverage,
   unverifiedHistoricalOddsGameIds,
@@ -60,7 +60,7 @@ const quote = (game, team, quotedKickoff = game.kickoff_at) => ({
   midpoint: 0.41,
 });
 
-void test("coverage uses the stored schedule to count complete, partial, and missing kicked-off games", () => {
+test("coverage uses the stored schedule to count complete, partial, and missing kicked-off games", () => {
   const snapshot = {
     season: 2026,
     retrieved_at: kickoff,
@@ -99,7 +99,7 @@ void test("coverage uses the stored schedule to count complete, partial, and mis
   );
 });
 
-void test("legacy odds snapshots report that schedule inventory has not yet been saved", () => {
+test("legacy odds snapshots report that schedule inventory has not yet been saved", () => {
   assert.equal(
     historicalOddsCoverage(
       { season: 2026, retrieved_at: kickoff, quotes: [] },
@@ -109,7 +109,7 @@ void test("legacy odds snapshots report that schedule inventory has not yet been
   );
 });
 
-void test("a missing quote blocks decisions until its game has a successful Kalshi check", () => {
+test("a missing quote blocks decisions until its game has a successful Kalshi check", () => {
   const snapshot = { season: 2026, retrieved_at: kickoff, expected_games: games, quotes: [] };
   const now = Date.parse("2026-09-12T00:00:00Z");
   assert.deepEqual(historicalOddsCoverage(snapshot, now).unverified_game_ids, [
@@ -144,7 +144,7 @@ void test("a missing quote blocks decisions until its game has a successful Kals
   assert.deepEqual(unverifiedHistoricalOddsGameIds(games.slice(3), null, now), []);
 });
 
-void test("a changed kickoff invalidates an earlier Kalshi check", () => {
+test("a changed kickoff invalidates an earlier Kalshi check", () => {
   const snapshot = {
     season: 2026,
     retrieved_at: kickoff,

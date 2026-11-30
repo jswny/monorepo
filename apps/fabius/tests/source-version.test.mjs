@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { contentVersion, nextChangeMetadata } from "../src/stores/source-version.ts";
 
-void test("content version ignores object key order but changes with source content", async () => {
+test("content version ignores object key order but changes with source content", async () => {
   const first = await contentVersion({ games: [{ team: "BUF", win: 0.6 }], season: 2026 });
   const same = await contentVersion({ season: 2026, games: [{ win: 0.6, team: "BUF" }] });
   const changed = await contentVersion({ season: 2026, games: [{ team: "BUF", win: 0.61 }] });
@@ -10,7 +10,7 @@ void test("content version ignores object key order but changes with source cont
   assert.notEqual(first, changed);
 });
 
-void test("change time advances only when content changes", () => {
+test("change time advances only when content changes", () => {
   const first = nextChangeMetadata(null, null, null, "a", "2026-09-26T12:00:00Z");
   const unchanged = nextChangeMetadata(
     first,

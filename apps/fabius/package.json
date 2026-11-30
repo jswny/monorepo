@@ -10,7 +10,7 @@
     "deploy": "npm run build && npm run deploy:prebuilt --",
     "types": "cf workers types",
     "type-check": "tsc --noEmit",
-    "test": "node --test tests/*.test.mjs",
+    "test": "vp test run --config vitest.config.ts",
     "deploy:prebuilt": "cf deploy --prebuilt --mode production",
     "deploy:dry-run": "npm run deploy:prebuilt -- --dry-run",
     "backtest": "npm run backtest:rival-picks && npm run backtest:rebuys && npm run backtest:popularity && npm run backtest:attrition && npm run backtest:pool-ev && npm run backtest:field-information",

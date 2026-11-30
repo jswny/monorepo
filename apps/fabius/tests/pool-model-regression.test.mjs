@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { schedule, fixtureGames } from "./fixtures/schedule.mjs";
 import { modelPool } from "../src/model/pool-model.ts";
 
 // These are fixed outputs from the committed single-entry model before the
 // linked-entry simulator refactor. They guard the production path independently
 // of the new one-entry group wrapper.
-void test("single-entry rebuy outputs match the pre-refactor model", () => {
+test("single-entry rebuy outputs match the pre-refactor model", () => {
   const forecasts = schedule.games
     .filter((game) => game.week >= 3)
     .map((game, index) => ({
@@ -73,7 +73,7 @@ void test("single-entry rebuy outputs match the pre-refactor model", () => {
   );
 });
 
-void test("single-entry multiweek outputs match the pre-refactor model", () => {
+test("single-entry multiweek outputs match the pre-refactor model", () => {
   const pairs = [
     ["BUF", "NYJ"],
     ["KC", "DEN"],

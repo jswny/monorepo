@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { loadBacktestData, runBacktest } from "../backtests/2025-rival-picks.mjs";
+import { test } from "vite-plus/test";
+import { loadBacktestData, runBacktest } from "./2025-rival-picks.mjs";
 import { historicalPickObservations } from "../src/model/rival-pick-learning.ts";
 
-void test("the frozen 2025 fixture covers every recorded pick and quoted game", () => {
+test("the frozen 2025 fixture covers every recorded pick and quoted game", () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = () => {
     throw new Error("Backtests must use local fixtures");
@@ -23,7 +23,7 @@ void test("the frozen 2025 fixture covers every recorded pick and quoted game", 
   }
 });
 
-void test("changing a held-out pick cannot change that week's fitted parameters or earlier scores", () => {
+test("changing a held-out pick cannot change that week's fitted parameters or earlier scores", () => {
   const original = loadBacktestData();
   const baseline = runBacktest(original);
   const changed = structuredClone(original);

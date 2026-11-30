@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import {
   analysisCacheKey,
   analysisExpiresAt,
@@ -9,7 +9,7 @@ import {
 
 const versions = { games: "g1", forecast: "f1", pool: "p1", historical_odds: "o1", model: "m1" };
 
-void test("analysis key is stable for the same used teams and changes with every input version", () => {
+test("analysis key is stable for the same used teams and changes with every input version", () => {
   const original = analysisCacheKey("entry", ["BUF", "KC"], versions);
   assert.equal(original, analysisCacheKey("entry", ["KC", "BUF"], versions));
   assert.notEqual(original, analysisCacheKey("other", ["BUF", "KC"], versions));
@@ -22,7 +22,7 @@ void test("analysis key is stable for the same used teams and changes with every
   }
 });
 
-void test("linked analysis key includes both entries and both used-team sets", () => {
+test("linked analysis key includes both entries and both used-team sets", () => {
   const entries = [
     { entry_id: "a", used_teams: ["BUF", "KC"] },
     { entry_id: "b", used_teams: ["MIN"] },
@@ -40,7 +40,7 @@ void test("linked analysis key includes both entries and both used-team sets", (
   assert.notEqual(key, linkedAnalysisCacheKey(entries, { ...versions, pool: "p2" }));
 });
 
-void test("analysis expires at the next confirmed kickoff, capped at one day", () => {
+test("analysis expires at the next confirmed kickoff, capped at one day", () => {
   const now = Date.parse("2026-09-26T12:00:00Z");
   const game = (offset, kickoff_confirmed = true) => ({
     kickoff_at: new Date(now + offset).toISOString(),
@@ -54,7 +54,7 @@ void test("analysis expires at the next confirmed kickoff, capped at one day", (
   assert.equal(analysisExpiresAt([], now), now + 24 * 3_600_000);
 });
 
-void test("live scores do not invalidate decisions, while game outcomes do", async () => {
+test("live scores do not invalidate decisions, while game outcomes do", async () => {
   const game = {
     game_id: "2026_07_NYG_HOU",
     status: "in_progress",

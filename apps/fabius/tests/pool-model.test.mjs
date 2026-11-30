@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { schedule, fixtureGames } from "./fixtures/schedule.mjs";
 import {
   combinePoolGroupModelBatches,
@@ -103,7 +103,7 @@ function nearlyEqual(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-9, `Expected ${actual} to be ${expected}`);
 }
 
-void test("historical columns fill missing past picks and blank buybacks remain unresolved", () => {
+test("historical columns fill missing past picks and blank buybacks remain unresolved", () => {
   const snapshot = poolSnapshotFromWorkbook([
     { name: "Week 1", rows: [header, ["Me", "", "Won", ""]] },
     { name: "Week 2", rows: [header, ["Me", "Panthers", "Lost", "", "Jets"]] },
@@ -156,7 +156,7 @@ function snapshotFor(rivalStatus, rivalPick = away) {
   };
 }
 
-void test("one game outcome is shared across entries and lone survivor ends before buybacks", () => {
+test("one game outcome is shared across entries and lone survivor ends before buybacks", () => {
   const result = modelPool(
     snapshotFor("certain"),
     forecasts,
@@ -175,7 +175,7 @@ void test("one game outcome is shared across entries and lone survivor ends befo
   assert.ok(same.decision.sole_survivor_probability < opposite.decision.sole_survivor_probability);
 });
 
-void test("one controlled entry uses the same simulator and value as the single-entry API", () => {
+test("one controlled entry uses the same simulator and value as the single-entry API", () => {
   const snapshot = snapshotFor("certain");
   const options = { samplesPerScenario: 80 };
   const single = modelPool(
@@ -208,7 +208,7 @@ void test("one controlled entry uses the same simulator and value as the single-
   }
 });
 
-void test("linked entries share game outcomes and a lone surviving entry wins the pot", () => {
+test("linked entries share game outcomes and a lone surviving entry wins the pot", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -268,7 +268,7 @@ void test("linked entries share game outcomes and a lone surviving entry wins th
   );
 });
 
-void test("linked EV favors different games when covering one matchup gives away value", () => {
+test("linked EV favors different games when covering one matchup gives away value", () => {
   const kickoff_at = "2027-01-03T18:00:00Z";
   const games = [
     {
@@ -367,7 +367,7 @@ void test("linked EV favors different games when covering one matchup gives away
   assert.ok(group.candidates[0].decision.expected_net_from_now > bestHedge + 1);
 });
 
-void test("linked future picks can cover opposite sides even when neither is the next individual favorite", () => {
+test("linked future picks can cover opposite sides even when neither is the next individual favorite", () => {
   const toy = [
     ["prior-one", 5, "BUF", "NYJ", 1],
     ["prior-two", 5, "KC", "DEN", 1],
@@ -455,7 +455,7 @@ void test("linked future picks can cover opposite sides even when neither is the
   );
 });
 
-void test("linked earlier weeks use a replaceable joint future-pick strategy", () => {
+test("linked earlier weeks use a replaceable joint future-pick strategy", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -553,7 +553,7 @@ void test("linked earlier weeks use a replaceable joint future-pick strategy", (
   assert.ok(prizeForSamePick(defaultResult) > prizeForSamePick(customResult) + 1);
 });
 
-void test("opposite linked picks on one game both lose when that game ties", () => {
+test("opposite linked picks on one game both lose when that game ties", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -582,7 +582,7 @@ void test("opposite linked picks on one game both lose when that game ties", () 
   assert.ok(Math.abs(opposite.decision.expected_prize - 9) < 0.6);
 });
 
-void test("linked close-EV choices still recommend the highest EV by default", () => {
+test("linked close-EV choices still recommend the highest EV by default", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -632,7 +632,7 @@ void test("linked close-EV choices still recommend the highest EV by default", (
   );
 });
 
-void test("linked refinement keeps a lower-ranked pair when paired paths remain uncertain", () => {
+test("linked refinement keeps a lower-ranked pair when paired paths remain uncertain", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -670,7 +670,7 @@ void test("linked refinement keeps a lower-ranked pair when paired paths remain 
   assert.deepEqual(selectPoolGroupRefinementOffsets([batch], 1), { offsets: [0], truncated: true });
 });
 
-void test("linked analysis reports when one selected entry has no eligible pick", () => {
+test("linked analysis reports when one selected entry has no eligible pick", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -695,7 +695,7 @@ void test("linked analysis reports when one selected entry has no eligible pick"
   );
 });
 
-void test("unconfirmed kickoff cannot become a current-week recommendation", () => {
+test("unconfirmed kickoff cannot become a current-week recommendation", () => {
   const now = Date.parse("2026-09-25T00:00:00Z");
   const unknown = { ...laterForecast, week: 3, kickoff_confirmed: false };
   const withKnown = modelPool(
@@ -714,7 +714,7 @@ void test("unconfirmed kickoff cannot become a current-week recommendation", () 
   );
 });
 
-void test("a final personal pick cannot be replaced in the same week", () => {
+test("a final personal pick cannot be replaced in the same week", () => {
   const snapshot = snapshotFor("certain");
   snapshot.weeks[2].entries[0].pick = home;
   const finishedGames = fixtureGames.map((item) =>
@@ -735,7 +735,7 @@ void test("a final personal pick cannot be replaced in the same week", () => {
   );
 });
 
-void test("a sheet pick locks at its own kickoff, not the first kickoff of the week", () => {
+test("a sheet pick locks at its own kickoff, not the first kickoff of the week", () => {
   const snapshot = snapshotFor("certain");
   snapshot.weeks[2].entries[0].pick = startedHome;
   const now = Date.parse(startedGame.kickoff_at);
@@ -780,7 +780,7 @@ void test("a sheet pick locks at its own kickoff, not the first kickoff of the w
   );
 });
 
-void test("a locked linked pick stays fixed while the other entry can still choose", () => {
+test("a locked linked pick stays fixed while the other entry can still choose", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -834,7 +834,7 @@ void test("a locked linked pick stays fixed while the other entry can still choo
   );
 });
 
-void test("a linked pick already in progress uses its saved pregame forecast", () => {
+test("a linked pick already in progress uses its saved pregame forecast", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries[1].entry_id = "partner";
@@ -862,7 +862,7 @@ void test("a linked pick already in progress uses its saved pregame forecast", (
   assert.ok(result.evaluations.every((item) => item.candidate.picks[0].team === startedHome));
 });
 
-void test("a started rival game is simulated, while its teams are unavailable as new picks", () => {
+test("a started rival game is simulated, while its teams are unavailable as new picks", () => {
   const snapshot = snapshotFor("certain", startedAway);
   const future = { ...forecasts[0], home_win: 1, away_win: 0 };
   const result = modelPool(
@@ -895,7 +895,7 @@ void test("a started rival game is simulated, while its teams are unavailable as
   );
 });
 
-void test("sheet results cannot fix a game before an official final is posted", () => {
+test("sheet results cannot fix a game before an official final is posted", () => {
   const snapshot = snapshotFor("certain", startedAway);
   snapshot.weeks[2].entries[1].result = "won";
   const resolved = resolvePoolResults(snapshot, fixtureGames, historicalFinals);
@@ -916,7 +916,7 @@ void test("sheet results cannot fix a game before an official final is posted", 
   );
 });
 
-void test("a final result resolves a started pick even without a saved projection", () => {
+test("a final result resolves a started pick even without a saved projection", () => {
   const future = { ...forecasts[0], home_win: 1, away_win: 0 };
   const result = modelPool(
     snapshotFor("certain", startedAway),
@@ -933,7 +933,7 @@ void test("a final result resolves a started pick even without a saved projectio
   );
 });
 
-void test("an unresolved started pick requires either a final result or saved projection", () => {
+test("an unresolved started pick requires either a final result or saved projection", () => {
   assert.throws(
     () =>
       modelPool(
@@ -949,7 +949,7 @@ void test("an unresolved started pick requires either a final result or saved pr
   );
 });
 
-void test("official finals replace conflicting sheet results", () => {
+test("official finals replace conflicting sheet results", () => {
   const snapshot = snapshotFor("certain", startedAway);
   snapshot.weeks[2].entries[1].result = "won";
   const completed = { ...historicalFinals, [startedGame.game_id]: "home" };
@@ -967,7 +967,7 @@ void test("official finals replace conflicting sheet results", () => {
   assert.ok(result.candidates.length > 0);
 });
 
-void test("a final score resolves a previous-week result missing from the pool sheet", () => {
+test("a final score resolves a previous-week result missing from the pool sheet", () => {
   const snapshot = snapshotFor("certain");
   snapshot.weeks[1].entries[0].result = "pending";
   const priorGame = fixtureGames.find(
@@ -987,7 +987,7 @@ void test("a final score resolves a previous-week result missing from the pool s
   assert.equal(result.own_buyback_assumed, false);
 });
 
-void test("conflicting sheet results do not create a game outcome", () => {
+test("conflicting sheet results do not create a game outcome", () => {
   const snapshot = snapshotFor("certain", startedAway);
   snapshot.weeks[2].entries[1].result = "won";
   snapshot.weeks[2].entries.push({
@@ -1010,7 +1010,7 @@ void test("conflicting sheet results do not create a game outcome", () => {
   assert.ok(result.candidates.length > 0);
 });
 
-void test("becoming sole survivor early does not require winning later weeks", () => {
+test("becoming sole survivor early does not require winning later weeks", () => {
   const result = modelPool(
     snapshotFor("certain"),
     [...forecasts, laterForecast],
@@ -1027,7 +1027,7 @@ void test("becoming sole survivor early does not require winning later weeks", (
   );
 });
 
-void test("uncertain buyback remains in the EV model as a possible rival", () => {
+test("uncertain buyback remains in the EV model as a possible rival", () => {
   const result = modelPool(
     snapshotFor("uncertain"),
     forecasts,
@@ -1043,7 +1043,7 @@ void test("uncertain buyback remains in the EV model as a possible rival", () =>
   assert.ok(same.decision.expected_prize > 0);
 });
 
-void test("an entry absent since before last week cannot receive a new recommendation", () => {
+test("an entry absent since before last week cannot receive a new recommendation", () => {
   const snapshot = snapshotFor("certain");
   snapshot.weeks[0].entries[0].result = "lost";
   snapshot.weeks[1].entries = snapshot.weeks[1].entries.filter((entry) => entry.entry_id !== "me");
@@ -1063,7 +1063,7 @@ void test("an entry absent since before last week cannot receive a new recommend
   );
 });
 
-void test("a current-week rebuy can remain pending after last week's loss", () => {
+test("a current-week rebuy can remain pending after last week's loss", () => {
   const snapshot = snapshotFor("certain");
   snapshot.weeks[1].entries[0].result = "lost";
   snapshot.weeks[2].entries = snapshot.weeks[2].entries.filter((entry) => entry.entry_id !== "me");
@@ -1080,7 +1080,7 @@ void test("a current-week rebuy can remain pending after last week's loss", () =
   assert.ok(result.candidates.length > 0);
 });
 
-void test("past dropouts leave the field while current-week rebuys remain uncertain", () => {
+test("past dropouts leave the field while current-week rebuys remain uncertain", () => {
   const dropped = snapshotFor("certain");
   dropped.weeks[0].entries[1].result = "lost";
   dropped.weeks[1].entries = dropped.weeks[1].entries.filter((entry) => entry.entry_id !== "rival");
@@ -1112,7 +1112,7 @@ void test("past dropouts leave the field while current-week rebuys remain uncert
   assert.equal(result.uncertain_participation, 1);
 });
 
-void test("rival rebuy strategy changes simulated participation and pot", () => {
+test("rival rebuy strategy changes simulated participation and pot", () => {
   const observed = [];
   const rivalStrategy = (willRebuy) => ({
     expectedProbability: (profile) => {
@@ -1166,7 +1166,7 @@ void test("rival rebuy strategy changes simulated participation and pot", () => 
   );
 });
 
-void test("rival pick strategy changes modeled overlap with our pick", () => {
+test("rival pick strategy changes modeled overlap with our pick", () => {
   const observed = [];
   const withRivalPick = (team) =>
     modelPool(
@@ -1201,7 +1201,7 @@ void test("rival pick strategy changes modeled overlap with our pick", () => {
   assert.equal(observed[0].context.current_week, 3);
 });
 
-void test("opponent model owns route selection and its reported fit", () => {
+test("opponent model owns route selection and its reported fit", () => {
   const contexts = [];
   const result = modelPool(
     snapshotFor("certain", null),
@@ -1245,7 +1245,7 @@ void test("opponent model owns route selection and its reported fit", () => {
   );
 });
 
-void test("EV estimator can be replaced without replacing future-pick or rival policies", () => {
+test("EV estimator can be replaced without replacing future-pick or rival policies", () => {
   const evaluated = [];
   const result = modelPool(
     snapshotFor("certain"),
@@ -1292,7 +1292,7 @@ void test("EV estimator can be replaced without replacing future-pick or rival p
   );
 });
 
-void test("rival pick strategy cannot change a recorded current pick", () => {
+test("rival pick strategy cannot change a recorded current pick", () => {
   assert.throws(
     () =>
       modelPool(
@@ -1313,7 +1313,7 @@ void test("rival pick strategy cannot change a recorded current pick", () => {
   );
 });
 
-void test("historical odds activate learned rival routes, with fallback and explicit override", () => {
+test("historical odds activate learned rival routes, with fallback and explicit override", () => {
   const snapshot = snapshotFor("certain", null);
   for (let index = 0; index < 20; index++) {
     for (const week of snapshot.weeks) {
@@ -1361,7 +1361,7 @@ void test("historical odds activate learned rival routes, with fallback and expl
   assert.equal(run(odds, { rivalPick: { routes: () => [null] } }).rival_pick_model.mode, "custom");
 });
 
-void test("recorded buybacks count before the next week has results", () => {
+test("recorded buybacks count before the next week has results", () => {
   const snapshot = snapshotFor("uncertain");
   snapshot.weeks[2].entries[1].buyback = "confirmed";
   const result = modelPool(
@@ -1380,7 +1380,7 @@ void test("recorded buybacks count before the next week has results", () => {
   );
 });
 
-void test("buyback rate uses official losses rather than sheet loss labels", () => {
+test("buyback rate uses official losses rather than sheet loss labels", () => {
   const snapshot = snapshotFor("uncertain");
   snapshot.weeks[2].entries[1].buyback = "confirmed";
   const resolved = resolvePoolResults(snapshot, fixtureGames, historicalFinals);
@@ -1400,7 +1400,7 @@ void test("buyback rate uses official losses rather than sheet loss labels", () 
   );
 });
 
-void test("a recorded pick confirms participation when the buyback cell is blank", () => {
+test("a recorded pick confirms participation when the buyback cell is blank", () => {
   const snapshot = snapshotFor("uncertain");
   snapshot.weeks[2].entries[1].buyback = "unrecorded";
   const result = modelPool(
@@ -1415,7 +1415,7 @@ void test("a recorded pick confirms participation when the buyback cell is blank
   assert.equal(result.uncertain_participation, 0);
 });
 
-void test("missing past and current picks stay in the model as unknown choices", () => {
+test("missing past and current picks stay in the model as unknown choices", () => {
   const snapshot = snapshotFor("certain", null);
   snapshot.weeks[0].entries[1].pick = null;
   const result = modelPool(
@@ -1433,7 +1433,7 @@ void test("missing past and current picks stay in the model as unknown choices",
   assert.equal(result.candidates.length, 2);
 });
 
-void test("after the rebuy cutoff, unresolved prior results use sheet presence rather than a rebuy draw", () => {
+test("after the rebuy cutoff, unresolved prior results use sheet presence rather than a rebuy draw", () => {
   const now = Date.parse("2026-09-25T00:00:00Z");
   const options = {
     rules: { last_rebuy_loss_week: 1 },
@@ -1480,7 +1480,7 @@ void test("after the rebuy cutoff, unresolved prior results use sheet presence r
   assert.equal(present.uncertain_participation, 0);
 });
 
-void test("a required season horizon rejects missing future weeks before valuing the pot", () => {
+test("a required season horizon rejects missing future weeks before valuing the pot", () => {
   assert.throws(
     () =>
       modelPool(
@@ -1497,7 +1497,7 @@ void test("a required season horizon rejects missing future weeks before valuing
   );
 });
 
-void test("the projected pot starts with $5 per entry and terminal equity is shared", () => {
+test("the projected pot starts with $5 per entry and terminal equity is shared", () => {
   const certainAway = [{ ...forecasts[0], home_win: 0, away_win: 1 }];
   const result = modelPool(
     snapshotFor("certain"),
@@ -1517,7 +1517,7 @@ void test("the projected pot starts with $5 per entry and terminal equity is sha
   nearlyEqual(same.decision.net_ev_standard_error, 0);
 });
 
-void test("terminal value strategy changes the modeled horizon estimate", () => {
+test("terminal value strategy changes the modeled horizon estimate", () => {
   const certainAway = [{ ...forecasts[0], home_win: 0, away_win: 1 }];
   const result = modelPool(
     snapshotFor("certain"),
@@ -1534,7 +1534,7 @@ void test("terminal value strategy changes the modeled horizon estimate", () => 
   nearlyEqual(same.decision.expected_prize, 2.5);
 });
 
-void test("pool costs and rebuy cutoff can be changed without changing the simulator", () => {
+test("pool costs and rebuy cutoff can be changed without changing the simulator", () => {
   const certainAway = [{ ...forecasts[0], home_win: 0, away_win: 1 }];
   const snapshot = snapshotFor("certain");
   snapshot.weeks[1].entries[0].result = "lost";
@@ -1556,7 +1556,7 @@ void test("pool costs and rebuy cutoff can be changed without changing the simul
   nearlyEqual(same.decision.expected_rebuy_cost, 20);
 });
 
-void test("an unresolved personal buyback adds $10 to the pot and $10 to future cost", () => {
+test("an unresolved personal buyback adds $10 to the pot and $10 to future cost", () => {
   const snapshot = snapshotFor("certain");
   snapshot.weeks[1].entries[0].result = "lost";
   const certainAway = [{ ...forecasts[0], home_win: 0, away_win: 1 }];
@@ -1577,7 +1577,7 @@ void test("an unresolved personal buyback adds $10 to the pot and $10 to future 
   assert.equal(result.recommended_team, null);
 });
 
-void test("a sole surviving rival ends the pool before a personal rebuy", () => {
+test("a sole surviving rival ends the pool before a personal rebuy", () => {
   const certainAway = [{ ...forecasts[0], home_win: 0, away_win: 1 }];
   const result = modelPool(
     snapshotFor("certain"),
@@ -1594,7 +1594,7 @@ void test("a sole surviving rival ends the pool before a personal rebuy", () => 
   nearlyEqual(losingPick.decision.expected_net_from_now, 0);
 });
 
-void test("personal rebuy training is skipped after the rebuy cutoff", () => {
+test("personal rebuy training is skipped after the rebuy cutoff", () => {
   const result = modelPool(
     snapshotFor("certain"),
     forecasts,
@@ -1615,7 +1615,7 @@ void test("personal rebuy training is skipped after the rebuy cutoff", () => {
   assert.ok(result.candidates.length > 0);
 });
 
-void test("personal rebuy after a loss can produce positive net EV without reusing teams", () => {
+test("personal rebuy after a loss can produce positive net EV without reusing teams", () => {
   const futureHome = laterGame.home_team;
   const futureAway = laterGame.away_team;
   const snapshot = snapshotFor("certain");
@@ -1663,7 +1663,7 @@ void test("personal rebuy after a loss can produce positive net EV without reusi
   assert.notEqual(futureHome, futureAway);
 });
 
-void test("personal rebuy is declined when its projected continuation value is below $10", () => {
+test("personal rebuy is declined when its projected continuation value is below $10", () => {
   const snapshot = snapshotFor("certain");
   for (const week of snapshot.weeks) {
     week.entries.push({ ...week.entries[1], entry_id: "second rival" });
@@ -1687,7 +1687,7 @@ void test("personal rebuy is declined when its projected continuation value is b
   nearlyEqual(losingPick.decision.rebuy_rate_when_offered, 0);
 });
 
-void test("rebuy choice changes with the observed number of surviving rivals", () => {
+test("rebuy choice changes with the observed number of surviving rivals", () => {
   const laterTeams = [laterForecast.home_team, laterForecast.away_team];
   const variableGame = schedule.games.find(
     (item) =>
@@ -1733,7 +1733,7 @@ void test("rebuy choice changes with the observed number of surviving rivals", (
   assert.ok(losingPick.decision.rebuy_rate_when_offered < 1);
 });
 
-void test("a Week 5 loss can fund a Week 6 pick, but a Week 6 loss cannot rebuy", () => {
+test("a Week 5 loss can fund a Week 6 pick, but a Week 6 loss cannot rebuy", () => {
   const ownHistory = ["CAR", "DEN", "SEA", "MIN"];
   const rivalHistory = ["KC", "HOU", "IND", "CHI"];
   const before = [1, 2, 3, 4].map((week) => ({
@@ -1835,7 +1835,7 @@ void test("a Week 5 loss can fund a Week 6 pick, but a Week 6 loss cannot rebuy"
   nearlyEqual(noRebuy.expected_rebuy_cost, 0);
 });
 
-void test("future pick policy uses pool leverage instead of the highest survival route", () => {
+test("future pick policy uses pool leverage instead of the highest survival route", () => {
   const ownHistory = ["CAR", "ATL", "IND", "ARI", "CHI"];
   const rivalHistory = ["NYJ", "KC", "DEN", "SEA", "MIN"];
   const previous = [1, 2, 3, 4, 5].map((week) => ({
@@ -1905,7 +1905,7 @@ void test("future pick policy uses pool leverage instead of the highest survival
   assert.equal(six.expected_rebuy_cost, 0);
 });
 
-void test("own future pick strategy changes the simulated continuation", () => {
+test("own future pick strategy changes the simulated continuation", () => {
   const current = { ...forecasts[0], home_win: 1, away_win: 0 };
   const snapshot = snapshotFor("certain", home);
   const strong = modelPool(
@@ -1932,7 +1932,7 @@ void test("own future pick strategy changes the simulated continuation", () => {
   assert.ok(pick(strong).decision.expected_prize > pick(weak).decision.expected_prize);
 });
 
-void test("close EV choices keep the highest EV as the default recommendation", () => {
+test("close EV choices keep the highest EV as the default recommendation", () => {
   const input = [
     snapshotFor("certain"),
     forecasts,
@@ -1977,7 +1977,7 @@ void test("close EV choices keep the highest EV as the default recommendation", 
   assert.deepEqual(new Set(uncertaintyOnly.near_tied_teams), new Set([home, away]));
 });
 
-void test("saved candidate batches reproduce the full pool decision without reducing samples", () => {
+test("saved candidate batches reproduce the full pool decision without reducing samples", () => {
   const input = [
     snapshotFor("certain"),
     forecasts,
@@ -1997,7 +1997,7 @@ void test("saved candidate batches reproduce the full pool decision without redu
   assert.throws(() => combinePoolModelBatches([first], options), /incomplete/);
 });
 
-void test("high-sample batches without saved paths use conservative close-call uncertainty", () => {
+test("high-sample batches without saved paths use conservative close-call uncertainty", () => {
   const batch = modelPoolBatch(
     snapshotFor("certain"),
     forecasts,
@@ -2022,7 +2022,7 @@ void test("high-sample batches without saved paths use conservative close-call u
   assert.equal(result.recommended_team, batch.evaluations[0].candidate.team);
 });
 
-void test("tie breaker cannot choose a team outside the close EV choices", () => {
+test("tie breaker cannot choose a team outside the close EV choices", () => {
   assert.throws(
     () =>
       modelPool(

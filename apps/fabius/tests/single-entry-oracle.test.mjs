@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { modelPool } from "../src/model/pool-model.ts";
 import { createFuturePickPolicy } from "../src/model/ev-pick-policy.ts";
 import { planSurvivorPicks } from "../src/model/survivor.ts";
@@ -151,7 +151,7 @@ function exactValue(week, used, rivalAlive, pickForState) {
     : 0;
 }
 
-void test("single-entry simulator matches an independent exact small-pool outcome tree", () => {
+test("single-entry simulator matches an independent exact small-pool outcome tree", () => {
   const policy = createFuturePickPolicy([{ routes: [rivalRoute] }], forecasts, 10, () => 0, 5);
   const modeled = modelPool(
     snapshot,
@@ -176,7 +176,7 @@ void test("single-entry simulator matches an independent exact small-pool outcom
   }
 });
 
-void test("small-field future policy matches an exact continuation EV policy", () => {
+test("small-field future policy matches an exact continuation EV policy", () => {
   const policy = createFuturePickPolicy([{ routes: [rivalRoute] }], forecasts, 10, () => 0, 5);
   const optimal = (week, used, rivalAlive) =>
     week > 8
@@ -201,7 +201,7 @@ void test("small-field future policy matches an exact continuation EV policy", (
   );
 });
 
-void test("fixed-forecast survival planner matches exhaustive season assignments", () => {
+test("fixed-forecast survival planner matches exhaustive season assignments", () => {
   const noRival = (week, used) =>
     picks(week, used).reduce(
       (best, pick) =>
@@ -217,7 +217,7 @@ void test("fixed-forecast survival planner matches exhaustive season assignments
   assert.ok(Math.abs(planned.survival_probability - exact) < 1e-12);
 });
 
-void test("independent audit seeds change the sample paths without changing the decision input", () => {
+test("independent audit seeds change the sample paths without changing the decision input", () => {
   const first = evaluate(10);
   assert.deepEqual(evaluate(10), first);
   assert.notDeepEqual(

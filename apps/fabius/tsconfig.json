@@ -3,7 +3,7 @@
   "compilerOptions": {
     "allowJs": true,
     "jsx": "react-jsx",
-    "types": ["node", "vite/client"],
+    "types": ["@cloudflare/vitest-plugin/types", "node", "vite/client"],
     "lib": ["ES2024", "DOM", "DOM.Iterable"]
   },
   "include": [
@@ -13,6 +13,7 @@
     "backtests",
     "cloudflare.config.ts",
     "vite.config.ts",
+    "vitest.config.ts",
     ".cloudflare/types"
   ]
 }

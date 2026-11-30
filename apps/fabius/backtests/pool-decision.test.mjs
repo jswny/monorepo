@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { build2025DecisionState, build2025ModelSnapshot } from "../backtests/2025-pool-ev.mjs";
+import { test } from "vite-plus/test";
+import { build2025DecisionState, build2025ModelSnapshot } from "./2025-pool-ev.mjs";
 import { finalOutcomes } from "../src/data/game-data.ts";
 import { resolvePoolResults } from "../src/data/pool-results.ts";
 import {
@@ -12,7 +12,7 @@ import { getPoolEntry } from "../src/data/pool-entries.ts";
 import { modelPool } from "../src/model/pool-model.ts";
 import { pooledRivalRebuyStrategy, unseededRebuyPrior } from "../src/model/rebuy-strategies.ts";
 
-void test("a JSON-round-tripped decision snapshot reproduces the positional model result", () => {
+test("a JSON-round-tripped decision snapshot reproduces the positional model result", () => {
   const state = build2025DecisionState(7);
   const entry = state.entrants[0];
   const used = state.snapshot.weeks.flatMap((week) => {
@@ -61,14 +61,14 @@ void test("a JSON-round-tripped decision snapshot reproduces the positional mode
   assert.equal(JSON.stringify(snapshot), serialized, "Evaluation must not mutate the saved input");
 });
 
-void test("decision snapshots reject an invalid schema or decision time", () => {
+test("decision snapshots reject an invalid schema or decision time", () => {
   const state = build2025DecisionState(7);
   const input = build2025ModelSnapshot(state, state.snapshot, state.entrants[0].entry_id, [], 40);
   assert.throws(() => evaluatePoolDecision({ ...input, schemaVersion: 2 }), /Unsupported/);
   assert.throws(() => evaluatePoolDecision({ ...input, asOf: "bad" }), /invalid asOf/);
 });
 
-void test("linked decision snapshots replay both controlled entries with their own used teams", () => {
+test("linked decision snapshots replay both controlled entries with their own used teams", () => {
   const state = build2025DecisionState(7);
   const first = state.entrants[0].entry_id;
   const second = state.entrants[1].entry_id;

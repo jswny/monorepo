@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { planSurvivorPicks, rankCurrentWeekPicks } from "../src/model/survivor.ts";
 import {
   joinElwayProjections,
@@ -29,7 +29,7 @@ const game = {
   neutral_site: false,
 };
 
-void test("survivor planner uses only game probabilities and plans across weeks", () => {
+test("survivor planner uses only game probabilities and plans across weeks", () => {
   const games = [
     option("w1-ab", 1, "ARI", "ATL", 0.9, 0.1),
     option("w1-cd", 1, "BUF", "CAR", 0.8, 0.2),
@@ -47,7 +47,7 @@ void test("survivor planner uses only game probabilities and plans across weeks"
   assert.ok(withPriorPick.picks.every((pick) => pick.team !== "BUF"));
 });
 
-void test("current-week picks rank by the best full-season route", () => {
+test("current-week picks rank by the best full-season route", () => {
   const games = [
     { ...game, game_id: "w1-ab", home_win: 0.9, away_win: 0.1 },
     { ...game, game_id: "w1-cd", home_team: "BUF", away_team: "CAR", home_win: 0.8, away_win: 0.2 },
@@ -92,7 +92,7 @@ void test("current-week picks rank by the best full-season route", () => {
   assert.equal(blocked.find((option) => option.pick.team === "ATL").plan?.picks[1].team, "ARI");
 });
 
-void test("source team codes convert to the shared internal format", () => {
+test("source team codes convert to the shared internal format", () => {
   assert.equal(fromEspnCode("WSH"), "WAS");
   assert.equal(fromElwayCode("JAC"), "JAX");
   assert.equal(parseTeamCode("LAR"), "LAR");
@@ -100,7 +100,7 @@ void test("source team codes convert to the shared internal format", () => {
   assert.throws(() => fromElwayCode("UNK"));
 });
 
-void test("ELWAY projections join the schedule using converted team codes", () => {
+test("ELWAY projections join the schedule using converted team codes", () => {
   const csv = "week,home_sb_fran_id,away_sb_fran_id,win_home,win_away\n3,LA,JAC,72.5,27.2\n";
   const projections = parseElwayProjections(csv);
   const schedule = [
@@ -125,7 +125,7 @@ void test("ELWAY projections join the schedule using converted team codes", () =
   assert.throws(() => joinElwayProjections([], schedule, Date.parse("2026-09-01T00:00:00Z")));
 });
 
-void test("started current-week projections stay available for simulation and are frozen on refresh", () => {
+test("started current-week projections stay available for simulation and are frozen on refresh", () => {
   const now = Date.parse("2026-09-25T01:00:00Z");
   const games = [
     {

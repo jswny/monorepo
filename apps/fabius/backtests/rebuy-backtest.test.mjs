@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { runRebuyBacktest } from "../backtests/2025-rebuys.mjs";
-import { load2025Pool } from "../backtests/2025-pool.mjs";
+import { test } from "vite-plus/test";
+import { runRebuyBacktest } from "./2025-rebuys.mjs";
+import { load2025Pool } from "./2025-pool.mjs";
 
-void test("the offline rebuy replay scores all eligible losses using prior weeks only", () => {
+test("the offline rebuy replay scores all eligible losses using prior weeks only", () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = () => {
     throw new Error("Backtests must use local fixtures");
@@ -39,7 +39,7 @@ void test("the offline rebuy replay scores all eligible losses using prior weeks
   }
 });
 
-void test("changing next week's participation cannot alter the probability assigned before that week", () => {
+test("changing next week's participation cannot alter the probability assigned before that week", () => {
   const pool = load2025Pool();
   const baseline = runRebuyBacktest(pool);
   const changed = structuredClone(pool);

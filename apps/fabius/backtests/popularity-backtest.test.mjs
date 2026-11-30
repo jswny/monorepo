@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { loadBacktestData } from "../backtests/2025-rival-picks.mjs";
+import { test } from "vite-plus/test";
+import { loadBacktestData } from "./2025-rival-picks.mjs";
 import {
   revealedEntryIds,
   runPopularityBacktest,
   scorePopularitySplit,
-} from "../backtests/2025-popularity.mjs";
+} from "./2025-popularity.mjs";
 import {
   historicalPickObservations,
   learnRivalPickModel,
 } from "../src/model/rival-pick-learning.ts";
 
-void test("the popularity backtest is offline, deterministic, and scores the frozen pool", () => {
+test("the popularity backtest is offline, deterministic, and scores the frozen pool", () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = () => {
     throw new Error("Backtests must use local fixtures");
@@ -51,7 +51,7 @@ void test("the popularity backtest is offline, deterministic, and scores the fro
   }
 });
 
-void test("a hidden pick cannot alter the popularity weights fitted from revealed picks", () => {
+test("a hidden pick cannot alter the popularity weights fitted from revealed picks", () => {
   const data = loadBacktestData();
   const week = 4;
   const fraction = 0.5;

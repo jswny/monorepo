@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { poolAwareGroupFuturePickStrategy } from "../src/model/group-future-pick-policy.ts";
 
 const wins = (pick, results) => pick && results.get(pick.game_id) === pick.team;
@@ -25,7 +25,7 @@ function picksFor(forecasts, week, used) {
     .filter((pick) => !used.has(pick.team));
 }
 
-void test("joint future policy considers every pair and reserves teams for later weeks", () => {
+test("joint future policy considers every pair and reserves teams for later weeks", () => {
   const forecasts = [
     [7, "SEA", "ARI", 0.39],
     [7, "GB", "ATL", 0.3],
@@ -84,7 +84,7 @@ void test("joint future policy considers every pair and reserves teams for later
   assert.ok(oracle.value > greedy.value + 0.04);
 });
 
-void test("joint policy can exploit a rival pick without giving up the season plan", () => {
+test("joint policy can exploit a rival pick without giving up the season plan", () => {
   const forecasts = [
     [7, "SEA", "ARI", 0.43],
     [7, "GB", "ATL", 0.76],
@@ -187,7 +187,7 @@ void test("joint policy can exploit a rival pick without giving up the season pl
   );
 });
 
-void test("joint future policy uses the supplied terminal value for both entries", () => {
+test("joint future policy uses the supplied terminal value for both entries", () => {
   const forecasts = [
     {
       week: 8,

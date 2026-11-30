@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { build2025DecisionState } from "../backtests/2025-pool-ev.mjs";
-import {
-  score2025Field,
-  score2025InformationDecision,
-} from "../backtests/2025-field-information.mjs";
+import { test } from "vite-plus/test";
+import { build2025DecisionState } from "./2025-pool-ev.mjs";
+import { score2025Field, score2025InformationDecision } from "./2025-field-information.mjs";
 import { observedPoolPicks } from "../src/data/pool-entries.ts";
 
 function alternateTeam(state, entry) {
@@ -14,7 +11,7 @@ function alternateTeam(state, entry) {
     .find((team) => team !== entry.pick && !used.has(team));
 }
 
-void test("field predictions use only the prior snapshot and assign one pick per entrant", () => {
+test("field predictions use only the prior snapshot and assign one pick per entrant", () => {
   const state = build2025DecisionState(7);
   const original = score2025Field(state);
   const changed = {
@@ -46,7 +43,7 @@ void test("field predictions use only the prior snapshot and assign one pick per
   assert.ok(original.route_brier_sum >= 0);
 });
 
-void test("conditional EV reveals rival choices only after the original recommendation", () => {
+test("conditional EV reveals rival choices only after the original recommendation", () => {
   const state = build2025DecisionState(7);
   const entry = state.entrants[0];
   const first = score2025InformationDecision(state, entry, 40);

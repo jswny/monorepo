@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { createFuturePickPolicy } from "../src/model/ev-pick-policy.ts";
 import { planSurvivorPicks } from "../src/model/survivor.ts";
 
@@ -19,7 +19,7 @@ function choice(week, rivalTeams, homeWin = 0.6, rebuyProbability = () => 0.5) {
   return createFuturePickPolicy(rivals, [game], 10, rebuyProbability);
 }
 
-void test("future EV pick accounts for shared outcomes with the remaining field", () => {
+test("future EV pick accounts for shared outcomes with the remaining field", () => {
   const alive = [true, true];
   const policy = choice(6, ["BUF", "BUF"]);
   assert.equal(policy(6, new Set(), alive, 100)?.team, "NYJ");
@@ -28,18 +28,18 @@ void test("future EV pick accounts for shared outcomes with the remaining field"
   assert.equal(choice(6, [])(6, new Set(), [], 100)?.team, "BUF");
 });
 
-void test("a Week 5 loss can be valued for rebuy, while a Week 6 loss ends the entry", () => {
+test("a Week 5 loss can be valued for rebuy, while a Week 6 loss ends the entry", () => {
   assert.equal(choice(5, ["BUF"])(5, new Set(), [true], 100)?.team, "BUF");
   assert.equal(choice(6, ["BUF"])(6, new Set(), [true], 100)?.team, "NYJ");
 });
 
-void test("future picks respond to the rival rebuy strategy", () => {
+test("future picks respond to the rival rebuy strategy", () => {
   const alive = [true, true];
   assert.equal(choice(5, ["BUF", "BUF"], 0.6, () => 0)(5, new Set(), alive, 100)?.team, "BUF");
   assert.equal(choice(5, ["BUF", "BUF"], 0.6, () => 1)(5, new Set(), alive, 100)?.team, "NYJ");
 });
 
-void test("cached future choices keep used teams, rivals, and rebuy-period pot distinct", () => {
+test("cached future choices keep used teams, rivals, and rebuy-period pot distinct", () => {
   const policy = choice(5, ["BUF", "BUF"], 0.6, (_index, context) => (context.pot >= 100 ? 1 : 0));
   const alive = [true, true];
   assert.equal(policy(5, new Set(), alive, 50)?.team, "BUF");
@@ -48,13 +48,13 @@ void test("cached future choices keep used teams, rivals, and rebuy-period pot d
   assert.equal(policy(5, new Set(), [false, false], 100)?.team, "BUF");
 });
 
-void test("after the rebuy cutoff, positive pot changes do not change the chosen pick", () => {
+test("after the rebuy cutoff, positive pot changes do not change the chosen pick", () => {
   const policy = choice(6, ["BUF", "BUF"]);
   assert.equal(policy(6, new Set(), [true, true], 25)?.team, "NYJ");
   assert.equal(policy(6, new Set(), [true, true], 250)?.team, "NYJ");
 });
 
-void test("future policy preserves teams across the whole season while a rival remains", () => {
+test("future policy preserves teams across the whole season while a rival remains", () => {
   const rows = [
     [6, "ARI", "BUF", 0.33],
     [6, "KC", "NYJ", 0.8],
@@ -116,7 +116,7 @@ void test("future policy preserves teams across the whole season while a rival r
   assert.ok(Math.abs(survival - exact.survival_probability) < 1e-12);
 });
 
-void test("a small surviving field values winning the pot before the season ends", () => {
+test("a small surviving field values winning the pot before the season ends", () => {
   const rows = [
     [6, "NYJ", "KC", 0.43],
     [6, "BUF", "DEN", 0.27],

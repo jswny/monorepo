@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import { zipSync, strToU8 } from "fflate";
 import { parseXlsxWorkbook } from "../src/data/xlsx-workbook.ts";
 import { poolSnapshotFromWorkbook, summarizePool } from "../src/data/pool-data.ts";
@@ -9,7 +9,7 @@ import { getPoolEntry, listPoolEntries } from "../src/data/pool-entries.ts";
 import { resolvePoolResults } from "../src/data/pool-results.ts";
 import { fromPoolTeamName } from "../src/data/team-codes.ts";
 
-void test("XLSX reader discovers tabs and resolves shared strings by cell address", () => {
+test("XLSX reader discovers tabs and resolves shared strings by cell address", () => {
   const bytes = zipSync({
     "xl/workbook.xml": strToU8(
       '<workbook><sheets><sheet name="Week 1" r:id="rId1"/></sheets></workbook>',
@@ -35,7 +35,7 @@ void test("XLSX reader discovers tabs and resolves shared strings by cell addres
   ]);
 });
 
-void test("pool adapter keeps per-entry history and distinguishes confirmed from unresolved buybacks", () => {
+test("pool adapter keeps per-entry history and distinguishes confirmed from unresolved buybacks", () => {
   const header = ["Name", "Pick", "Result", "Buy Back?", "Week 1"];
   const sheets = [
     { name: "Notes", rows: [["ignore me"]] },
@@ -98,7 +98,7 @@ void test("pool adapter keeps per-entry history and distinguishes confirmed from
   );
 });
 
-void test("the buyback column is required through Week 6 but can disappear in Week 7", () => {
+test("the buyback column is required through Week 6 but can disappear in Week 7", () => {
   const withBuyback = ["Name", "Pick", "Buy Back?"];
   const withoutBuyback = ["Name", "Pick", "Result"];
   const base = [{ name: "Week 1", rows: [withBuyback, ["Entry A", "Jets", ""]] }];
@@ -118,7 +118,7 @@ void test("the buyback column is required through Week 6 but can disappear in We
   );
 });
 
-void test("official finals alone determine pick results, including ties", () => {
+test("official finals alone determine pick results, including ties", () => {
   const snapshot = poolSnapshotFromWorkbook([
     {
       name: "Week 1",
@@ -153,7 +153,7 @@ void test("official finals alone determine pick results, including ties", () => 
   assert.ok(snapshot.weeks[0].entries.every((entry) => entry.result === "pending"));
 });
 
-void test("pool pick breakdown ranks recorded picks and distinguishes forecasts from official results", () => {
+test("pool pick breakdown ranks recorded picks and distinguishes forecasts from official results", () => {
   const snapshot = poolSnapshotFromWorkbook([
     {
       name: "Week 1",
@@ -234,7 +234,7 @@ void test("pool pick breakdown ranks recorded picks and distinguishes forecasts 
   assert.equal(week.teams.find(({ team }) => team === "LV").matchup, null);
 });
 
-void test("pick matchup omits unconfirmed kickoff and preserves neutral-site designation", () => {
+test("pick matchup omits unconfirmed kickoff and preserves neutral-site designation", () => {
   const game = {
     home_team: "NYJ",
     away_team: "BUF",
@@ -252,7 +252,7 @@ void test("pick matchup omits unconfirmed kickoff and preserves neutral-site des
   assert.equal(pickMatchup("CHI", game), null);
 });
 
-void test("pick matchup reports scores from the picked team's perspective", () => {
+test("pick matchup reports scores from the picked team's perspective", () => {
   const game = {
     home_team: "NYJ",
     away_team: "BUF",
@@ -266,7 +266,7 @@ void test("pick matchup reports scores from the picked team's perspective", () =
   assert.equal(pickMatchup("NYJ", { ...game, home_score: undefined }).score, null);
 });
 
-void test("selected entry inherits completed picks while current pick remains a preview", () => {
+test("selected entry inherits completed picks while current pick remains a preview", () => {
   const header = ["Name", "Pick", "Result", "Buy Back?"];
   const snapshot = poolSnapshotFromWorkbook([
     {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vite-plus/test";
 import {
   DEFAULT_POST_REBUY_BETA_PRIOR_SHIFT,
   currentWeekPopularityScale,
@@ -79,7 +79,7 @@ const pool = {
   ],
 };
 
-void test("favorite bias is fitted from eligible picks and remains regularized", () => {
+test("favorite bias is fitted from eligible picks and remains regularized", () => {
   const observations = Array.from({ length: 30 }, (_, i) => ({
     entry_id: `r${i}`,
     week: 1,
@@ -95,7 +95,7 @@ void test("favorite bias is fitted from eligible picks and remains regularized",
   assert.equal(fitFavoriteBias([], 4.5), 4.5);
 });
 
-void test("small fields halve current-week popularity without changing larger fields", () => {
+test("small fields halve current-week popularity without changing larger fields", () => {
   const effects = new Map([
     ["BAL", 0.4],
     ["CLE", -0.2],
@@ -112,7 +112,7 @@ void test("small fields halve current-week popularity without changing larger fi
   assert.equal(popularityEffectsForField(effects, 16), effects);
 });
 
-void test("starts the post-rebuy phase with a stronger-favorite prior and uses current submissions", () => {
+test("starts the post-rebuy phase with a stronger-favorite prior and uses current submissions", () => {
   const learned = learnRivalPickModel(pool, odds, games, forecasts, 3, 5);
   assert.equal(learned.pre_rebuy_observations, 60);
   assert.equal(learned.post_rebuy_observations, 0);
@@ -138,7 +138,7 @@ void test("starts the post-rebuy phase with a stronger-favorite prior and uses c
   assert.equal(withoutSubmitted.current_week_effects.size, 0);
 });
 
-void test("incomplete odds weeks and autopicks are excluded from training", () => {
+test("incomplete odds weeks and autopicks are excluded from training", () => {
   const partialOdds = { ...odds, quotes: odds.quotes.filter((item) => item.week === 1) };
   const autopickPool = structuredClone(pool);
   autopickPool.weeks[0].entries[0].pick_source = "autopick";
@@ -147,7 +147,7 @@ void test("incomplete odds weeks and autopicks are excluded from training", () =
   assert.equal(learned.post_rebuy_observations, 0);
 });
 
-void test("later completed weeks fit the post-rebuy phase independently", () => {
+test("later completed weeks fit the post-rebuy phase independently", () => {
   const postPool = structuredClone(pool);
   postPool.weeks.push({
     week: 6,
@@ -176,7 +176,7 @@ void test("later completed weeks fit the post-rebuy phase independently", () => 
   assert.ok(complete.post_rebuy_beta < complete.pre_rebuy_beta);
 });
 
-void test("sampled routes lock current picks, avoid used teams, and switch phase after Week 5", () => {
+test("sampled routes lock current picks, avoid used teams, and switch phase after Week 5", () => {
   const learned = learnRivalPickModel(pool, odds, games, forecasts, 3, 5);
   const routes = learnedRivalPickStrategy(learned).routes(
     {
@@ -204,7 +204,7 @@ void test("sampled routes lock current picks, avoid used teams, and switch phase
   }
 });
 
-void test("future route sampling applies the post-rebuy preference after Week 5", () => {
+test("future route sampling applies the post-rebuy preference after Week 5", () => {
   const phaseGames = [game(5, "BUF", "NYJ"), game(6, "KC", "LV")];
   const phaseForecasts = phaseGames.map((item) => ({ ...item, home_win: 0.9, away_win: 0.1 }));
   const model = {
