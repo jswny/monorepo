@@ -3,7 +3,7 @@
 - Keep deployable applications in `apps/` and reusable libraries in `packages/`.
 - Name packages for the capabilities they provide. Include a platform or provider in the name when the package’s contract depends on it.
 - Keep runtime configuration, routes, migrations, and deployment order with the owning apps.
-- Use `npm run check` for repository checks. Before releasing an app, run `npm run ready` and verify its production build. Select an app explicitly for local development or deployment.
+- Select an app explicitly for local development or deployment.
 
 ## Shared toolchain
 
@@ -12,6 +12,13 @@
 - Use rumdl for Markdown linting and formatting. Install it with `brew install rumdl` for the hk pre-commit hook.
 - Extend [`tsconfig.base.json`](tsconfig.base.json) from workspace TypeScript configs. Keep file scope, runtime libraries, and binding types with the workspace that uses them.
 - Give independently deployed apps `build`, `deploy:dry-run`, and `deploy:prebuilt` scripts. The root release checks discover apps by `deploy:prebuilt`. Release supporting workspaces through the owning app’s scripts.
+
+## Checks and releases
+
+- Use hk for fast feedback on staged changes. Reuse shared checks, apply safe fixes, and scope workspace-specific checks to commits that affect that workspace.
+- Run checks that should block a release in the release pipeline. Workers Builds runs code linting, type checks, tests, and the production build before deployment.
+- Run advisory checks, such as Markdown linting, in GitHub Actions. Report failures in the workflow independently of production deployments.
+- Use `npm run check` for repository-wide code checks. Before releasing an app, run `npm run ready` and verify its production build. Use `npm run deploy:dry-run` to validate deployment configuration across apps.
 
 ## Documentation
 
@@ -45,6 +52,6 @@ Trajan’s agent instructions also apply to its supporting packages.
 
 ### Workers Builds
 
-- Configure production triggers on `main` from the repository root. Use `npm run check && npm run build -w <workspace>` as the build command and `npm run deploy:prebuilt -w <workspace>` as the deploy command. GitHub Actions runs checks and dry runs, while Workers Builds deploys.
+- Configure production triggers on `main` from the repository root. Use `npm run check && npm run build -w <workspace>` as the build command and `npm run deploy:prebuilt -w <workspace>` as the deploy command.
 - Configure [build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/) under **Settings → Build**. Trajan watches `apps/trajan/*`, `apps/trajan-sandbox/*`, and `packages/*`. The sandbox deploys with Trajan in sandbox-first order. Concierge watches `apps/concierge/*`. Fabius watches `apps/fabius/*`. Sturm watches `apps/sturm/*`. Website watches `apps/website/*`.
 - App triggers also watch `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.base.json`, `tsconfig.json`, `.node-version`, and `.npmrc`. Add a shared package path to an app’s trigger when the app starts depending on it. Cloudflare bypasses these filters on pushes with zero changed files, at least 3,000 changed files, or at least 20 commits.
