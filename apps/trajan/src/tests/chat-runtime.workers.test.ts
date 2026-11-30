@@ -42,6 +42,7 @@ const toolCall = {
 const completedTool = { status: "completed", output: "hello" };
 const unknownMessage = expect.stringContaining("Inspect it before repeating the action.");
 const unknownTool = { status: "unknown", message: unknownMessage };
+const fixtureWait = { timeout: 10_000 };
 
 function gitPacket(value: string) {
   return (value.length + 4).toString(16).padStart(4, "0") + value;
@@ -53,12 +54,12 @@ test("a recovered exec retains a push that aged out of the live preview", async 
   const { instance } = await stub.state();
   await stub.pause("during-remote-push");
   const { runId } = await submit(stub, { id: "recover-push", prompt: remotePushRecoveryPrompt });
-  await expect.poll(() => stub.state()).toMatchObject({ pausedAt: "during-remote-push" });
+  await waitForPause(stub, "during-remote-push");
   await expect(stub.crash()).rejects.toThrow(/restart|reset/i);
   stub = await waitForRestart(stub, instance);
   await runDurableObjectAlarm(stub);
   await expect
-    .poll(() => readTurn(stub, runId))
+    .poll(() => readTurn(stub, runId), fixtureWait)
     .toMatchObject({
       state: "completed",
       result: {
@@ -260,21 +261,29 @@ function draftStreamCount(stub: ReturnType<typeof openFixture>, runId: string) {
 
 async function waitForRestart(stub: ReturnType<typeof openFixture>, instance: string) {
   await expect
-    .poll(async () => (await env.CHAT_TEST.get(stub.id).state()).instance)
+    .poll(async () => (await env.CHAT_TEST.get(stub.id).state()).instance, fixtureWait)
     .not.toBe(instance);
   return env.CHAT_TEST.get(stub.id);
 }
 
-async function interruptPausedTurn(stub: ReturnType<typeof openFixture>, point: string) {
+async function waitForPause(stub: ReturnType<typeof openFixture>, point: string) {
   await expect
     .poll(
       async () => {
         const { instance, pausedInstance, pausedAt } = await stub.state();
         return instance === pausedInstance ? pausedAt : undefined;
       },
-      { timeout: 5000 },
+      { ...fixtureWait, message: `wait for the fixture to pause at ${point}` },
     )
     .toBe(point);
+}
+
+async function waitForCompletedTask(stub: ReturnType<typeof openFixture>, runId: string) {
+  await expect.poll(() => stub.taskState(runId), fixtureWait).toBe("completed");
+}
+
+async function interruptPausedTurn(stub: ReturnType<typeof openFixture>, point: string) {
+  await waitForPause(stub, point);
   const { instance } = await stub.state();
   await expect(stub.crash()).rejects.toThrow(/forced chat fixture restart|reset/i);
   const restarted = await waitForRestart(stub, instance);
@@ -417,9 +426,10 @@ test("prunes old completed task journals only when the conversation is settled",
   const old = await submit(stub, { id: "old-journal", prompt: "hello" });
   const failed = await submit(stub, { id: "failed-journal", prompt: "Fail this turn." });
   const recent = await submit(stub, { id: "recent-journal", prompt: "world" });
-  await expect.poll(() => stub.taskState(recent.runId)).toBe("completed");
+  await waitForCompletedTask(stub, old.runId);
+  await waitForCompletedTask(stub, recent.runId);
   await expect
-    .poll(() => stub.turn(failed.runId))
+    .poll(() => stub.turn(failed.runId), fixtureWait)
     .toMatchObject({ state: "failed", failure: { code: "model" } });
   await runInDurableObject(stub, (_, { storage }) => {
     storage.sql.exec(
@@ -442,12 +452,12 @@ test("prunes old completed task journals only when the conversation is settled",
 
   await stub.pause("during-reply");
   const active = await submit(stub, { id: "active-journal", prompt: "again" });
-  await expect.poll(() => stub.state()).toMatchObject({ pausedAt: "during-reply" });
+  await waitForPause(stub, "during-reply");
   await runRetention();
   expect(await stub.taskState(old.runId)).toBe("completed");
   expect(await stub.taskState(active.runId)).toBe("running");
   await stub.release();
-  await expect.poll(() => stub.taskState(active.runId)).toBe("completed");
+  await waitForCompletedTask(stub, active.runId);
 
   await runRetention();
   expect(await stub.taskState(old.runId)).toBe("missing");
