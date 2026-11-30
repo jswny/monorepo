@@ -52,29 +52,25 @@ test("recorded current-week choice is held out from the model", () => {
   assert.equal(first.rival_pick_mode, "learned");
 });
 
-test(
-  "counterfactual entry paths refresh decisions and never reuse a team",
-  { timeout: 60_000 },
-  () => {
-    const paths = runPoolEvPaths(40);
-    const starting = build2025DecisionState(7);
-    assert.equal(paths.starting_entries, starting.entrants.length);
-    for (const path of paths.paths) {
-      const used = new Set(
-        starting.snapshot.weeks.flatMap((week) => {
-          const entry = week.entries.find((item) => item.entry_id === path.entry_id);
-          return entry?.pick ? [entry.pick] : [];
-        }),
-      );
-      for (const [index, choice] of path.choices.entries()) {
-        assert.equal(choice.week, 7 + index);
-        assert.ok(!used.has(choice.team), `${path.entry_id} repeated ${choice.team}`);
-        used.add(choice.team);
-        if (index < path.choices.length - 1) {
-          assert.equal(choice.won, true);
-        }
+test("counterfactual entry paths refresh decisions and never reuse a team", () => {
+  const paths = runPoolEvPaths(40);
+  const starting = build2025DecisionState(7);
+  assert.equal(paths.starting_entries, starting.entrants.length);
+  for (const path of paths.paths) {
+    const used = new Set(
+      starting.snapshot.weeks.flatMap((week) => {
+        const entry = week.entries.find((item) => item.entry_id === path.entry_id);
+        return entry?.pick ? [entry.pick] : [];
+      }),
+    );
+    for (const [index, choice] of path.choices.entries()) {
+      assert.equal(choice.week, 7 + index);
+      assert.ok(!used.has(choice.team), `${path.entry_id} repeated ${choice.team}`);
+      used.add(choice.team);
+      if (index < path.choices.length - 1) {
+        assert.equal(choice.won, true);
       }
-      assert.ok(path.choices.length > 0);
     }
-  },
-);
+    assert.ok(path.choices.length > 0);
+  }
+});
