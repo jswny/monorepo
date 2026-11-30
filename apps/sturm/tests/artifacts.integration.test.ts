@@ -18,7 +18,7 @@ const PNG_BYTES = base64ToBytes(
 describe("conversation artifacts", () => {
   it("resolves newly persisted artifacts through existing and reconstructed tools", async () => {
     // These tests exercise local transforms and stop before any Discord request.
-    expect(env.DISCORD_TOKEN).toBeUndefined();
+    expect(env.DISCORD_TOKEN).toBeFalsy();
 
     const turn = createTurn();
 
@@ -169,7 +169,7 @@ describe("conversation artifacts", () => {
   });
 
   it("resolves retained conversation artifacts and forgets them when history clears", async () => {
-    expect(env.DISCORD_TOKEN).toBeUndefined();
+    expect(env.DISCORD_TOKEN).toBeFalsy();
 
     const turn = createTurn();
 

@@ -22,26 +22,17 @@ export default defineConfig({
   },
   plugins: [
     cloudflareTest({
+      config: true,
       remoteBindings: useRemoteBindings,
-      main: "./src/server.ts",
       miniflare: {
-        compatibilityDate: "2026-08-06",
-        compatibilityFlags: ["nodejs_compat"],
-        durableObjects: {
-          ChatAgent: { className: "ChatAgent", useSQLite: true },
-          GuildMemory: { className: "GuildMemoryObject", useSQLite: true },
-          GuildMemoryObserver: {
-            className: "GuildMemoryObserverAgent",
-            useSQLite: true,
-          },
-          DiscordRest: { className: "DiscordRestDispatcher", useSQLite: true },
-        },
-        r2Buckets: ["ARTIFACTS_BUCKET"],
-        ai: { binding: "AI" },
-        browserRendering: { binding: "BROWSER" },
-        images: { binding: "IMAGES" },
-        workerLoaders: { LOADER: {} },
         bindings: {
+          // The default and opt-in suites simulate Discord and use no provider API keys.
+          DISCORD_APPLICATION_ID: "",
+          DISCORD_PUBLIC_KEY: "",
+          DISCORD_TOKEN: "",
+          EXA_API_KEY: "",
+          CONSENSUS_API_KEY: "",
+          KAGI_API_KEY: "",
           STURM_DEBUG_ENABLED: "true",
         },
       },
