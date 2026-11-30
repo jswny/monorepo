@@ -9,8 +9,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "4.1.6",
-    "effect": "4.1.6",
-    "vitest": "5.1.1"
+    "effect": "4.1.6"
   },
   "peerDependencies": {
     "effect": "^4.1.6"

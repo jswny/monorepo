@@ -1,6 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { fileURLToPath } from "node:url";
-import { configDefaults, defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vite-plus";
 
 const runDebugAiIntegration = process.env.STURM_RUN_DEBUG_AI_INTEGRATION === "true";
 const runPromptReplay = process.env.STURM_RUN_PROMPT_REPLAY === "true";

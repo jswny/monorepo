@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 type JsonValue = string | number | boolean | null | Array<JsonValue> | JsonObject;
 type JsonObject = { [key: string]: JsonValue };

@@ -3,7 +3,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import type { ToolExecuteFunction, ToolSet } from "ai";
 import { PermissionFlagsBits } from "discord-api-types/v10";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { ChatAgent } from "../src/agent";
 import { base64ToBytes, storeResponseArtifact, toStoredResponseArtifact } from "../src/artifacts";
 import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";

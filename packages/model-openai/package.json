@@ -11,8 +11,7 @@
     "@trajan/harness": "0.1.0"
   },
   "devDependencies": {
-    "effect": "4.1.6",
-    "vitest": "5.1.1"
+    "effect": "4.1.6"
   },
   "peerDependencies": {
     "effect": "^4.1.6"

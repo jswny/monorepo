@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { getGuildMemoryObserverName } from "../src/guild-memory-observer";
 import type { GuildMemoryObserverAgent } from "../src/guild-memory-observer";
 import type { GuildMemoryChannelMessageEvidence } from "../src/guild-memory-reflection-evidence-snapshot";

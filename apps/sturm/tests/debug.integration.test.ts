@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 type WorkerFetch = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
