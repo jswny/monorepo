@@ -9,8 +9,8 @@ export default defineConfig({
           name: "fabius-node",
           environment: "node",
           include: ["backtests/**/*.test.{mjs,ts}"],
-          // Full-season simulations can take over a minute on Workers Builds.
-          testTimeout: 120_000,
+          // Full-season simulations compete with the other workspace checks in CI.
+          testTimeout: 300_000,
         },
       },
       {
