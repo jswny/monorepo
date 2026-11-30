@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, describe, test } from "vite-plus/test";
 import { fileURLToPath } from "node:url";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createTestHarness } from "wrangler";
@@ -63,17 +63,17 @@ const debugServer = createConciergeHarness(true);
 const productionServer = createConciergeHarness(false);
 let debugMcpUrl;
 
-before(async () => {
+beforeAll(async () => {
   const debugListener = await debugServer.listen();
   debugMcpUrl = new URL("/debug/mcp", debugListener.url);
   await productionServer.listen();
 });
 
-after(async () => {
+afterAll(async () => {
   await Promise.all([debugServer.close(), productionServer.close()]);
 });
 
-void test("keeps the production MCP route behind OAuth", async () => {
+test("keeps the production MCP route behind OAuth", async () => {
   const debugResponse = await productionServer.fetch("/debug/mcp");
   assert.equal(debugResponse.status, 404);
 
@@ -92,7 +92,7 @@ void test("keeps the production MCP route behind OAuth", async () => {
   assert.equal(registrationResponse.status, 404);
 });
 
-void test("advertises CIMD without dynamic client registration", async () => {
+test("advertises CIMD without dynamic client registration", async () => {
   const authorizationResponse = await productionServer
     .getWorker("concierge")
     .fetch("https://concierge.j1.io/.well-known/oauth-authorization-server");
@@ -122,7 +122,7 @@ void test("advertises CIMD without dynamic client registration", async () => {
   assert.deepEqual(resourceMetadata.bearer_methods_supported, ["header"]);
 });
 
-void test("serves only the public logo assets without OAuth", async () => {
+test("serves only the public logo assets without OAuth", async () => {
   const response = await productionServer.fetch("/assets/concierge.svg");
   assert.equal(response.status, 200);
   assert.match(response.headers.get("Content-Type"), /^image\/svg\+xml/);
@@ -155,13 +155,13 @@ void test("serves only the public logo assets without OAuth", async () => {
   }
 });
 
-void test("authorizes a CIMD public client through Access and refreshes its MCP token", () =>
+test("authorizes a CIMD public client through Access and refreshes its MCP token", () =>
   testCimdAuthorization("none"));
 
-void test("authenticates a CIMD private_key_jwt client and rejects invalid or replayed assertions", () =>
+test("authenticates a CIMD private_key_jwt client and rejects invalid or replayed assertions", () =>
   testCimdAuthorization("private_key_jwt"));
 
-void test("allows CIMD authentication choices without downgrading invalid assertions to none", () =>
+test("allows CIMD authentication choices without downgrading invalid assertions to none", () =>
   testCimdAuthorization("choice"));
 
 async function testCimdAuthorization(authMethod) {
@@ -563,7 +563,7 @@ async function testCimdAuthorization(authMethod) {
   }
 }
 
-void test("validates Access OAuth responses and ID tokens before issuing MCP authorization codes", async (t) => {
+test("validates Access OAuth responses and ID tokens before issuing MCP authorization codes", async () => {
   const clientId = "https://identity-client.example/metadata.json";
   const redirectUri = "https://identity-client.example/callback";
   const worker = productionServer.getWorker("concierge");
@@ -743,7 +743,7 @@ void test("validates Access OAuth responses and ID tokens before issuing MCP aut
 
   try {
     for (const example of cases) {
-      await t.test(example.name, async () => {
+      await checkScenario(example.name, async () => {
         currentExample = example;
         const header = { alg: "RS256", kid: "identity-test-key", ...example.header };
 
@@ -835,7 +835,7 @@ void test("validates Access OAuth responses and ID tokens before issuing MCP aut
   }
 });
 
-void test("handles consent denial, expired transactions, and independent upstream logins", async () => {
+test("handles consent denial, expired transactions, and independent upstream logins", async () => {
   const clientId = "https://consent-client.example/metadata.json";
   const redirectUri = "https://consent-client.example/callback";
   const worker = productionServer.getWorker("concierge");
@@ -974,7 +974,7 @@ void test("handles consent denial, expired transactions, and independent upstrea
   }
 });
 
-void test("rejects untrusted MCP Host and Origin headers", async () => {
+test("rejects untrusted MCP Host and Origin headers", async () => {
   const badHostResponse = await debugServer.fetch(
     "http://evil.example/debug/mcp",
     mcpInitializeRequest(),
@@ -994,7 +994,7 @@ void test("rejects untrusted MCP Host and Origin headers", async () => {
   assert.match(await badOriginResponse.text(), /Invalid Origin/);
 });
 
-void test("bounds streamed MCP bodies by actual bytes and cancels oversized input", async () => {
+test("bounds streamed MCP bodies by actual bytes and cancels oversized input", async () => {
   const limit = 4 * 1024 * 1024;
   const fixture = debugServer.getWorker("mcp-infrastructure-test");
 
@@ -1030,7 +1030,7 @@ void test("bounds streamed MCP bodies by actual bytes and cancels oversized inpu
   assert.equal((await run({ chunks: [1, 2], failAfterChunks: 1 })).error, "test body failure");
 });
 
-void test("limits MCP ingress without bypassing OAuth or debug gating", async () => {
+test("limits MCP ingress without bypassing OAuth or debug gating", async () => {
   const limit = 4 * 1024 * 1024;
 
   const run = async (options, server = debugServer) =>
@@ -1067,7 +1067,7 @@ void test("limits MCP ingress without bypassing OAuth or debug gating", async ()
   assert.equal((await run({ path: "/debug/mcp" }, productionServer)).status, 404);
 });
 
-void test("advertises and enforces the submitted code length limit", async () => {
+test("advertises and enforces the submitted code length limit", async () => {
   await withMcpClient(undefined, async (client) => {
     const limit = 1_000_000;
     const { tools } = await client.listTools();
@@ -1083,7 +1083,7 @@ void test("advertises and enforces the submitted code length limit", async () =>
   });
 });
 
-void test("serves the code tool over the modern MCP protocol", async () => {
+test("serves the code tool over the modern MCP protocol", async () => {
   await withMcpClient(
     {
       versionNegotiation: {
@@ -1202,7 +1202,7 @@ void test("serves the code tool over the modern MCP protocol", async () => {
   );
 });
 
-void test("retains legacy MCP compatibility", async () => {
+test("retains legacy MCP compatibility", async () => {
   await withMcpClient(undefined, async (client) => {
     assert.equal(client.getNegotiatedProtocolVersion(), LEGACY_PROTOCOL_VERSION);
     assert.equal(client.getServerCapabilities().tools.listChanged, false);
@@ -1223,7 +1223,7 @@ void test("retains legacy MCP compatibility", async () => {
   });
 });
 
-void test("does not promise unsupported change notifications to modern subscribers", async () => {
+test("does not promise unsupported change notifications to modern subscribers", async () => {
   for (const notifications of [
     { toolsListChanged: true },
     { promptsListChanged: true },
@@ -1279,7 +1279,7 @@ void test("does not promise unsupported change notifications to modern subscribe
   }
 });
 
-void test("preserves structured large results when Code Mode truncates them", async () => {
+test("preserves structured large results when Code Mode truncates them", async () => {
   await withMcpClient(undefined, async (client) => {
     const result = await client.callTool({
       name: "code",
@@ -1296,7 +1296,7 @@ void test("preserves structured large results when Code Mode truncates them", as
   });
 });
 
-void test("records correlated operational metadata without source, results or exception messages", async () => {
+test("records correlated operational metadata without source, results or exception messages", async () => {
   debugServer.clearLogs();
   await withMcpClient(undefined, async (client) => {
     for (const [code, isError] of [
@@ -1381,7 +1381,7 @@ void test("records correlated operational metadata without source, results or ex
   );
 });
 
-void test("keeps Code Mode outcomes unchanged when telemetry fails", async () => {
+test("keeps Code Mode outcomes unchanged when telemetry fails", async () => {
   const fixture = debugServer.getWorker("mcp-infrastructure-test");
 
   const run = async (options) =>
@@ -1453,7 +1453,7 @@ void test("keeps Code Mode outcomes unchanged when telemetry fails", async () =>
   }
 });
 
-void test("excludes all connector and MCP payloads and reports output-assembly failures", async () => {
+test("excludes all connector and MCP payloads and reports output-assembly failures", async () => {
   const fixture = debugServer.getWorker("mcp-infrastructure-test");
 
   const run = async (options) =>
@@ -1529,7 +1529,7 @@ void test("excludes all connector and MCP payloads and reports output-assembly f
   assert.equal(failedOutput.logs.at(-1).mcpStatus, "exception");
 });
 
-void test("traces execution and connector outcomes without replaying work when tracing fails", async () => {
+test("traces execution and connector outcomes without replaying work when tracing fails", async () => {
   const fixture = debugServer.getWorker("mcp-infrastructure-test");
 
   const output = {
@@ -1601,7 +1601,7 @@ void test("traces execution and connector outcomes without replaying work when t
   }
 });
 
-void test("keeps usage correlation isolated across concurrent MCP invocations", async () => {
+test("keeps usage correlation isolated across concurrent MCP invocations", async () => {
   debugServer.clearLogs();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -1665,7 +1665,7 @@ void test("keeps usage correlation isolated across concurrent MCP invocations", 
   }
 });
 
-void test("omits credentials and personal data from real MCP operational logs", async () => {
+test("omits credentials and personal data from real MCP operational logs", async () => {
   debugServer.clearLogs();
   await withMcpClient(undefined, async (client) => {
     const result = await client.callTool({
@@ -1696,7 +1696,7 @@ void test("omits credentials and personal data from real MCP operational logs", 
   );
 });
 
-void test("keeps record identity, status and pagination usable in truncated list results", async () => {
+test("keeps record identity, status and pagination usable in truncated list results", async () => {
   await withMcpClient(undefined, async (client) => {
     const result = await client.callTool({
       name: "code",
@@ -1727,7 +1727,7 @@ void test("keeps record identity, status and pagination usable in truncated list
   });
 });
 
-void test("returns projected native pages unchanged without truncation", async () => {
+test("returns projected native pages unchanged without truncation", async () => {
   await withMcpClient(undefined, async (client) => {
     const result = await client.callTool({
       name: "code",
@@ -1753,7 +1753,7 @@ void test("returns projected native pages unchanged without truncation", async (
   });
 });
 
-void test("calls Browser Run through the Cloudflare connector", async () => {
+test("calls Browser Run through the Cloudflare connector", async () => {
   await withMcpClient(undefined, async (client) => {
     const result = await client.callTool({
       name: "code",
@@ -1783,7 +1783,7 @@ void test("calls Browser Run through the Cloudflare connector", async () => {
   });
 });
 
-void test("uses bounded browser readiness overrides and represents missing metadata honestly", async () => {
+test("uses bounded browser readiness overrides and represents missing metadata honestly", async () => {
   await withMcpClient(undefined, async (client) => {
     const invoke = (args) =>
       client.callTool({
@@ -1822,7 +1822,7 @@ void test("uses bounded browser readiness overrides and represents missing metad
   });
 });
 
-void test("rejects empty, HTTP-error and recognizable gated browser pages without leaking their bodies", async () => {
+test("rejects empty, HTTP-error and recognizable gated browser pages without leaking their bodies", async () => {
   await withMcpClient(undefined, async (client) => {
     for (const [path, message] of [
       ["empty", /no readable Markdown/],
@@ -1854,7 +1854,7 @@ void test("rejects empty, HTTP-error and recognizable gated browser pages withou
   });
 });
 
-void test("paginates fresh browser reads without losing content or silently mixing versions", async () => {
+test("paginates fresh browser reads without losing content or silently mixing versions", async () => {
   await withMcpClient(undefined, async (client) => {
     const invoke = (args) =>
       client.callTool({
@@ -1931,7 +1931,7 @@ void test("paginates fresh browser reads without losing content or silently mixi
   });
 });
 
-void test("exposes generated connector contracts and validates browser inputs", async () => {
+test("exposes generated connector contracts and validates browser inputs", async () => {
   await withMcpClient(undefined, async (client) => {
     const docs = await client.callTool({
       name: "code",
@@ -1983,7 +1983,7 @@ void test("exposes generated connector contracts and validates browser inputs", 
   });
 });
 
-void test("does not expose the removed Notion connector", async () => {
+test("does not expose the removed Notion connector", async () => {
   await withMcpClient(undefined, async (client) => {
     const result = await client.callTool({
       name: "code",
@@ -2011,7 +2011,7 @@ void test("does not expose the removed Notion connector", async () => {
   });
 });
 
-void test("rejects invalid Google request arguments before outbound calls", async () => {
+test("rejects invalid Google request arguments before outbound calls", async () => {
   const originalFetch = globalThis.fetch;
   let outboundCalls = 0;
   globalThis.fetch = async (input, init) => {
@@ -2053,7 +2053,7 @@ void test("rejects invalid Google request arguments before outbound calls", asyn
   }
 });
 
-void test("FantasyPros discovers data capabilities and preserves native paths, filters and JSON", async () => {
+test("FantasyPros discovers data capabilities and preserves native paths, filters and JSON", async () => {
   const originalFetch = globalThis.fetch;
 
   const cases = [
@@ -2186,7 +2186,7 @@ void test("FantasyPros discovers data capabilities and preserves native paths, f
   }
 });
 
-void test("FantasyPros rejects credential overrides, unsupported methods and unsafe paths before dispatch", async () => {
+test("FantasyPros rejects credential overrides, unsupported methods and unsafe paths before dispatch", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -2235,7 +2235,7 @@ void test("FantasyPros rejects credential overrides, unsupported methods and uns
   }
 });
 
-void test("FantasyPros uses bounded read retries and sanitizes native API and response-format errors", async () => {
+test("FantasyPros uses bounded read retries and sanitizes native API and response-format errors", async () => {
   const originalFetch = globalThis.fetch;
   let mode;
   let calls = 0;
@@ -2314,7 +2314,7 @@ void test("FantasyPros uses bounded read retries and sanitizes native API and re
   }
 });
 
-void test("FantasyPros fails before dispatch when its API key is missing", async () => {
+test("FantasyPros fails before dispatch when its API key is missing", async () => {
   const harness = createConciergeHarness(true, { FANTASYPROS_API_KEY: "" });
   const client = new Client({ name: "fantasypros-config-test", version: "1" });
   const originalFetch = globalThis.fetch;
@@ -2349,7 +2349,7 @@ void test("FantasyPros fails before dispatch when its API key is missing", async
   }
 });
 
-void test("discovers Exa and preserves native search, contents, answers and resource requests", async () => {
+test("discovers Exa and preserves native search, contents, answers and resource requests", async () => {
   const originalFetch = globalThis.fetch;
 
   const cases = [
@@ -2556,7 +2556,7 @@ void test("discovers Exa and preserves native search, contents, answers and reso
   }
 });
 
-void test("Exa rejects credential overrides, alternate origins, invalid bodies and streaming before dispatch", async () => {
+test("Exa rejects credential overrides, alternate origins, invalid bodies and streaming before dispatch", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -2610,7 +2610,7 @@ void test("Exa rejects credential overrides, alternate origins, invalid bodies a
   }
 });
 
-void test("Exa retries known retrievals but never replays resource mutations", async () => {
+test("Exa retries known retrievals but never replays resource mutations", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let status = 503;
@@ -2690,7 +2690,7 @@ void test("Exa retries known retrievals but never replays resource mutations", a
   }
 });
 
-void test("Exa classifies native errors and preserves billing failures without leaking credentials", async () => {
+test("Exa classifies native errors and preserves billing failures without leaking credentials", async () => {
   const originalFetch = globalThis.fetch;
   let status = 400;
   let payload;
@@ -2760,7 +2760,7 @@ void test("Exa classifies native errors and preserves billing failures without l
   }
 });
 
-void test("Exa rejects redirects, SSE, binary and invalid JSON without replaying successful writes", async () => {
+test("Exa rejects redirects, SSE, binary and invalid JSON without replaying successful writes", async () => {
   const originalFetch = globalThis.fetch;
   let mode;
   let calls = 0;
@@ -2826,7 +2826,7 @@ void test("Exa rejects redirects, SSE, binary and invalid JSON without replaying
   }
 });
 
-void test("Exa fails clearly before dispatch when its API key is missing", async () => {
+test("Exa fails clearly before dispatch when its API key is missing", async () => {
   const harness = createConciergeHarness(true, { EXA_API_KEY: "" });
   const client = new Client({ name: "exa-config-test", version: "1" });
   const originalFetch = globalThis.fetch;
@@ -2861,7 +2861,7 @@ void test("Exa fails clearly before dispatch when its API key is missing", async
   }
 });
 
-void test("Kalshi discovers authenticated market/account access and preserves native requests and responses", async () => {
+test("Kalshi discovers authenticated market/account access and preserves native requests and responses", async () => {
   const originalFetch = globalThis.fetch;
 
   const cases = [
@@ -3023,7 +3023,7 @@ void test("Kalshi discovers authenticated market/account access and preserves na
   }
 });
 
-void test("Kalshi rejects credential overrides, origin escapes, key-management calls and invalid inputs before dispatch", async () => {
+test("Kalshi rejects credential overrides, origin escapes, key-management calls and invalid inputs before dispatch", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -3080,7 +3080,7 @@ void test("Kalshi rejects credential overrides, origin escapes, key-management c
   }
 });
 
-void test("Kalshi signs with Ed25519 PEM, including escaped newlines", async (t) => {
+describe("Kalshi signs with Ed25519 PEM, including escaped newlines", () => {
   const edPem = TEST_SECRETS.KALSHI_PRIVATE_KEY;
 
   const variants = [
@@ -3089,7 +3089,7 @@ void test("Kalshi signs with Ed25519 PEM, including escaped newlines", async (t)
   ];
 
   for (const variant of variants) {
-    await t.test(variant.name, async () => {
+    test(variant.name, async () => {
       const harness = createConciergeHarness(true, { KALSHI_PRIVATE_KEY: variant.pem });
       const originalFetch = globalThis.fetch;
       let verified = false;
@@ -3139,7 +3139,7 @@ void test("Kalshi signs with Ed25519 PEM, including escaped newlines", async (t)
   }
 });
 
-void test("Kalshi refreshes signatures on read retries and never replays mutations", async () => {
+test("Kalshi refreshes signatures on read retries and never replays mutations", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let status = 503;
@@ -3214,7 +3214,7 @@ void test("Kalshi refreshes signatures on read retries and never replays mutatio
   }
 });
 
-void test("Kalshi rejects redirects and non-JSON successes without replaying completed writes", async () => {
+test("Kalshi rejects redirects and non-JSON successes without replaying completed writes", async () => {
   const originalFetch = globalThis.fetch;
   let mode = "redirect";
   let calls = 0;
@@ -3275,7 +3275,7 @@ void test("Kalshi rejects redirects and non-JSON successes without replaying com
   }
 });
 
-void test("Kalshi fails before dispatch for missing, malformed or unsupported credentials", async () => {
+test("Kalshi fails before dispatch for missing, malformed or unsupported credentials", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -3330,7 +3330,7 @@ void test("Kalshi fails before dispatch for missing, malformed or unsupported cr
   }
 });
 
-void test("discovers Twilio and preserves native messages, form bodies, account paths and pagination", async () => {
+test("discovers Twilio and preserves native messages, form bodies, account paths and pagination", async () => {
   const originalFetch = globalThis.fetch;
   const prefix = `/2010-04-01/Accounts/${TEST_SECRETS.TWILIO_ACCOUNT_SID}`;
   const authorization = `Basic ${Buffer.from(`${TEST_SECRETS.TWILIO_API_KEY_SID}:${TEST_SECRETS.TWILIO_API_KEY_SECRET}`).toString("base64")}`;
@@ -3501,7 +3501,7 @@ void test("discovers Twilio and preserves native messages, form bodies, account 
   }
 });
 
-void test("Twilio rejects credential overrides, account escapes, unsupported paths and invalid form parameters before dispatch", async () => {
+test("Twilio rejects credential overrides, account escapes, unsupported paths and invalid form parameters before dispatch", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -3561,7 +3561,7 @@ void test("Twilio rejects credential overrides, account escapes, unsupported pat
   }
 });
 
-void test("Twilio shares read retries and redaction without replaying sends or other writes", async () => {
+test("Twilio shares read retries and redaction without replaying sends or other writes", async () => {
   const originalFetch = globalThis.fetch;
 
   const encoded = Buffer.from(
@@ -3641,7 +3641,7 @@ void test("Twilio shares read retries and redaction without replaying sends or o
   }
 });
 
-void test("Twilio does not follow redirects or replay successful writes with unsupported response formats", async () => {
+test("Twilio does not follow redirects or replay successful writes with unsupported response formats", async () => {
   const originalFetch = globalThis.fetch;
   let mode = "redirect";
   let calls = 0;
@@ -3698,7 +3698,7 @@ void test("Twilio does not follow redirects or replay successful writes with uns
   }
 });
 
-void test("Twilio fails clearly without dispatch when credentials are missing or malformed", async () => {
+test("Twilio fails clearly without dispatch when credentials are missing or malformed", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -3752,7 +3752,7 @@ void test("Twilio fails clearly without dispatch when credentials are missing or
   }
 });
 
-void test("discovers UniFi and preserves native Site Manager, Network and Protect requests and responses", async () => {
+test("discovers UniFi and preserves native Site Manager, Network and Protect requests and responses", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
   const consoleId = "test-console:123";
@@ -3913,7 +3913,7 @@ void test("discovers UniFi and preserves native Site Manager, Network and Protec
   }
 });
 
-void test("rejects invalid UniFi inputs, credential overrides, and unsupported proxy boundaries before dispatch", async () => {
+test("rejects invalid UniFi inputs, credential overrides, and unsupported proxy boundaries before dispatch", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -3974,7 +3974,7 @@ void test("rejects invalid UniFi inputs, credential overrides, and unsupported p
   }
 });
 
-void test("UniFi reuses shared read retries, preserves unknown writes, and redacts provider errors", async () => {
+test("UniFi reuses shared read retries, preserves unknown writes, and redacts provider errors", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let status = 503;
@@ -4050,7 +4050,7 @@ void test("UniFi reuses shared read retries, preserves unknown writes, and redac
   }
 });
 
-void test("UniFi rejects redirects and unsupported media without exposing response bodies", async () => {
+test("UniFi rejects redirects and unsupported media without exposing response bodies", async () => {
   const originalFetch = globalThis.fetch;
   let mode = "redirect";
   let calls = 0;
@@ -4101,7 +4101,7 @@ void test("UniFi rejects redirects and unsupported media without exposing respon
   }
 });
 
-void test("delivers returned Protect JPEG snapshots as native MCP images with compact JSON references", async (t) => {
+test("delivers returned Protect JPEG snapshots as native MCP images with compact JSON references", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let body = JPEG;
@@ -4128,7 +4128,7 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
     await withMcpClient(undefined, async (client) => {
       const invoke = (code) => client.callTool({ name: "code", arguments: { code } });
 
-      await t.test(
+      await checkScenario(
         "delivers a direct image without base64 in text or structured content",
         async () => {
           const result = await invoke(`async () => await ${snapshot}`);
@@ -4146,7 +4146,7 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
           );
         },
       );
-      await t.test("delivers images over the modern MCP protocol too", async () => {
+      await checkScenario("delivers images over the modern MCP protocol too", async () => {
         await withMcpClient(
           { versionNegotiation: { mode: { pin: MODERN_PROTOCOL_VERSION } } },
           async (modern) => {
@@ -4161,7 +4161,7 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
           },
         );
       });
-      await t.test(
+      await checkScenario(
         "preserves nested multiple images alongside JSON and only delivers returned images",
         async () => {
           const result = await invoke(
@@ -4184,25 +4184,28 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
           assert.equal(ignored.content.length, 1);
         },
       );
-      await t.test("does not truncate image bytes when truncating large JSON output", async () => {
-        body = Buffer.concat([JPEG, Buffer.alloc(900_000)]);
-        assert.ok(
-          body.toString("base64").length > 1_000_000,
-          "Exercise Code Mode's durable value limit.",
-        );
+      await checkScenario(
+        "does not truncate image bytes when truncating large JSON output",
+        async () => {
+          body = Buffer.concat([JPEG, Buffer.alloc(900_000)]);
+          assert.ok(
+            body.toString("base64").length > 1_000_000,
+            "Exercise Code Mode's durable value limit.",
+          );
 
-        const result = await invoke(
-          `async () => ({ snapshot: await ${snapshot}, note: 'x'.repeat(200000) })`,
-        );
+          const result = await invoke(
+            `async () => ({ snapshot: await ${snapshot}, note: 'x'.repeat(200000) })`,
+          );
 
-        assert.equal(result.isError, undefined);
-        assert.match(result.content[0].text, /--- TRUNCATED ---/);
-        assert.deepEqual(result.structuredContent.result.snapshot, imageMetadata(1, body.length));
-        assert.deepEqual(Buffer.from(result.content[1].data, "base64"), body);
-        assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent.result);
-        body = JPEG;
-      });
-      await t.test(
+          assert.equal(result.isError, undefined);
+          assert.match(result.content[0].text, /--- TRUNCATED ---/);
+          assert.deepEqual(result.structuredContent.result.snapshot, imageMetadata(1, body.length));
+          assert.deepEqual(Buffer.from(result.content[1].data, "base64"), body);
+          assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent.result);
+          body = JPEG;
+        },
+      );
+      await checkScenario(
         "keeps image bytes out of Code Mode and rejects references from another invocation",
         async () => {
           const reference = await invoke(
@@ -4227,7 +4230,7 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
           assert.equal(stale.content.length, 1);
         },
       );
-      await t.test(
+      await checkScenario(
         "bounds image count and aggregate size without delivering partial or truncated images",
         async () => {
           for (const [bytes, code] of [
@@ -4253,7 +4256,7 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
           body = JPEG;
         },
       );
-      await t.test(
+      await checkScenario(
         "bounds retained bytes and image count even when fetched images are not returned",
         async () => {
           for (const [bytes, count, dispatched] of [
@@ -4279,7 +4282,7 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
           body = JPEG;
         },
       );
-      await t.test(
+      await checkScenario(
         "rejects invalid JPEG, unsupported images and video, and preserves non-JSON HTTP failures",
         async () => {
           for (const [type, bytes, httpStatus, expected] of [
@@ -4312,7 +4315,7 @@ void test("delivers returned Protect JPEG snapshots as native MCP images with co
   }
 });
 
-void test("UniFi fails clearly before dispatch when its API key is missing", async () => {
+test("UniFi fails clearly before dispatch when its API key is missing", async () => {
   const harness = createConciergeHarness(true, { UNIFI_API_KEY: "" });
   const originalFetch = globalThis.fetch;
   let calls = 0;
@@ -4350,7 +4353,7 @@ void test("UniFi fails clearly before dispatch when its API key is missing", asy
   }
 });
 
-void test("calls Maps with native query/body, server-owned credentials, and unchanged JSON", async () => {
+test("calls Maps with native query/body, server-owned credentials, and unchanged JSON", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
 
@@ -4439,7 +4442,7 @@ void test("calls Maps with native query/body, server-owned credentials, and unch
   }
 });
 
-void test("calls Routes and route matrices with native bodies, masks, and unchanged per-element outcomes", async () => {
+test("calls Routes and route matrices with native bodies, masks, and unchanged per-element outcomes", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
 
@@ -4549,7 +4552,7 @@ void test("calls Routes and route matrices with native bodies, masks, and unchan
   }
 });
 
-void test("rejects Maps credential overrides, invalid inputs, and endpoint escapes before dispatch", async () => {
+test("rejects Maps credential overrides, invalid inputs, and endpoint escapes before dispatch", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (input, init) => {
@@ -4624,7 +4627,7 @@ void test("rejects Maps credential overrides, invalid inputs, and endpoint escap
   }
 });
 
-void test("Maps retries known read-only POSTs, never assumes arbitrary POSTs are safe, and redacts API keys", async () => {
+test("Maps retries known read-only POSTs, never assumes arbitrary POSTs are safe, and redacts API keys", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let status = 503;
@@ -4678,7 +4681,7 @@ void test("Maps retries known read-only POSTs, never assumes arbitrary POSTs are
   }
 });
 
-void test("Routes retries both read-only POST endpoints and redacts denied requests", async () => {
+test("Routes retries both read-only POST endpoints and redacts denied requests", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let denied = false;
@@ -4743,7 +4746,7 @@ void test("Routes retries both read-only POST endpoints and redacts denied reque
   }
 });
 
-void test("Maps fails clearly when its API key is missing", async () => {
+test("Maps fails clearly when its API key is missing", async () => {
   const harness = createConciergeHarness(true, { GOOGLE_MAPS_API_KEY: "" });
 
   try {
@@ -4768,7 +4771,7 @@ void test("Maps fails clearly when its API key is missing", async () => {
   }
 });
 
-void test("schema-parsed error metadata preserves HTTP failures and valid sibling fields", async () => {
+test("schema-parsed error metadata preserves HTTP failures and valid sibling fields", async () => {
   const originalFetch = globalThis.fetch;
   const harness = createConciergeHarness(true);
 
@@ -4862,7 +4865,7 @@ void test("schema-parsed error metadata preserves HTTP failures and valid siblin
   }
 });
 
-void test("calls Google Workspace through signed JWTs, fixed delegation, and a private token cache", async (t) => {
+test("calls Google Workspace through signed JWTs, fixed delegation, and a private token cache", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
   let rejectToken = false;
@@ -4947,7 +4950,7 @@ void test("calls Google Workspace through signed JWTs, fixed delegation, and a p
 
   try {
     await withMcpClient(undefined, async (client) => {
-      await t.test(
+      await checkScenario(
         "rejects service overrides, unsupported paths, external URLs, other users, traversal, and caller-selected credentials before authentication",
         async () => {
           for (const options of [
@@ -4971,7 +4974,7 @@ void test("calls Google Workspace through signed JWTs, fixed delegation, and a p
           assert.equal(requests.length, 0);
         },
       );
-      await t.test(
+      await checkScenario(
         "deduplicates concurrent authentication and hides all credentials from MCP results",
         async () => {
           const result = await client.callTool({
@@ -4992,7 +4995,7 @@ void test("calls Google Workspace through signed JWTs, fixed delegation, and a p
           assert.doesNotMatch(JSON.stringify(result), /PRIVATE KEY/);
         },
       );
-      await t.test(
+      await checkScenario(
         "supports query arrays, JSON writes, settings, and empty delete responses without reauth",
         async () => {
           await callGoogle(client, {
@@ -5024,7 +5027,7 @@ void test("calls Google Workspace through signed JWTs, fixed delegation, and a p
           assert.equal(count("oauth2.googleapis.com"), 1);
         },
       );
-      await t.test(
+      await checkScenario(
         "invalidates rejected tokens without replaying mutations, follows no redirects, and surfaces API errors",
         async () => {
           apiStatus = 401;
@@ -5055,7 +5058,7 @@ void test("calls Google Workspace through signed JWTs, fixed delegation, and a p
           apiStatus = 200;
         },
       );
-      await t.test(
+      await checkScenario(
         "recovers after authentication failures without leaking upstream error bodies",
         async () => {
           rejectToken = true;
@@ -5078,7 +5081,7 @@ void test("calls Google Workspace through signed JWTs, fixed delegation, and a p
         },
       );
     });
-    await t.test(
+    await checkScenario(
       "rejects invalid or mismatched service-account credentials without leaking them",
       async () => {
         const before = requests.length;
@@ -5116,7 +5119,7 @@ void test("calls Google Workspace through signed JWTs, fixed delegation, and a p
   }
 });
 
-void test("supports Calendar with isolated delegated scopes, native requests and safe read retries", async (t) => {
+test("supports Calendar with isolated delegated scopes, native requests and safe read retries", async () => {
   const harness = createConciergeHarness(true);
   const originalFetch = globalThis.fetch;
   const exchanges = [];
@@ -5223,7 +5226,7 @@ void test("supports Calendar with isolated delegated scopes, native requests and
     await withMcpClient(
       undefined,
       async (client) => {
-        await t.test(
+        await checkScenario(
           "rejects legacy service selectors, unsupported paths and credential overrides before authentication",
           async () => {
             for (const options of [
@@ -5249,7 +5252,7 @@ void test("supports Calendar with isolated delegated scopes, native requests and
             assert.equal(requests.length, 0);
           },
         );
-        await t.test(
+        await checkScenario(
           "deduplicates concurrent Calendar exchanges without combining Gmail scopes",
           async () => {
             const result = await client.callTool({
@@ -5272,7 +5275,7 @@ void test("supports Calendar with isolated delegated scopes, native requests and
             assert.doesNotMatch(JSON.stringify(result), /isolated-token|PRIVATE KEY/);
           },
         );
-        await t.test(
+        await checkScenario(
           "preserves Calendar IDs, repeated filters, pagination, recurrence and native write options",
           async () => {
             payload = {
@@ -5344,45 +5347,51 @@ void test("supports Calendar with isolated delegated scopes, native requests and
             assert.equal(exchanges.length, 2);
           },
         );
-        await t.test("retries reads and free/busy POST but never event mutations", async () => {
-          payload = {
-            calendars: {
-              primary: { busy: [] },
-              missing: { errors: [{ domain: "global", reason: "notFound" }] },
-            },
-          };
+        await checkScenario(
+          "retries reads and free/busy POST but never event mutations",
+          async () => {
+            payload = {
+              calendars: {
+                primary: { busy: [] },
+                missing: { errors: [{ domain: "global", reason: "notFound" }] },
+              },
+            };
 
-          const freeBusy = {
-            method: "POST",
-            path: "/calendar/v3/freeBusy",
-            body: {
-              timeMin: "2026-11-02T00:00:00Z",
-              timeMax: "2026-11-03T00:00:00Z",
-              items: [{ id: "primary" }, { id: "missing" }],
-            },
-          };
+            const freeBusy = {
+              method: "POST",
+              path: "/calendar/v3/freeBusy",
+              body: {
+                timeMin: "2026-11-02T00:00:00Z",
+                timeMax: "2026-11-03T00:00:00Z",
+                items: [{ id: "primary" }, { id: "missing" }],
+              },
+            };
 
-          for (const options of [calendarList, freeBusy]) {
-            const before = requests.length;
-            failuresRemaining = 1;
-            assert.deepEqual((await callGoogle(client, options)).structuredContent.result, payload);
-            assert.equal(requests.length, before + 2);
-          }
+            for (const options of [calendarList, freeBusy]) {
+              const before = requests.length;
+              failuresRemaining = 1;
+              assert.deepEqual(
+                (await callGoogle(client, options)).structuredContent.result,
+                payload,
+              );
+              assert.equal(requests.length, before + 2);
+            }
 
-          for (const options of [
-            { method: "POST", path: "/calendar/v3/calendars/primary/events", body: {} },
-            { method: "PATCH", path: "/calendar/v3/calendars/primary/events/event-1", body: {} },
-            { method: "DELETE", path: "/calendar/v3/calendars/primary/events/event-1" },
-          ]) {
-            const before = requests.length;
-            failuresRemaining = 1;
-            const result = await callGoogle(client, options);
-            assert.equal(result.isError, true);
-            assert.match(result.content[0].text, /rate_limited.*outcome=rejected/);
-            assert.equal(requests.length, before + 1);
-          }
-        });
-        await t.test(
+            for (const options of [
+              { method: "POST", path: "/calendar/v3/calendars/primary/events", body: {} },
+              { method: "PATCH", path: "/calendar/v3/calendars/primary/events/event-1", body: {} },
+              { method: "DELETE", path: "/calendar/v3/calendars/primary/events/event-1" },
+            ]) {
+              const before = requests.length;
+              failuresRemaining = 1;
+              const result = await callGoogle(client, options);
+              assert.equal(result.isError, true);
+              assert.match(result.content[0].text, /rate_limited.*outcome=rejected/);
+              assert.equal(requests.length, before + 1);
+            }
+          },
+        );
+        await checkScenario(
           "invalidates Calendar tokens independently and sanitizes missing-delegation failures",
           async () => {
             apiStatus = 401;
@@ -5422,8 +5431,8 @@ void test("supports Calendar with isolated delegated scopes, native requests and
   }
 });
 
-void test("shares bounded reliability behavior across connector operations", async (t) => {
-  await t.test("keeps registered namespaces, metadata and discovery hints aligned", async () => {
+describe("shares bounded reliability behavior across connector operations", () => {
+  test("keeps registered namespaces, metadata and discovery hints aligned", async () => {
     const catalog = await runReliabilityFixture({ action: "catalog" });
     assert.equal(new Set(catalog.map(({ id }) => id)).size, catalog.length);
     assert.equal(new Set(catalog.map(({ label }) => label)).size, catalog.length);
@@ -5471,71 +5480,62 @@ void test("shares bounded reliability behavior across connector operations", asy
       }
     });
   });
-  await t.test(
-    "captures connector images generically without exposing raw bytes to Code Mode",
-    async () => {
-      const image = await runReliabilityFixture({ action: "tool-image" });
-      assert.equal(image.result.type, "image");
-      assert.equal(image.result.mimeType, "image/jpeg");
-      assert.match(image.result.imageId, /^[a-f0-9-]{36}$/);
-      assert.equal(image.result.byteLength, image.resolvedByteLength);
-      assert.equal(image.result.data, undefined);
+  test("captures connector images generically without exposing raw bytes to Code Mode", async () => {
+    const image = await runReliabilityFixture({ action: "tool-image" });
+    assert.equal(image.result.type, "image");
+    assert.equal(image.result.mimeType, "image/jpeg");
+    assert.match(image.result.imageId, /^[a-f0-9-]{36}$/);
+    assert.equal(image.result.byteLength, image.resolvedByteLength);
+    assert.equal(image.result.data, undefined);
+    assert.match(
+      (await runReliabilityFixture({ action: "tool-image", noStore: true })).error,
+      /invocation-local image store/,
+    );
+    assert.match(
+      (await runReliabilityFixture({ action: "tool-image", noContext: true })).error,
+      /requires a Code Mode invocation/,
+    );
+  });
+  test("rejects unsupported approval and rollback definitions before discovery or execution", async () => {
+    for (const metadata of [{ requiresApproval: true }, { requiresApproval: false }]) {
       assert.match(
-        (await runReliabilityFixture({ action: "tool-image", noStore: true })).error,
-        /invocation-local image store/,
+        (await runReliabilityFixture({ action: "tool", metadata, args: { name: "test" } })).error,
+        /approvals and rollback handlers are not supported/,
       );
-      assert.match(
-        (await runReliabilityFixture({ action: "tool-image", noContext: true })).error,
-        /requires a Code Mode invocation/,
-      );
-    },
-  );
-  await t.test(
-    "rejects unsupported approval and rollback definitions before discovery or execution",
-    async () => {
-      for (const metadata of [{ requiresApproval: true }, { requiresApproval: false }]) {
-        assert.match(
-          (await runReliabilityFixture({ action: "tool", metadata, args: { name: "test" } })).error,
-          /approvals and rollback handlers are not supported/,
-        );
+    }
+
+    const fixture = debugServer.getWorker("mcp-infrastructure-test");
+
+    for (const describe of [true, false]) {
+      for (const metadata of [
+        { requiresApproval: true },
+        { requiresApproval: false },
+        { rollback: true },
+      ]) {
+        const result = await (
+          await fixture.fetch("/", {
+            method: "POST",
+            body: JSON.stringify({ action: "unsupported-tool", describe, ...metadata }),
+          })
+        ).json();
+
+        assert.match(result.error, /approvals and rollback handlers are not supported/);
+        assert.equal(result.calls, 0);
       }
+    }
+  });
+  test("derives tool schemas and parses arguments before invoking the typed handler", async () => {
+    const valid = await runReliabilityFixture({ action: "tool", args: { name: "  example  " } });
+    assert.deepEqual(valid.result, { name: "example", count: 2, executionId: "test-execution" });
+    assert.equal(valid.inputSchema.properties.name.type, "string");
+    assert.equal(valid.inputSchema.properties.count.default, 2);
+    assert.equal(valid.inputSchema.additionalProperties, false);
 
-      const fixture = debugServer.getWorker("mcp-infrastructure-test");
-
-      for (const describe of [true, false]) {
-        for (const metadata of [
-          { requiresApproval: true },
-          { requiresApproval: false },
-          { rollback: true },
-        ]) {
-          const result = await (
-            await fixture.fetch("/", {
-              method: "POST",
-              body: JSON.stringify({ action: "unsupported-tool", describe, ...metadata }),
-            })
-          ).json();
-
-          assert.match(result.error, /approvals and rollback handlers are not supported/);
-          assert.equal(result.calls, 0);
-        }
-      }
-    },
-  );
-  await t.test(
-    "derives tool schemas and parses arguments before invoking the typed handler",
-    async () => {
-      const valid = await runReliabilityFixture({ action: "tool", args: { name: "  example  " } });
-      assert.deepEqual(valid.result, { name: "example", count: 2, executionId: "test-execution" });
-      assert.equal(valid.inputSchema.properties.name.type, "string");
-      assert.equal(valid.inputSchema.properties.count.default, 2);
-      assert.equal(valid.inputSchema.additionalProperties, false);
-
-      for (const args of [null, {}, { name: 1 }, { name: "test", extra: true }]) {
-        assert.ok((await runReliabilityFixture({ action: "tool", args })).error);
-      }
-    },
-  );
-  await t.test("shares request validation without widening provider contracts", async () => {
+    for (const args of [null, {}, { name: 1 }, { name: "test", extra: true }]) {
+      assert.ok((await runReliabilityFixture({ action: "tool", args })).error);
+    }
+  });
+  test("shares request validation without widening provider contracts", async () => {
     const contract = { methods: ["GET", "POST"], pathPrefix: "/api/" };
 
     const args = {
@@ -5613,87 +5613,72 @@ void test("shares bounded reliability behavior across connector operations", asy
       ).error,
     );
   });
-  await t.test(
-    "selects services by explicit native prefixes and rejects unknown or ambiguous routes",
-    async () => {
-      const services = [
-        {
-          id: "gmail",
-          pathPrefix: "/gmail/v1/users/me/",
-          origin: "https://gmail.googleapis.com",
-          scopes: ["gmail-scope"],
-        },
-        {
-          id: "calendar",
-          pathPrefix: "/calendar/v3/",
-          origin: "https://www.googleapis.com",
-          scopes: ["calendar-scope"],
-        },
-      ];
+  test("selects services by explicit native prefixes and rejects unknown or ambiguous routes", async () => {
+    const services = [
+      {
+        id: "gmail",
+        pathPrefix: "/gmail/v1/users/me/",
+        origin: "https://gmail.googleapis.com",
+        scopes: ["gmail-scope"],
+      },
+      {
+        id: "calendar",
+        pathPrefix: "/calendar/v3/",
+        origin: "https://www.googleapis.com",
+        scopes: ["calendar-scope"],
+      },
+    ];
 
-      assert.deepEqual(
-        await runReliabilityFixture({
-          action: "service",
-          services,
-          path: "/gmail/v1/users/me/profile",
-        }),
-        services[0],
-      );
-      assert.deepEqual(
-        await runReliabilityFixture({
-          action: "service",
-          services,
-          path: "/calendar/v3/calendars/primary/events",
-        }),
-        services[1],
-      );
+    assert.deepEqual(
+      await runReliabilityFixture({
+        action: "service",
+        services,
+        path: "/gmail/v1/users/me/profile",
+      }),
+      services[0],
+    );
+    assert.deepEqual(
+      await runReliabilityFixture({
+        action: "service",
+        services,
+        path: "/calendar/v3/calendars/primary/events",
+      }),
+      services[1],
+    );
 
-      for (const path of [
-        "/drive/v3/files",
-        "/calendar/v30/calendars",
-        "/gmail/v1/users/me-too/profile",
-      ]) {
-        assert.match(
-          (await runReliabilityFixture({ action: "service", services, path })).error,
-          /does not match an enabled service/,
-        );
-      }
-
-      const overlapping = [...services, { id: "other", pathPrefix: "/calendar/" }];
+    for (const path of [
+      "/drive/v3/files",
+      "/calendar/v30/calendars",
+      "/gmail/v1/users/me-too/profile",
+    ]) {
       assert.match(
-        (
-          await runReliabilityFixture({
-            action: "service",
-            services: overlapping,
-            path: "/calendar/v3/colors",
-          })
-        ).error,
-        /matches multiple enabled services/,
+        (await runReliabilityFixture({ action: "service", services, path })).error,
+        /does not match an enabled service/,
       );
-    },
-  );
-  await t.test(
-    "parses Retry-After seconds and HTTP dates, rejecting malformed values",
-    async () => {
-      assert.deepEqual(
+    }
+
+    const overlapping = [...services, { id: "other", pathPrefix: "/calendar/" }];
+    assert.match(
+      (
         await runReliabilityFixture({
-          action: "retry-after",
-          values: [
-            null,
-            "",
-            "5",
-            "0",
-            "-1",
-            "Infinity",
-            "garbage",
-            "Thu, 01 Jan 1970 00:00:05 GMT",
-          ],
-        }),
-        [null, null, 5000, 0, null, null, null, 5000],
-      );
-    },
-  );
-  await t.test("validates API URL boundaries and serializes finite scalar queries", async () => {
+          action: "service",
+          services: overlapping,
+          path: "/calendar/v3/colors",
+        })
+      ).error,
+      /matches multiple enabled services/,
+    );
+  });
+  test("parses Retry-After seconds and HTTP dates, rejecting malformed values", async () => {
+    assert.deepEqual(
+      await runReliabilityFixture({
+        action: "retry-after",
+        values: [null, "", "5", "0", "-1", "Infinity", "garbage", "Thu, 01 Jan 1970 00:00:05 GMT"],
+      }),
+      [null, null, 5000, 0, null, null, null, 5000],
+    );
+  });
+  test("validates API URL boundaries and serializes finite scalar queries", async () => {
     const allowed = await runReliabilityFixture({
       action: "url",
       path: "/api/items",
@@ -5724,7 +5709,7 @@ void test("shares bounded reliability behavior across connector operations", asy
       ).error,
     );
   });
-  await t.test("bounds retries and does not replay ambiguous writes", async () => {
+  test("bounds retries and does not replay ambiguous writes", async () => {
     const failure = {
       category: "http",
       message: "API returned HTTP 503.",
@@ -5770,7 +5755,7 @@ void test("shares bounded reliability behavior across connector operations", asy
     assert.equal(rejected.attempts, 3);
     assert.equal(rejected.results[0].details.outcome, "rejected");
   });
-  await t.test("surfaces long Retry-After without retrying ahead of the provider", async () => {
+  test("surfaces long Retry-After without retrying ahead of the provider", async () => {
     const result = await runReliabilityFixture({
       count: 2,
       limits: { concurrency: 1 },
@@ -5786,95 +5771,83 @@ void test("shares bounded reliability behavior across connector operations", asy
     assert.match(result.results[0].error, /Retry-After: 60s/);
     assert.equal(result.results[1].details.outcome, "not_started");
   });
-  await t.test(
-    "fails fast above the five-second wait ceiling while preserving the provider cooldown",
-    async () => {
-      const result = await runReliabilityFixture({
-        count: 2,
-        limits: { concurrency: 1, timeoutMs: 30_000 },
-        failure: {
-          category: "rate_limited",
-          message: "Wait.",
-          retryable: true,
-          retryAfterMs: 6000,
-        },
-      });
+  test("fails fast above the five-second wait ceiling while preserving the provider cooldown", async () => {
+    const result = await runReliabilityFixture({
+      count: 2,
+      limits: { concurrency: 1, timeoutMs: 30_000 },
+      failure: {
+        category: "rate_limited",
+        message: "Wait.",
+        retryable: true,
+        retryAfterMs: 6000,
+      },
+    });
 
-      assert.equal(result.attempts, 1);
-      assert.equal(result.results[0].details.retryAfterMs, 6000);
-      assert.match(result.results[0].error, /Retry-After: 6s.*attempts=1/);
-      assert.equal(result.results[1].details.outcome, "not_started");
-      assert.equal(result.results[1].details.category, "rate_limited");
-      assert.ok(result.results[1].details.retryAfterMs > 5000);
-      assert.match(result.results[1].error, /too long to wait automatically.*attempts=0/);
+    assert.equal(result.attempts, 1);
+    assert.equal(result.results[0].details.retryAfterMs, 6000);
+    assert.match(result.results[0].error, /Retry-After: 6s.*attempts=1/);
+    assert.equal(result.results[1].details.outcome, "not_started");
+    assert.equal(result.results[1].details.category, "rate_limited");
+    assert.ok(result.results[1].details.retryAfterMs > 5000);
+    assert.match(result.results[1].error, /too long to wait automatically.*attempts=0/);
 
-      const boundary = await runReliabilityFixture({
-        limits: { maxRetryDelayMs: 40 },
-        failuresBeforeSuccess: 1,
-        failure: { category: "rate_limited", message: "Wait.", retryable: true, retryAfterMs: 40 },
-      });
+    const boundary = await runReliabilityFixture({
+      limits: { maxRetryDelayMs: 40 },
+      failuresBeforeSuccess: 1,
+      failure: { category: "rate_limited", message: "Wait.", retryable: true, retryAfterMs: 40 },
+    });
 
-      assert.equal(boundary.attempts, 2);
-      assert.equal(boundary.results[0].result, "ok");
-      assert.ok(boundary.dispatchTimes[1] - boundary.dispatchTimes[0] >= 40);
-    },
-  );
-  await t.test(
-    "honors Retry-After and shares cooldowns with queued provider operations",
-    async () => {
-      const result = await runReliabilityFixture({
-        count: 2,
-        delayMs: 1,
-        limits: { concurrency: 1 },
-        failuresBeforeSuccess: 1,
-        failure: { category: "rate_limited", message: "Wait.", retryable: true, retryAfterMs: 40 },
-      });
+    assert.equal(boundary.attempts, 2);
+    assert.equal(boundary.results[0].result, "ok");
+    assert.ok(boundary.dispatchTimes[1] - boundary.dispatchTimes[0] >= 40);
+  });
+  test("honors Retry-After and shares cooldowns with queued provider operations", async () => {
+    const result = await runReliabilityFixture({
+      count: 2,
+      delayMs: 1,
+      limits: { concurrency: 1 },
+      failuresBeforeSuccess: 1,
+      failure: { category: "rate_limited", message: "Wait.", retryable: true, retryAfterMs: 40 },
+    });
 
-      assert.equal(result.attempts, 3);
-      assert.ok(result.dispatchTimes[1] - result.dispatchTimes[0] >= 40);
-      assert.ok(result.dispatchTimes[2] - result.dispatchTimes[0] >= 40);
-      assert.ok(result.results.every((result) => result.result === "ok"));
-    },
-  );
-  await t.test(
-    "limits concurrency, bounds the queue, and retains permits for non-cancellable work",
-    async () => {
-      const parallel = await runReliabilityFixture({
-        count: 8,
-        delayMs: 15,
-        limits: { concurrency: 2 },
-      });
-      assert.equal(parallel.peak, 2);
-      assert.equal(parallel.attempts, 8);
-      assert.ok(parallel.results.every((result) => result.result === "ok"));
+    assert.equal(result.attempts, 3);
+    assert.ok(result.dispatchTimes[1] - result.dispatchTimes[0] >= 40);
+    assert.ok(result.dispatchTimes[2] - result.dispatchTimes[0] >= 40);
+    assert.ok(result.results.every((result) => result.result === "ok"));
+  });
+  test("limits concurrency, bounds the queue, and retains permits for non-cancellable work", async () => {
+    const parallel = await runReliabilityFixture({
+      count: 8,
+      delayMs: 15,
+      limits: { concurrency: 2 },
+    });
+    assert.equal(parallel.peak, 2);
+    assert.equal(parallel.attempts, 8);
+    assert.ok(parallel.results.every((result) => result.result === "ok"));
 
-      const bounded = await runReliabilityFixture({
-        count: 5,
-        delayMs: 40,
-        limits: { concurrency: 1, maxQueued: 1 },
-      });
+    const bounded = await runReliabilityFixture({
+      count: 5,
+      delayMs: 40,
+      limits: { concurrency: 1, maxQueued: 1 },
+    });
 
-      assert.equal(bounded.attempts, 2);
-      assert.equal(
-        bounded.results.filter((result) => result.details?.category === "busy").length,
-        3,
-      );
+    assert.equal(bounded.attempts, 2);
+    assert.equal(bounded.results.filter((result) => result.details?.category === "busy").length, 3);
 
-      const expired = await runReliabilityFixture({
-        count: 3,
-        delayMs: 100,
-        readOnly: false,
-        limits: { timeoutMs: 25, concurrency: 1 },
-      });
+    const expired = await runReliabilityFixture({
+      count: 3,
+      delayMs: 100,
+      readOnly: false,
+      limits: { timeoutMs: 25, concurrency: 1 },
+    });
 
-      assert.equal(expired.attempts, 1);
-      assert.equal(expired.peak, 1);
-      assert.equal(expired.active, 0);
-      assert.equal(expired.results[0].details.outcome, "unknown");
-      assert.equal(expired.results[1].details.outcome, "not_started");
-    },
-  );
-  await t.test("deadlines cover body reading and size limits cancel streams", async () => {
+    assert.equal(expired.attempts, 1);
+    assert.equal(expired.peak, 1);
+    assert.equal(expired.active, 0);
+    assert.equal(expired.results[0].details.outcome, "unknown");
+    assert.equal(expired.results[1].details.outcome, "not_started");
+  });
+  test("deadlines cover body reading and size limits cancel streams", async () => {
     const slow = await runReliabilityFixture({
       action: "body",
       readOnly: false,
@@ -5893,534 +5866,507 @@ void test("shares bounded reliability behavior across connector operations", asy
     assert.equal(large.cancelled, true);
     assert.equal(large.results[0].details.category, "response_too_large");
   });
-  await t.test(
-    "derives request headers and advertised MIME support from the response registry",
-    async () => {
-      const originalFetch = globalThis.fetch;
+  test("derives request headers and advertised MIME support from the response registry", async () => {
+    const originalFetch = globalThis.fetch;
 
-      try {
-        for (const format of ["json", "json-or-text", "json-or-image"]) {
-          const formats = await runReliabilityFixture({ action: "formats", format });
-          assert.deepEqual(formats.types, [
-            { kind: "json", mimeType: "application/json" },
-            { kind: "image", mimeType: "image/jpeg" },
-          ]);
+    try {
+      for (const format of ["json", "json-or-text", "json-or-image"]) {
+        const formats = await runReliabilityFixture({ action: "formats", format });
+        assert.deepEqual(formats.types, [
+          { kind: "json", mimeType: "application/json" },
+          { kind: "image", mimeType: "image/jpeg" },
+        ]);
 
-          const supported = formats.types.filter(
-            (type) => type.kind === "json" || format === "json-or-image",
-          );
+        const supported = formats.types.filter(
+          (type) => type.kind === "json" || format === "json-or-image",
+        );
 
-          assert.equal(formats.accept, supported.map((type) => type.mimeType).join(", "));
+        assert.equal(formats.accept, supported.map((type) => type.mimeType).join(", "));
 
-          for (const type of supported) {
-            assert.ok(formats.description.includes(type.mimeType));
-          }
-
-          if (format !== "json-or-image") {
-            assert.ok(!formats.description.includes("image/jpeg"));
-          }
-          globalThis.fetch = async (input, init) => {
-            const request = new Request(input, init);
-            assert.equal(request.headers.get("Accept"), formats.accept);
-
-            return Response.json({ unchanged: true });
-          };
-
-          assert.deepEqual((await runReliabilityFixture({ action: "request", format })).result, {
-            unchanged: true,
-          });
+        for (const type of supported) {
+          assert.ok(formats.description.includes(type.mimeType));
         }
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    },
-  );
-  await t.test(
-    "rejects unsupported formats without buffering media or replaying successful writes",
-    async () => {
-      const formats = await runReliabilityFixture({ action: "formats" });
 
-      for (const contentType of [
-        "IMAGE/JPEG; filename=private-header",
-        "image/png",
-        "text/html",
-        "application/octet-stream",
-        "not a media type private-header",
-      ]) {
-        const result = await runReliabilityFixture({
-          action: "body",
-          readOnly: false,
-          body: "private-response-body",
-          headers: { "Content-Type": contentType },
-        });
-
-        assert.equal(result.cancelled, true);
-        assert.equal(result.attempts, 1);
-        assert.equal(result.results[0].details.category, "unsupported_response");
-        assert.equal(result.results[0].details.outcome, "succeeded");
-        assert.ok(
-          result.results[0].error.includes(`this connector accepts ${formats.description}.`),
-        );
-        assert.match(
-          result.results[0].error,
-          /retryable=false.*safe_to_replay=false.*outcome=succeeded/,
-        );
-        assert.doesNotMatch(
-          JSON.stringify(result),
-          /private-response-body|private-header|invalid JSON/,
-        );
-
-        if (contentType.startsWith("IMAGE")) {
-          assert.match(result.results[0].error, /\(image\/jpeg\)/);
+        if (format !== "json-or-image") {
+          assert.ok(!formats.description.includes("image/jpeg"));
         }
-      }
-    },
-  );
-  await t.test(
-    "preserves JSON media types, missing headers, empty successes, and malformed JSON errors",
-    async () => {
-      for (const contentType of [
-        undefined,
-        "application/json; charset=utf-8",
-        "application/problem+json",
-        "Application/Vnd.Example+Json",
-      ]) {
-        const result = await runReliabilityFixture({
-          action: "body",
-          closeBody: true,
-          body: '{"unchanged":true}',
-          headers: contentType ? { "Content-Type": contentType } : {},
-        });
+        globalThis.fetch = async (input, init) => {
+          const request = new Request(input, init);
+          assert.equal(request.headers.get("Accept"), formats.accept);
 
-        assert.deepEqual(result.results[0].result, { unchanged: true });
-      }
-
-      const empty = await runReliabilityFixture({
-        action: "body",
-        closeBody: true,
-        body: "",
-        headers: { "Content-Type": "text/plain" },
-      });
-
-      assert.equal(empty.results[0].result, null);
-
-      const malformed = await runReliabilityFixture({
-        action: "body",
-        closeBody: true,
-        body: "private-response-body",
-        headers: { "Content-Type": "application/json" },
-      });
-
-      assert.equal(malformed.results[0].details.category, "invalid_response");
-      assert.match(malformed.results[0].error, /invalid JSON/);
-      assert.doesNotMatch(malformed.results[0].error, /private-response-body/);
-
-      const text = await runReliabilityFixture({
-        action: "body",
-        closeBody: true,
-        body: "plain text",
-        format: "json-or-text",
-        headers: { "Content-Type": "text/plain" },
-      });
-
-      assert.equal(text.results[0].result, "plain text");
-    },
-  );
-  await t.test(
-    "image response mode preserves shared byte limits, cancellation, deadlines, and JSON",
-    async () => {
-      const options = {
-        action: "body",
-        format: "json-or-image",
-        bodyBase64: JPEG_BASE64,
-        headers: { "Content-Type": "image/jpeg" },
-      };
-
-      const image = await runReliabilityFixture({ ...options, closeBody: true });
-      assert.equal(image.results[0].result.mimeType, "image/jpeg");
-      assert.deepEqual(Buffer.from(Object.values(image.results[0].result.data)), JPEG);
-
-      const parameterized = await runReliabilityFixture({
-        ...options,
-        closeBody: true,
-        headers: { "Content-Type": "IMAGE/JPEG; filename=private-header" },
-      });
-
-      assert.equal(parameterized.results[0].result.mimeType, "image/jpeg");
-      assert.deepEqual(Buffer.from(Object.values(parameterized.results[0].result.data)), JPEG);
-      const large = await runReliabilityFixture({
-        ...options,
-        limits: { maxResponseBytes: JPEG.length - 1 },
-      });
-      assert.equal(large.cancelled, true);
-      assert.equal(large.results[0].details.category, "response_too_large");
-      const slow = await runReliabilityFixture({
-        ...options,
-        readOnly: false,
-        limits: { timeoutMs: 25 },
-      });
-      assert.equal(slow.cancelled, true);
-      assert.equal(slow.results[0].details.category, "timeout");
-      assert.equal(slow.results[0].details.outcome, "succeeded");
-      const video = await runReliabilityFixture({
-        ...options,
-        headers: { "Content-Type": "video/mp4" },
-      });
-      assert.equal(video.cancelled, true);
-      assert.equal(video.results[0].details.category, "unsupported_response");
-      const formats = await runReliabilityFixture({ action: "formats", format: "json-or-image" });
-      assert.ok(video.results[0].error.includes(`this connector accepts ${formats.description}.`));
-
-      const json = await runReliabilityFixture({
-        action: "body",
-        format: "json-or-image",
-        closeBody: true,
-        body: '{"native":true}',
-        headers: { "Content-Type": "application/json" },
-      });
-
-      assert.deepEqual(json.results[0].result, { native: true });
-    },
-  );
-  await t.test(
-    "shares provider-bound REST encoding, URL restrictions and read-only POST policies",
-    async () => {
-      const originalFetch = globalThis.fetch;
-      const requests = [];
-      let status = 200;
-      globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-        requests.push({
-          method: request.method,
-          url: request.url,
-          headers: Object.fromEntries(request.headers),
-          body: await request.text(),
-        });
-
-        return Response.json({ native: true }, { status });
-      };
-
-      try {
-        const args = {
-          method: "POST",
-          path: "/api/items",
-          query: { tag: ["one", "two"] },
-          body: { native: [1, true] },
+          return Response.json({ unchanged: true });
         };
 
-        assert.deepEqual((await runReliabilityFixture({ action: "rest", args })).result, {
-          native: true,
-        });
-        assert.equal(requests[0].url, "https://reliability.example/api/items?tag=one&tag=two");
-        assert.equal(requests[0].headers["content-type"], "application/json");
-        assert.equal(requests[0].headers["x-test-credential"], "fixture-secret");
-        assert.deepEqual(JSON.parse(requests[0].body), args.body);
-        await runReliabilityFixture({
-          action: "rest",
-          form: true,
-          args: { ...args, body: { To: ["first", "second"], Enabled: true } },
-        });
-        assert.equal(requests[1].headers["content-type"], "application/x-www-form-urlencoded");
-        assert.deepEqual(
-          [...new URLSearchParams(requests[1].body)],
-          [
-            ["To", "first"],
-            ["To", "second"],
-            ["Enabled", "true"],
-          ],
-        );
-
-        for (const path of [
-          "https://evil.example/api/items",
-          "/api/a%252fb",
-          "/api//items",
-          "/api/blocked",
-        ]) {
-          assert.ok(
-            (await runReliabilityFixture({ action: "rest", args: { method: "GET", path } })).error,
-          );
-        }
-
-        assert.equal(requests.length, 2);
-        status = 503;
-
-        for (const [method, path, expected] of [
-          ["GET", "/api/items", 3],
-          ["POST", "/api/search", 3],
-          ["POST", "/api/items", 1],
-          ["DELETE", "/api/search", 1],
-        ]) {
-          requests.length = 0;
-          const failed = await runReliabilityFixture({
-            action: "rest",
-            args: { method, path, readOnly: true },
-          });
-          assert.ok(failed.error);
-          assert.equal(requests.length, expected);
-        }
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    },
-  );
-  await t.test(
-    "pairs refreshed authentication with generic error redaction on every attempt",
-    async () => {
-      const originalFetch = globalThis.fetch;
-      const attempts = [];
-      globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-        const credential = request.headers.get("X-Test-Credential");
-        attempts.push(credential);
-
-        return Response.json(
-          { message: `Failed ${credential}`, code: credential },
-          { status: 503, headers: { "X-Request-Id": credential } },
-        );
-      };
-
-      try {
-        const failed = await runReliabilityFixture({ action: "request", rotateAuth: true });
-        assert.deepEqual(attempts, ["fixture-secret-1", "fixture-secret-2", "fixture-secret-3"]);
-        assert.match(failed.error, /\[redacted\]/);
-        assert.doesNotMatch(JSON.stringify(failed), /fixture-secret/);
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    },
-  );
-  await t.test(
-    "adds bounded method/path error context without query strings, credentials or authentication endpoints",
-    async () => {
-      const originalFetch = globalThis.fetch;
-      let mode = "http";
-      let attempts = 0;
-      globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-
-        const credential =
-          request.headers.get("X-Test-Credential") ??
-          request.headers.get("Authorization")?.slice(7);
-
-        attempts++;
-
-        if (mode === "network") {
-          throw new Error("private network failure");
-        }
-
-        if (mode === "invalid") {
-          return new Response("private invalid response", {
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-
-        return Response.json(
-          { message: `Rejected ${credential}` },
-          { status: mode === "authentication" ? 401 : 503 },
-        );
-      };
-
-      try {
-        for (const [currentMode, readOnly, expectedAttempts, outcome] of [
-          ["http", true, 3, "unknown"],
-          ["network", true, 3, "unknown"],
-          ["http", false, 1, "unknown"],
-          ["invalid", false, 1, "succeeded"],
-        ]) {
-          mode = currentMode;
-          attempts = 0;
-
-          const failed = await runReliabilityFixture({
-            action: "request",
-            readOnly,
-            rotateAuth: true,
-            requestPath:
-              "/api/private-path-marker/fixture-secret-1?query=private-query-marker#private-fragment-marker",
-          });
-
-          assert.equal(attempts, expectedAttempts);
-          assert.match(
-            failed.error,
-            new RegExp(
-              `^${readOnly ? "GET" : "POST"} /api/private-path-marker/\\[redacted\\]: test operation:`,
-            ),
-          );
-          assert.equal(failed.details.outcome, outcome);
-          assert.doesNotMatch(
-            JSON.stringify(failed),
-            /fixture-secret|private-query-marker|private-fragment-marker|reliability\.example|private network failure|private invalid response/,
-          );
-        }
-
-        mode = "http";
-
-        const encoded = await runReliabilityFixture({
-          action: "request",
-          secret: "fixture-secret/private",
-          requestPath: "/api/fixture-secret%2Fprivate",
-          readOnly: false,
-        });
-
-        assert.match(encoded.error, /^POST \/api\/\[redacted\]:/);
-        assert.doesNotMatch(encoded.error, /fixture-secret/);
-
-        const bounded = await runReliabilityFixture({
-          action: "request",
-          readOnly: false,
-          requestPath: `/api/${"x".repeat(2000)}`,
-        });
-
-        assert.ok(bounded.error.split(": test operation:")[0].length <= 1005);
-
-        mode = "authentication";
-
-        const sensitive = await runReliabilityFixture({
-          action: "request",
-          sensitive: true,
-          requestPath: "/private-auth-endpoint?assertion=private-assertion",
-        });
-
-        assert.match(sensitive.error, /authentication/);
-        assert.doesNotMatch(
-          JSON.stringify(sensitive),
-          /private-auth-endpoint|private-assertion|fixture-secret/,
-        );
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    },
-  );
-  await t.test(
-    "HTTP requests include preparation in deadlines and redact credentials",
-    async () => {
-      const originalFetch = globalThis.fetch;
-      let requests = 0;
-      let mode = "failure";
-      globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-
-        if (request.url !== "https://reliability.example/api") {
-          return originalFetch(input, init);
-        }
-        requests++;
-
-        if (mode === "redirect") {
-          return new Response(null, {
-            status: 302,
-            headers: { Location: "https://evil.example/credentials" },
-          });
-        }
-
-        if (mode === "invalid") {
-          return new Response("not-json", { headers: { "Content-Type": "application/json" } });
-        }
-
-        if (mode === "html-failure") {
-          return new Response("private-error-body fixture-secret", {
-            status: 503,
-            headers: { "Content-Type": "text/html" },
-          });
-        }
-
-        if (mode === "media") {
-          return new Response("private-image-body", {
-            headers: { "Content-Type": "image/png; filename=fixture-secret" },
-          });
-        }
-
-        if (mode === "authentication") {
-          return Response.json({ message: "fixture-secret private-token-body" }, { status: 401 });
-        }
-
-        if (mode === "success") {
-          return Response.json({ unchanged: true });
-        }
-
-        return Response.json(
-          { message: "Rejected fixture-secret", code: "fixture-secret" },
-          { status: 503, headers: { "X-Request-Id": "request-123" } },
-        );
-      };
-
-      try {
-        const failed = await runReliabilityFixture({ action: "request" });
-        assert.equal(requests, 3);
-        assert.match(failed.error, /\[redacted\]/);
-        assert.doesNotMatch(failed.error, /fixture-secret/);
-        assert.equal(failed.details.requestId, "request-123");
-        mode = "redirect";
-        const redirect = await runReliabilityFixture({ action: "request", readOnly: false });
-        assert.equal(requests, 4);
-        assert.equal(redirect.details.status, 302);
-        mode = "invalid";
-        const malformedWrite = await runReliabilityFixture({ action: "request", readOnly: false });
-        assert.equal(malformedWrite.details.category, "invalid_response");
-        assert.equal(malformedWrite.details.outcome, "succeeded");
-        mode = "media";
-        const beforeMedia = requests;
-        const mediaWrite = await runReliabilityFixture({ action: "request", readOnly: false });
-        assert.equal(requests, beforeMedia + 1);
-        assert.equal(mediaWrite.details.category, "unsupported_response");
-        assert.equal(mediaWrite.details.outcome, "succeeded");
-        assert.doesNotMatch(mediaWrite.error, /private-image-body|fixture-secret/);
-        mode = "html-failure";
-        const beforeHtml = requests;
-        const htmlFailure = await runReliabilityFixture({ action: "request" });
-        assert.equal(requests, beforeHtml + 3);
-        assert.equal(htmlFailure.details.category, "http");
-        assert.equal(htmlFailure.details.status, 503);
-        assert.doesNotMatch(
-          htmlFailure.error,
-          /private-error-body|fixture-secret|unsupported_response|invalid JSON/,
-        );
-        mode = "authentication";
-        const auth = await runReliabilityFixture({ action: "request" });
-        assert.equal(auth.details.category, "authentication");
-        assert.doesNotMatch(auth.error, /fixture-secret|private-token-body/);
-        const before = requests;
-
-        const deadline = await runReliabilityFixture({
-          action: "request",
-          readOnly: false,
-          prepareMs: 100,
-          limits: { timeoutMs: 25 },
-        });
-
-        assert.equal(deadline.details.category, "timeout");
-        assert.equal(deadline.details.outcome, "not_started");
-        await new Promise((resolve) => {
-          setTimeout(resolve, 120);
-        });
-        assert.equal(requests, before, "Expired preparation must not dispatch a late write.");
-        mode = "success";
-        assert.deepEqual((await runReliabilityFixture({ action: "request" })).result, {
+        assert.deepEqual((await runReliabilityFixture({ action: "request", format })).result, {
           unchanged: true,
         });
-        const beforeLogFailure = requests;
-        assert.deepEqual(
-          (await runReliabilityFixture({ action: "request", loggingFailure: true })).result,
-          {
-            unchanged: true,
-          },
-        );
-        assert.equal(requests, beforeLogFailure + 1);
-        mode = "failure";
-        const failedWrite = await runReliabilityFixture({
-          action: "request",
-          readOnly: false,
-          loggingFailure: true,
-        });
-        assert.equal(requests, beforeLogFailure + 2);
-        assert.equal(failedWrite.details.status, 503);
-        assert.equal(failedWrite.details.outcome, "unknown");
-      } finally {
-        globalThis.fetch = originalFetch;
       }
-    },
-  );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+  test("rejects unsupported formats without buffering media or replaying successful writes", async () => {
+    const formats = await runReliabilityFixture({ action: "formats" });
+
+    for (const contentType of [
+      "IMAGE/JPEG; filename=private-header",
+      "image/png",
+      "text/html",
+      "application/octet-stream",
+      "not a media type private-header",
+    ]) {
+      const result = await runReliabilityFixture({
+        action: "body",
+        readOnly: false,
+        body: "private-response-body",
+        headers: { "Content-Type": contentType },
+      });
+
+      assert.equal(result.cancelled, true);
+      assert.equal(result.attempts, 1);
+      assert.equal(result.results[0].details.category, "unsupported_response");
+      assert.equal(result.results[0].details.outcome, "succeeded");
+      assert.ok(result.results[0].error.includes(`this connector accepts ${formats.description}.`));
+      assert.match(
+        result.results[0].error,
+        /retryable=false.*safe_to_replay=false.*outcome=succeeded/,
+      );
+      assert.doesNotMatch(
+        JSON.stringify(result),
+        /private-response-body|private-header|invalid JSON/,
+      );
+
+      if (contentType.startsWith("IMAGE")) {
+        assert.match(result.results[0].error, /\(image\/jpeg\)/);
+      }
+    }
+  });
+  test("preserves JSON media types, missing headers, empty successes, and malformed JSON errors", async () => {
+    for (const contentType of [
+      undefined,
+      "application/json; charset=utf-8",
+      "application/problem+json",
+      "Application/Vnd.Example+Json",
+    ]) {
+      const result = await runReliabilityFixture({
+        action: "body",
+        closeBody: true,
+        body: '{"unchanged":true}',
+        headers: contentType ? { "Content-Type": contentType } : {},
+      });
+
+      assert.deepEqual(result.results[0].result, { unchanged: true });
+    }
+
+    const empty = await runReliabilityFixture({
+      action: "body",
+      closeBody: true,
+      body: "",
+      headers: { "Content-Type": "text/plain" },
+    });
+
+    assert.equal(empty.results[0].result, null);
+
+    const malformed = await runReliabilityFixture({
+      action: "body",
+      closeBody: true,
+      body: "private-response-body",
+      headers: { "Content-Type": "application/json" },
+    });
+
+    assert.equal(malformed.results[0].details.category, "invalid_response");
+    assert.match(malformed.results[0].error, /invalid JSON/);
+    assert.doesNotMatch(malformed.results[0].error, /private-response-body/);
+
+    const text = await runReliabilityFixture({
+      action: "body",
+      closeBody: true,
+      body: "plain text",
+      format: "json-or-text",
+      headers: { "Content-Type": "text/plain" },
+    });
+
+    assert.equal(text.results[0].result, "plain text");
+  });
+  test("image response mode preserves shared byte limits, cancellation, deadlines, and JSON", async () => {
+    const options = {
+      action: "body",
+      format: "json-or-image",
+      bodyBase64: JPEG_BASE64,
+      headers: { "Content-Type": "image/jpeg" },
+    };
+
+    const image = await runReliabilityFixture({ ...options, closeBody: true });
+    assert.equal(image.results[0].result.mimeType, "image/jpeg");
+    assert.deepEqual(Buffer.from(Object.values(image.results[0].result.data)), JPEG);
+
+    const parameterized = await runReliabilityFixture({
+      ...options,
+      closeBody: true,
+      headers: { "Content-Type": "IMAGE/JPEG; filename=private-header" },
+    });
+
+    assert.equal(parameterized.results[0].result.mimeType, "image/jpeg");
+    assert.deepEqual(Buffer.from(Object.values(parameterized.results[0].result.data)), JPEG);
+    const large = await runReliabilityFixture({
+      ...options,
+      limits: { maxResponseBytes: JPEG.length - 1 },
+    });
+    assert.equal(large.cancelled, true);
+    assert.equal(large.results[0].details.category, "response_too_large");
+    const slow = await runReliabilityFixture({
+      ...options,
+      readOnly: false,
+      limits: { timeoutMs: 25 },
+    });
+    assert.equal(slow.cancelled, true);
+    assert.equal(slow.results[0].details.category, "timeout");
+    assert.equal(slow.results[0].details.outcome, "succeeded");
+    const video = await runReliabilityFixture({
+      ...options,
+      headers: { "Content-Type": "video/mp4" },
+    });
+    assert.equal(video.cancelled, true);
+    assert.equal(video.results[0].details.category, "unsupported_response");
+    const formats = await runReliabilityFixture({ action: "formats", format: "json-or-image" });
+    assert.ok(video.results[0].error.includes(`this connector accepts ${formats.description}.`));
+
+    const json = await runReliabilityFixture({
+      action: "body",
+      format: "json-or-image",
+      closeBody: true,
+      body: '{"native":true}',
+      headers: { "Content-Type": "application/json" },
+    });
+
+    assert.deepEqual(json.results[0].result, { native: true });
+  });
+  test("shares provider-bound REST encoding, URL restrictions and read-only POST policies", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    let status = 200;
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      requests.push({
+        method: request.method,
+        url: request.url,
+        headers: Object.fromEntries(request.headers),
+        body: await request.text(),
+      });
+
+      return Response.json({ native: true }, { status });
+    };
+
+    try {
+      const args = {
+        method: "POST",
+        path: "/api/items",
+        query: { tag: ["one", "two"] },
+        body: { native: [1, true] },
+      };
+
+      assert.deepEqual((await runReliabilityFixture({ action: "rest", args })).result, {
+        native: true,
+      });
+      assert.equal(requests[0].url, "https://reliability.example/api/items?tag=one&tag=two");
+      assert.equal(requests[0].headers["content-type"], "application/json");
+      assert.equal(requests[0].headers["x-test-credential"], "fixture-secret");
+      assert.deepEqual(JSON.parse(requests[0].body), args.body);
+      await runReliabilityFixture({
+        action: "rest",
+        form: true,
+        args: { ...args, body: { To: ["first", "second"], Enabled: true } },
+      });
+      assert.equal(requests[1].headers["content-type"], "application/x-www-form-urlencoded");
+      assert.deepEqual(
+        [...new URLSearchParams(requests[1].body)],
+        [
+          ["To", "first"],
+          ["To", "second"],
+          ["Enabled", "true"],
+        ],
+      );
+
+      for (const path of [
+        "https://evil.example/api/items",
+        "/api/a%252fb",
+        "/api//items",
+        "/api/blocked",
+      ]) {
+        assert.ok(
+          (await runReliabilityFixture({ action: "rest", args: { method: "GET", path } })).error,
+        );
+      }
+
+      assert.equal(requests.length, 2);
+      status = 503;
+
+      for (const [method, path, expected] of [
+        ["GET", "/api/items", 3],
+        ["POST", "/api/search", 3],
+        ["POST", "/api/items", 1],
+        ["DELETE", "/api/search", 1],
+      ]) {
+        requests.length = 0;
+        const failed = await runReliabilityFixture({
+          action: "rest",
+          args: { method, path, readOnly: true },
+        });
+        assert.ok(failed.error);
+        assert.equal(requests.length, expected);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+  test("pairs refreshed authentication with generic error redaction on every attempt", async () => {
+    const originalFetch = globalThis.fetch;
+    const attempts = [];
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const credential = request.headers.get("X-Test-Credential");
+      attempts.push(credential);
+
+      return Response.json(
+        { message: `Failed ${credential}`, code: credential },
+        { status: 503, headers: { "X-Request-Id": credential } },
+      );
+    };
+
+    try {
+      const failed = await runReliabilityFixture({ action: "request", rotateAuth: true });
+      assert.deepEqual(attempts, ["fixture-secret-1", "fixture-secret-2", "fixture-secret-3"]);
+      assert.match(failed.error, /\[redacted\]/);
+      assert.doesNotMatch(JSON.stringify(failed), /fixture-secret/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+  test("adds bounded method/path error context without query strings, credentials or authentication endpoints", async () => {
+    const originalFetch = globalThis.fetch;
+    let mode = "http";
+    let attempts = 0;
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+
+      const credential =
+        request.headers.get("X-Test-Credential") ?? request.headers.get("Authorization")?.slice(7);
+
+      attempts++;
+
+      if (mode === "network") {
+        throw new Error("private network failure");
+      }
+
+      if (mode === "invalid") {
+        return new Response("private invalid response", {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return Response.json(
+        { message: `Rejected ${credential}` },
+        { status: mode === "authentication" ? 401 : 503 },
+      );
+    };
+
+    try {
+      for (const [currentMode, readOnly, expectedAttempts, outcome] of [
+        ["http", true, 3, "unknown"],
+        ["network", true, 3, "unknown"],
+        ["http", false, 1, "unknown"],
+        ["invalid", false, 1, "succeeded"],
+      ]) {
+        mode = currentMode;
+        attempts = 0;
+
+        const failed = await runReliabilityFixture({
+          action: "request",
+          readOnly,
+          rotateAuth: true,
+          requestPath:
+            "/api/private-path-marker/fixture-secret-1?query=private-query-marker#private-fragment-marker",
+        });
+
+        assert.equal(attempts, expectedAttempts);
+        assert.match(
+          failed.error,
+          new RegExp(
+            `^${readOnly ? "GET" : "POST"} /api/private-path-marker/\\[redacted\\]: test operation:`,
+          ),
+        );
+        assert.equal(failed.details.outcome, outcome);
+        assert.doesNotMatch(
+          JSON.stringify(failed),
+          /fixture-secret|private-query-marker|private-fragment-marker|reliability\.example|private network failure|private invalid response/,
+        );
+      }
+
+      mode = "http";
+
+      const encoded = await runReliabilityFixture({
+        action: "request",
+        secret: "fixture-secret/private",
+        requestPath: "/api/fixture-secret%2Fprivate",
+        readOnly: false,
+      });
+
+      assert.match(encoded.error, /^POST \/api\/\[redacted\]:/);
+      assert.doesNotMatch(encoded.error, /fixture-secret/);
+
+      const bounded = await runReliabilityFixture({
+        action: "request",
+        readOnly: false,
+        requestPath: `/api/${"x".repeat(2000)}`,
+      });
+
+      assert.ok(bounded.error.split(": test operation:")[0].length <= 1005);
+
+      mode = "authentication";
+
+      const sensitive = await runReliabilityFixture({
+        action: "request",
+        sensitive: true,
+        requestPath: "/private-auth-endpoint?assertion=private-assertion",
+      });
+
+      assert.match(sensitive.error, /authentication/);
+      assert.doesNotMatch(
+        JSON.stringify(sensitive),
+        /private-auth-endpoint|private-assertion|fixture-secret/,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+  test("HTTP requests include preparation in deadlines and redact credentials", async () => {
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    let mode = "failure";
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+
+      if (request.url !== "https://reliability.example/api") {
+        return originalFetch(input, init);
+      }
+      requests++;
+
+      if (mode === "redirect") {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: "https://evil.example/credentials" },
+        });
+      }
+
+      if (mode === "invalid") {
+        return new Response("not-json", { headers: { "Content-Type": "application/json" } });
+      }
+
+      if (mode === "html-failure") {
+        return new Response("private-error-body fixture-secret", {
+          status: 503,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+
+      if (mode === "media") {
+        return new Response("private-image-body", {
+          headers: { "Content-Type": "image/png; filename=fixture-secret" },
+        });
+      }
+
+      if (mode === "authentication") {
+        return Response.json({ message: "fixture-secret private-token-body" }, { status: 401 });
+      }
+
+      if (mode === "success") {
+        return Response.json({ unchanged: true });
+      }
+
+      return Response.json(
+        { message: "Rejected fixture-secret", code: "fixture-secret" },
+        { status: 503, headers: { "X-Request-Id": "request-123" } },
+      );
+    };
+
+    try {
+      const failed = await runReliabilityFixture({ action: "request" });
+      assert.equal(requests, 3);
+      assert.match(failed.error, /\[redacted\]/);
+      assert.doesNotMatch(failed.error, /fixture-secret/);
+      assert.equal(failed.details.requestId, "request-123");
+      mode = "redirect";
+      const redirect = await runReliabilityFixture({ action: "request", readOnly: false });
+      assert.equal(requests, 4);
+      assert.equal(redirect.details.status, 302);
+      mode = "invalid";
+      const malformedWrite = await runReliabilityFixture({ action: "request", readOnly: false });
+      assert.equal(malformedWrite.details.category, "invalid_response");
+      assert.equal(malformedWrite.details.outcome, "succeeded");
+      mode = "media";
+      const beforeMedia = requests;
+      const mediaWrite = await runReliabilityFixture({ action: "request", readOnly: false });
+      assert.equal(requests, beforeMedia + 1);
+      assert.equal(mediaWrite.details.category, "unsupported_response");
+      assert.equal(mediaWrite.details.outcome, "succeeded");
+      assert.doesNotMatch(mediaWrite.error, /private-image-body|fixture-secret/);
+      mode = "html-failure";
+      const beforeHtml = requests;
+      const htmlFailure = await runReliabilityFixture({ action: "request" });
+      assert.equal(requests, beforeHtml + 3);
+      assert.equal(htmlFailure.details.category, "http");
+      assert.equal(htmlFailure.details.status, 503);
+      assert.doesNotMatch(
+        htmlFailure.error,
+        /private-error-body|fixture-secret|unsupported_response|invalid JSON/,
+      );
+      mode = "authentication";
+      const auth = await runReliabilityFixture({ action: "request" });
+      assert.equal(auth.details.category, "authentication");
+      assert.doesNotMatch(auth.error, /fixture-secret|private-token-body/);
+      const before = requests;
+
+      const deadline = await runReliabilityFixture({
+        action: "request",
+        readOnly: false,
+        prepareMs: 100,
+        limits: { timeoutMs: 25 },
+      });
+
+      assert.equal(deadline.details.category, "timeout");
+      assert.equal(deadline.details.outcome, "not_started");
+      await new Promise((resolve) => {
+        setTimeout(resolve, 120);
+      });
+      assert.equal(requests, before, "Expired preparation must not dispatch a late write.");
+      mode = "success";
+      assert.deepEqual((await runReliabilityFixture({ action: "request" })).result, {
+        unchanged: true,
+      });
+      const beforeLogFailure = requests;
+      assert.deepEqual(
+        (await runReliabilityFixture({ action: "request", loggingFailure: true })).result,
+        {
+          unchanged: true,
+        },
+      );
+      assert.equal(requests, beforeLogFailure + 1);
+      mode = "failure";
+      const failedWrite = await runReliabilityFixture({
+        action: "request",
+        readOnly: false,
+        loggingFailure: true,
+      });
+      assert.equal(requests, beforeLogFailure + 2);
+      assert.equal(failedWrite.details.status, 503);
+      assert.equal(failedWrite.details.outcome, "unknown");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
-void test("applies shared reliability to real MCP connector calls without replaying Code Mode", async (t) => {
+test("applies shared reliability to real MCP connector calls without replaying Code Mode", async () => {
   const originalFetch = globalThis.fetch;
   let mode = "retry";
   let calls = 0;
@@ -6521,13 +6467,13 @@ void test("applies shared reliability to real MCP connector calls without replay
 
   try {
     await withMcpClient(undefined, async (client) => {
-      await t.test("retries reads while preserving successful tool output", async () => {
+      await checkScenario("retries reads while preserving successful tool output", async () => {
         assert.deepEqual((await callCode(client, `async () => await ${read}`)).structuredContent, {
           result: { ok: true },
         });
         assert.equal(calls, 3);
       });
-      await t.test(
+      await checkScenario(
         "does not repeat an uncertain write and preserves catchable error guidance",
         async () => {
           mode = "uncertain-write";
@@ -6546,7 +6492,7 @@ void test("applies shared reliability to real MCP connector calls without replay
           );
         },
       );
-      await t.test(
+      await checkScenario(
         "returns method/path context to the MCP caller without adding it to operational logs",
         async () => {
           mode = "google-permission";
@@ -6579,7 +6525,7 @@ void test("applies shared reliability to real MCP connector calls without replay
           );
         },
       );
-      await t.test(
+      await checkScenario(
         "distinguishes Gmail 403 rate limits from permissions without replaying writes",
         async () => {
           const profile = "google.request({ method: 'GET', path: '/gmail/v1/users/me/profile' })";
@@ -6621,7 +6567,7 @@ void test("applies shared reliability to real MCP connector calls without replay
           assert.match(malformedWrite.content[0].text, /invalid_response.*outcome=succeeded/);
         },
       );
-      await t.test(
+      await checkScenario(
         "retries Browser Run HTTP failures and rejects malformed successful responses",
         async () => {
           const success = await callCode(
@@ -6640,27 +6586,30 @@ void test("applies shared reliability to real MCP connector calls without replay
           assert.match(invalid.content[0].text, /invalid_response/);
         },
       );
-      await t.test("does not multiply authentication retries at the outer API layer", async () => {
-        const profile = "google.request({ method: 'GET', path: '/gmail/v1/users/me/profile' })";
-        mode = "google-auth-invalidate";
-        await callCode(client, `async () => await ${profile}`);
-        mode = "google-auth-failure";
-        authCalls = 0;
-        googleCalls = 0;
-        const failed = await callCode(client, `async () => await ${profile}`);
-        assert.equal(failed.isError, true);
-        assert.equal(authCalls, 3);
-        assert.equal(googleCalls, 0);
-        assert.doesNotMatch(failed.content[0].text, /private signed assertion/);
-        mode = "google-auth-recovered";
-        assert.deepEqual(
-          (await callCode(client, `async () => await ${profile}`)).structuredContent,
-          {
-            result: { emailAddress: "joe@j1.io" },
-          },
-        );
-      });
-      await t.test(
+      await checkScenario(
+        "does not multiply authentication retries at the outer API layer",
+        async () => {
+          const profile = "google.request({ method: 'GET', path: '/gmail/v1/users/me/profile' })";
+          mode = "google-auth-invalidate";
+          await callCode(client, `async () => await ${profile}`);
+          mode = "google-auth-failure";
+          authCalls = 0;
+          googleCalls = 0;
+          const failed = await callCode(client, `async () => await ${profile}`);
+          assert.equal(failed.isError, true);
+          assert.equal(authCalls, 3);
+          assert.equal(googleCalls, 0);
+          assert.doesNotMatch(failed.content[0].text, /private signed assertion/);
+          mode = "google-auth-recovered";
+          assert.deepEqual(
+            (await callCode(client, `async () => await ${profile}`)).structuredContent,
+            {
+              result: { emailAddress: "joe@j1.io" },
+            },
+          );
+        },
+      );
+      await checkScenario(
         "retries one failed request rather than repeating earlier side effects",
         async () => {
           mode = "sequence";
@@ -6675,21 +6624,33 @@ void test("applies shared reliability to real MCP connector calls without replay
           assert.equal(calls, 3);
         },
       );
-      await t.test("shares the provider concurrency gate across concurrent MCP calls", async () => {
-        mode = "parallel";
-        calls = 0;
-        peak = 0;
-        const code = `async () => await Promise.all(Array.from({ length: 6 }, () => ${read}))`;
-        const results = await Promise.all([callCode(client, code), callCode(client, code)]);
-        assert.ok(results.every((result) => result.isError === undefined));
-        assert.equal(calls, 12);
-        assert.equal(peak, 4);
-      });
+      await checkScenario(
+        "shares the provider concurrency gate across concurrent MCP calls",
+        async () => {
+          mode = "parallel";
+          calls = 0;
+          peak = 0;
+          const code = `async () => await Promise.all(Array.from({ length: 6 }, () => ${read}))`;
+          const results = await Promise.all([callCode(client, code), callCode(client, code)]);
+          assert.ok(results.every((result) => result.isError === undefined));
+          assert.equal(calls, 12);
+          assert.equal(peak, 4);
+        },
+      );
     });
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
+
+// These steps share a connected client or test-specific server state.
+async function checkScenario(name, run) {
+  try {
+    await run();
+  } catch (error) {
+    throw new Error(name, { cause: error });
+  }
+}
 
 function imageMetadata(contentIndex, byteLength) {
   return { type: "image", mimeType: "image/jpeg", byteLength, contentIndex };

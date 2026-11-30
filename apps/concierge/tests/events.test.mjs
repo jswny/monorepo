@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "vite-plus/test";
 import { fileURLToPath } from "node:url";
 import { createTestHarness } from "wrangler";
 import { Webhook } from "standardwebhooks";
@@ -65,11 +65,11 @@ const harness = createTestHarness({
   ],
 });
 
-before(async () => {
+beforeAll(async () => {
   await harness.listen();
 });
 
-after(async () => {
+afterAll(async () => {
   await harness.close();
 });
 
@@ -145,7 +145,7 @@ async function eventually(check) {
   }
 }
 
-void test("MCP Events discovers native filters separately from tools and stays OAuth-protected", async () => {
+test("MCP Events discovers native filters separately from tools and stays OAuth-protected", async () => {
   const discovery = await rpc("server/discover");
   assert.deepEqual(discovery.result.capabilities.events, { listChanged: false });
   const listed = await rpc("events/list");
@@ -170,7 +170,7 @@ void test("MCP Events discovers native filters separately from tools and stays O
   assert.equal((await rpc("events/poll")).error.code, -32_601);
 });
 
-void test("event descriptors use the plain object schema subset accepted by ChatGPT", async () => {
+test("event descriptors use the plain object schema subset accepted by ChatGPT", async () => {
   const { events } = (await rpc("events/list")).result;
   assert.ok(events.length > 0);
 
@@ -198,7 +198,7 @@ void test("event descriptors use the plain object schema subset accepted by Chat
   ]);
 });
 
-void test("Twilio ingress verifies signatures over all parameters and rejects unsafe requests", async () => {
+test("Twilio ingress verifies signatures over all parameters and rejects unsafe requests", async () => {
   const fields = message({ FutureTwilioParameter: "signed too" });
   assert.equal((await incoming(fields, { "X-Twilio-Signature": "invalid" })).status, 403);
 
@@ -285,7 +285,7 @@ void test("Twilio ingress verifies signatures over all parameters and rejects un
   assert.equal(await accepted.text(), "<Response/>");
 });
 
-void test("missing or malformed SharedKey configuration disables Events and rejects ingress", async () => {
+test("missing or malformed SharedKey configuration disables Events and rejects ingress", async () => {
   for (const signing of [
     { TWILIO_WEBHOOK_KEY_ID: "", TWILIO_WEBHOOK_KEY_SECRET: WEBHOOK_KEY_SECRET },
     { TWILIO_WEBHOOK_KEY_ID: WEBHOOK_KEY_ID, TWILIO_WEBHOOK_KEY_SECRET: "" },
@@ -339,7 +339,7 @@ void test("missing or malformed SharedKey configuration disables Events and reje
   }
 });
 
-void test("one signing key and endpoint support independent subscriptions for multiple Twilio numbers", async () => {
+test("one signing key and endpoint support independent subscriptions for multiple Twilio numbers", async () => {
   const original = globalThis.fetch;
   const deliveries = [];
 
@@ -390,7 +390,7 @@ void test("one signing key and endpoint support independent subscriptions for mu
   }
 });
 
-void test("empty and sender-only subscriptions receive matching messages across destination numbers", async () => {
+test("empty and sender-only subscriptions receive matching messages across destination numbers", async () => {
   const original = globalThis.fetch;
   const deliveries = [];
 
@@ -454,7 +454,7 @@ void test("empty and sender-only subscriptions receive matching messages across 
   }
 });
 
-void test("rejects unknown events, invalid filters, secrets, non-public callbacks and failed challenges", async () => {
+test("rejects unknown events, invalid filters, secrets, non-public callbacks and failed challenges", async () => {
   const original = globalThis.fetch;
   let requests = 0;
   globalThis.fetch = async () => {
@@ -532,7 +532,7 @@ void test("rejects unknown events, invalid filters, secrets, non-public callback
   }
 });
 
-void test("delivers a real MCP subscription from signed Twilio ingress, filters and deduplicates it", async () => {
+test("delivers a real MCP subscription from signed Twilio ingress, filters and deduplicates it", async () => {
   const original = globalThis.fetch;
   const key = secret();
 
@@ -623,7 +623,7 @@ void test("delivers a real MCP subscription from signed Twilio ingress, filters 
   }
 });
 
-void test("callback redirects are rejected without sending a verification to another destination", async () => {
+test("callback redirects are rejected without sending a verification to another destination", async () => {
   const original = globalThis.fetch;
   const visited = [];
   globalThis.fetch = async (input) => {
@@ -644,7 +644,7 @@ void test("callback redirects are rejected without sending a verification to ano
   }
 });
 
-void test("subscription serialization preserves existing identities across renewal and removal", async () => {
+test("subscription serialization preserves existing identities across renewal and removal", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async (input, init) =>
     Response.json({ challenge: JSON.parse(await new Request(input, init).text()).challenge });
@@ -693,7 +693,7 @@ void test("subscription serialization preserves existing identities across renew
   }
 });
 
-void test("subscription filters, idempotent removal and finite lifetimes persist independently of a service instance", async () => {
+test("subscription filters, idempotent removal and finite lifetimes persist independently of a service instance", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async (input, init) =>
     Response.json({ challenge: JSON.parse(await new Request(input, init).text()).challenge });
@@ -733,7 +733,7 @@ void test("subscription filters, idempotent removal and finite lifetimes persist
   }
 });
 
-void test("persistent delivery state handles retries, secret rotation, expiry, ownership and revocation", async () => {
+test("persistent delivery state handles retries, secret rotation, expiry, ownership and revocation", async () => {
   const original = globalThis.fetch;
   const key = secret();
   const rotated = secret();
@@ -812,7 +812,7 @@ void test("persistent delivery state handles retries, secret rotation, expiry, o
   }
 });
 
-void test("bounds subscriptions and delivery attempts while honoring retry cooldowns", async () => {
+test("bounds subscriptions and delivery attempts while honoring retry cooldowns", async () => {
   const original = globalThis.fetch;
   let attempts = 0;
   globalThis.fetch = async (input, init) => {

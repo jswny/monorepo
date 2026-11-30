@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
-import { test } from "node:test";
+import { test } from "vite-plus/test";
 import { fileURLToPath } from "node:url";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createTestHarness } from "wrangler";
@@ -15,7 +15,7 @@ const rootConfig = JSON.parse(readFileSync(new URL("config.json", outputRoot), "
 const output = JSON.parse(readFileSync(new URL("worker.config.json", workerOutput), "utf8"));
 const bundle = new URL(`bundle/${output.manifest.mainModule}`, workerOutput);
 
-void test("cf Build Output preserves the production configuration without enabling local debug", () => {
+test("cf Build Output preserves the production configuration without enabling local debug", () => {
   const input = sourceConfig.worker;
 
   assert.equal(rootConfig.settings.accountId, sourceConfig.accountId);
@@ -50,7 +50,7 @@ void test("cf Build Output preserves the production configuration without enabli
   assert.ok(readFileSync(new URL(`${bundle.href}.map`)).byteLength > 0);
 });
 
-void test("the Vite bundle runs MCP through the existing Durable Object and Worker Loader", async () => {
+test("the Vite bundle runs MCP through the existing Durable Object and Worker Loader", async () => {
   const config = toHarnessConfig(
     {
       ...rootConfig.settings,
