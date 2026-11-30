@@ -16,6 +16,7 @@
 ## Checks and releases
 
 - Use hk for fast feedback on staged changes. Reuse shared checks, apply safe fixes, and scope workspace-specific checks to commits that affect that workspace.
+- For quick local reruns in Vitest workspaces, use `npm test -w <workspace> -- --since-last-run`. Use `npm test -w <workspace>` for a full workspace test run when verifying the change.
 - Run checks that should block a release in the release pipeline. Workers Builds runs code linting, type checks, tests, and the production build before deployment.
 - Run advisory checks, such as Markdown linting, in GitHub Actions. Report failures in the workflow independently of production deployments.
 - Use `npm run check` for repository-wide code checks. Before releasing an app, run `npm run ready` and verify its production build. Use `npm run deploy:dry-run` to validate deployment configuration across apps.
