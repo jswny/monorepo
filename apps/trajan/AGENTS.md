@@ -11,7 +11,8 @@
 - Extract reusable capabilities with interfaces that can be tested independently. Have platform adapters depend on the platform-neutral core. Keep product policy and composition in the deployable app.
 - Use Effect for app-owned asynchronous workflows and Effect atoms for shared UI state. Compose workflows before running them at integration boundaries. Use plain functions for pure transformations.
 - Give the model one tool surface through Code Mode. Expose only `exec` to the model. Route script effects through registered tools with an explicit replay policy.
-- Isolate model-written scripts from the agent's request handling. Keep tool authorization, scheduling, and durable recovery in the host.
+- Run QuickJS in the separate `trajan-sandbox` Worker so CPU-bound scripts cannot stall the chat Durable Object. Keep tool authorization, scheduling, and durable recovery in Trajan.
+- Release `trajan-sandbox` through Trajan's Workers Builds trigger so both Workers ship with the same tested `pi-codemode` version.
 - Journal tool replies and their delivery order before releasing them to the script. During recovery, verify the runtime identity and replayed calls before admitting new effects.
 - Keep tool replies focused on what the caller needs. Record structured UI details alongside the tool outcome so previews can be restored after recovery.
 - Keep the chat rebuildable from durable state after a reconnect.
