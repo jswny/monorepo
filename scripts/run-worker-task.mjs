@@ -1,21 +1,13 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { getAppWorkspaces, getNpmPath } from "./npm-workspaces.mjs";
 
 const task = process.argv[2];
 if (task !== "build" && task !== "deploy:dry-run") {
   throw new Error("Expected build or deploy:dry-run.");
 }
 
-const npm = process.env.npm_execpath;
-if (!npm) {
-  throw new Error("Run the workspace task through npm.");
-}
-
-const apps = JSON.parse(
-  execFileSync(process.execPath, [npm, "pkg", "get", "scripts", "-w", "apps", "--json"], {
-    encoding: "utf8",
-  }),
-);
-const workspaces = Object.entries(apps)
+const npm = getNpmPath();
+const workspaces = Object.entries(getAppWorkspaces(npm))
   .filter(([, app]) => app.scripts?.["deploy:prebuilt"])
   .flatMap(([name]) => ["--workspace", name]);
 
