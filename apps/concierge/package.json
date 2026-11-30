@@ -8,13 +8,10 @@
     "deploy": "npm run build && npm run deploy:prebuilt --",
     "deploy:prebuilt": "cf deploy --prebuilt --mode production --no-provision --force",
     "dev": "cf dev",
-    "start": "npm run dev",
-    "preview": "vite preview",
     "test": "vp test run --config vitest.config.ts --exclude tests/build.test.mjs",
     "test:build": "vp test run --config vitest.config.ts tests/build.test.mjs",
     "type-check": "tsc --noEmit",
-    "lint": "npm run --prefix ../.. check:code -- --no-fmt apps/concierge/src apps/concierge/tests apps/concierge/cloudflare.config.ts apps/concierge/vite.config.ts",
-    "deploy:dry-run": "cf deploy --prebuilt --mode production --no-provision --dry-run",
+    "deploy:dry-run": "npm run deploy:prebuilt -- --dry-run",
     "types": "cf workers types --mode production"
   },
   "dependencies": {
