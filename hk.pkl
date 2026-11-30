@@ -3,7 +3,7 @@ import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtin
 
 local sourceFiles = "**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,astro}"
 local npmExec = List("npm", "exec", "--no", "--")
-local viteCheck = npmExec + List("effect-tsgo", "vp", "check", "--no-error-on-unmatched-pattern")
+local viteCheck = List("npm", "run", "check:code", "--", "--no-error-on-unmatched-pattern")
 
 steps {
   ["check-added-large-files"] = (Builtins.check_added_large_files) {

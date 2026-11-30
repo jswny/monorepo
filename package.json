@@ -8,7 +8,8 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "vp run -r types && effect-tsgo vp check && vp run -r type-check && vp run -r test",
+    "check": "vp run -r types && npm run check:code && vp run -r type-check && vp run -r test",
+    "check:code": "effect-tsgo vp check",
     "build": "node scripts/run-worker-task.mjs build",
     "deploy:dry-run": "node scripts/run-worker-task.mjs deploy:dry-run",
     "ready": "vp run check && npm run build"

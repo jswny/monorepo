@@ -13,7 +13,7 @@
     "test": "node --test tests/json.test.mjs tests/worker.test.mjs tests/events.test.mjs",
     "test:build": "node --test tests/build.test.mjs",
     "type-check": "tsc --noEmit",
-    "lint": "effect-tsgo vp lint src tests cloudflare.config.ts vite.config.ts",
+    "lint": "npm run --prefix ../.. check:code -- --no-fmt apps/concierge/src apps/concierge/tests apps/concierge/cloudflare.config.ts apps/concierge/vite.config.ts",
     "deploy:dry-run": "cf deploy --prebuilt --mode production --no-provision --dry-run",
     "types": "cf workers types --mode production"
   },
