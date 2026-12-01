@@ -5552,12 +5552,7 @@ describe("shares bounded reliability behavior across connector operations", () =
     assert.deepEqual(parsed.inputSchema.properties.method.enum, contract.methods);
     assert.ok(new RegExp(parsed.inputSchema.properties.path.pattern).test(args.path));
     assert.ok(!new RegExp(parsed.inputSchema.properties.path.pattern).test("/outside"));
-    assert.equal(
-      parsed.inputSchema.properties.query.additionalProperties.anyOf.some(
-        (entry) => entry.type === "array",
-      ),
-      false,
-    );
+    assert.deepEqual(queryValueTypes(parsed.inputSchema), ["boolean", "number", "string"]);
     const write = { ...args, method: "POST", body: { name: "test" } };
     assert.deepEqual(
       (await runReliabilityFixture({ action: "inputs", contract, args: write })).result,
@@ -5598,11 +5593,7 @@ describe("shares bounded reliability behavior across connector operations", () =
     ).inputSchema;
 
     assert.deepEqual(arraySchema.required, ["method", "path"]);
-    assert.ok(
-      arraySchema.properties.query.additionalProperties.anyOf.some(
-        (entry) => entry.type === "array",
-      ),
-    );
+    assert.deepEqual(queryValueTypes(arraySchema), ["array", "boolean", "number", "string"]);
     assert.ok(
       (
         await runReliabilityFixture({
@@ -6662,6 +6653,11 @@ function callCode(client, code) {
 
 function callGoogle(client, options) {
   return callCode(client, `async () => await google.request(${JSON.stringify(options)})`);
+}
+
+function queryValueTypes(inputSchema) {
+  const queryValue = inputSchema.properties.query.additionalProperties;
+  return (queryValue.anyOf ?? [queryValue]).flatMap(({ type }) => type).sort();
 }
 
 async function runReliabilityFixture(options) {
