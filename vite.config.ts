@@ -4,6 +4,7 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   fmt: {
+    astro: true,
     ignorePatterns: ["**/*.md", "**/*.markdown"],
   },
   lint: {
