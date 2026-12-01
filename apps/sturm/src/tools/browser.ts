@@ -1,3 +1,4 @@
+import type { CodemodeRuntimeHandle } from "@cloudflare/codemode";
 import { createBrowserRuntime } from "@cloudflare/think/tools/browser";
 import type { BrowserBinding } from "agents/browser";
 import { tool } from "ai";
@@ -37,31 +38,32 @@ export function createBrowserAutomationTools(
   env: BrowserToolEnv,
   ctx: DurableObjectState,
 ): ToolSet {
+  let browserExecute: ReturnType<CodemodeRuntimeHandle["tool"]> | undefined;
+
+  function getBrowserExecute() {
+    // Projecting a stored result can use the tool before any browser session starts.
+    if (!browserExecute) {
+      const { runtime } = createBrowserRuntime({
+        ctx,
+        browser: env.BROWSER,
+        loader: env.LOADER,
+        session: { mode: "dynamic" },
+        timeout: BROWSER_EXECUTION_TIMEOUT_MS,
+        quickActions: false,
+      });
+
+      browserExecute = runtime.tool({ connectorHints: { cdp: BROWSER_CONNECTOR_HINT } });
+    }
+
+    return browserExecute;
+  }
+
   return {
     browser_execute: tool({
       description: BROWSER_EXECUTE_DESCRIPTION,
       inputSchema: browserExecuteInputSchema,
-      execute: async (input, options) => {
-        // Create the browser-only Code Mode runtime lazily so normal turns do
-        // not initialize Browser Run or Worker Loader plumbing when unused.
-        const { runtime } = createBrowserRuntime({
-          ctx,
-          browser: env.BROWSER,
-          loader: env.LOADER,
-          session: { mode: "dynamic" },
-          timeout: BROWSER_EXECUTION_TIMEOUT_MS,
-        });
-
-        const browserExecute = runtime.tool({
-          connectorHints: { cdp: BROWSER_CONNECTOR_HINT },
-        });
-
-        if (!browserExecute.execute) {
-          throw new Error("browser_execute tool is not executable.");
-        }
-
-        return browserExecute.execute(input, options);
-      },
+      execute: (input, options) => getBrowserExecute().execute(input, options),
+      toModelOutput: (options) => getBrowserExecute().toModelOutput(options),
     }),
   };
 }
