@@ -584,7 +584,7 @@ test("delivers a real MCP subscription from signed Twilio ingress, filters and d
     });
 
     assert.equal(refreshed.result.id, created.result.id);
-    assert.equal(challenges, 2);
+    assert.equal(challenges, 1);
     const fields = message({ FutureTwilioParameter: "preserved for signature verification" });
     assert.equal((await incoming(fields)).status, 200);
     assert.equal((await incoming(fields)).status, 200);
@@ -693,6 +693,65 @@ test("subscription serialization preserves existing identities across renewal an
   }
 });
 
+test("reuses successful callback verification only for the same owner, URL and signing key", async () => {
+  const original = globalThis.fetch;
+  const instance = "callback-verification-cache";
+  const key = secret();
+  const url = "https://receiver.example.com/verified";
+  const subscription = params(url, key);
+  const subscribe = (request, options = {}) =>
+    fixture(instance, { action: "subscribe", params: request, ...options });
+  const challenges = [];
+  let acceptChallenge = true;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const body = await request.text();
+    const { challenge } = JSON.parse(body);
+    challenges.push({ url: request.url, body, headers: Object.fromEntries(request.headers) });
+
+    return Response.json({ challenge: acceptChallenge ? challenge : "wrong" });
+  };
+
+  try {
+    const [first, filtered] = await Promise.all([
+      subscribe(subscription),
+      subscribe(params(url, key, { To: TO })),
+    ]);
+    assert.ok(first.id);
+    assert.ok(filtered.id);
+    assert.notEqual(filtered.id, first.id);
+    assert.equal((await subscribe(subscription)).id, first.id);
+    assert.equal(challenges.length, 1);
+
+    const otherUrl = "https://receiver.example.com/other-callback";
+    assert.ok((await subscribe(params(otherUrl, key))).id);
+    assert.equal(challenges.at(-1).url, otherUrl);
+    const otherGrant = await subscribe(subscription, { owner: { grantId: "another-grant" } });
+    assert.ok(otherGrant.id);
+    assert.notEqual(otherGrant.id, first.id);
+    assert.equal(challenges.length, 3);
+
+    const rotated = secret();
+    const rotation = params(url, rotated);
+    acceptChallenge = false;
+    assert.equal((await subscribe(rotation)).code, -32_015);
+    acceptChallenge = true;
+    assert.equal((await subscribe(rotation)).id, first.id);
+    assert.equal((await subscribe(rotation)).id, first.id);
+    assert.equal(challenges.length, 5);
+    const retry = challenges.at(-1);
+    new Webhook(rotated).verify(retry.body, retry.headers);
+
+    assert.equal((await subscribe(rotation, { restart: true })).id, first.id);
+    assert.equal(challenges.length, 6);
+    await fixture(instance, { action: "revoke" });
+    assert.equal((await subscribe(rotation)).code, -32_012);
+    assert.equal(challenges.length, 6);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("subscription filters, idempotent removal and finite lifetimes persist independently of a service instance", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async (input, init) =>
@@ -712,7 +771,11 @@ test("subscription filters, idempotent removal and finite lifetimes persist inde
     });
 
     assert.ok(Date.parse(created.refreshBefore) <= start + 3_600_000);
-    await fixture("filter", { action: "publish", message: message({ From: "+12025550103" }) });
+    await fixture("filter", {
+      action: "publish",
+      message: message({ From: "+12025550103" }),
+      restart: true,
+    });
     await fixture("filter", { action: "publish", message: message({ To: "+12025550103" }) });
     assert.equal((await fixture("filter", { action: "state" })).jobs.length, 0);
     await fixture("filter", { action: "publish", message: message() });

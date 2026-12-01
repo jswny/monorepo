@@ -6,6 +6,8 @@ import { twilioMessageEvents, MESSAGE_EVENT } from "../../src/integrations/twili
 // Test-only storage/clock controls. Never exported from the production Worker.
 export class EventFixture extends DurableObject {
   authorized = true;
+  events = this.service();
+
   service() {
     return new McpEvents(
       this.ctx,
@@ -23,7 +25,10 @@ export class EventFixture extends DurableObject {
       ...input.owner,
     };
 
-    const service = this.service();
+    if (input.restart) {
+      this.events = this.service();
+    }
+    const service = this.events;
 
     if (input.action === "subscribe") {
       return service.subscribe(subscribeParams.parse(input.params), owner);
@@ -59,7 +64,7 @@ export class EventFixture extends DurableObject {
     };
   }
   alarm() {
-    return this.service().alarm();
+    return this.events.alarm();
   }
 }
 

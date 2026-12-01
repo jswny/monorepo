@@ -1,6 +1,7 @@
 import { ProtocolError } from "@modelcontextprotocol/server";
 import { CompactEncrypt, compactDecrypt } from "jose";
 import stableStringify from "json-stable-stringify";
+import { createHash } from "node:crypto";
 import { parseRetryAfter } from "../connector-requests";
 import { isJsonObject, parseJson } from "../json";
 import type { JsonObject } from "../json";
@@ -9,6 +10,7 @@ import type { EventOwner, EventSource, SubscribeParams, UnsubscribeParams } from
 
 const DEFAULT_TTL = 30 * 60_000;
 const MAX_TTL = 60 * 60_000;
+const CALLBACK_VERIFICATION_TTL = 5 * 60_000;
 const RECEIPT_TTL = 24 * 60 * 60_000;
 const RETRY_DELAYS = [1000, 5000, 30_000, 120_000, 600_000];
 const MAX_SUBSCRIPTIONS = 32;
@@ -31,6 +33,7 @@ type SecretState = { id: string; current: string; previous?: string; previousUnt
 export class McpEvents {
   private readonly sql: SqlStorage;
   private readonly mutations = new Map<string, Promise<unknown>>();
+  private readonly verifiedCallbacks = new Map<string, number>();
   private readonly key: Promise<Uint8Array>;
 
   constructor(
@@ -108,6 +111,34 @@ export class McpEvents {
     return { id: `sub_${Buffer.from(digest).toString("hex")}`, args, principal };
   }
 
+  private async verifySubscriptionCallback(
+    id: string,
+    principal: string,
+    { url, secret }: SubscribeParams["delivery"],
+  ) {
+    // Different event filters can share a callback. Retain only a digest of the signing key.
+    const key = createHash("sha256")
+      .update(JSON.stringify([principal, url, secret.replace(/=+$/, "")]))
+      .digest("hex");
+
+    await this.serialize(`callback:${key}`, async () => {
+      if ((this.verifiedCallbacks.get(key) ?? 0) > Date.now()) {
+        return;
+      }
+      this.verifiedCallbacks.delete(key);
+      await verifyCallback(id, url, secret);
+      this.verifiedCallbacks.set(key, Date.now() + CALLBACK_VERIFICATION_TTL);
+
+      if (this.verifiedCallbacks.size > MAX_SUBSCRIPTIONS) {
+        const oldest = this.verifiedCallbacks.keys().next();
+
+        if (!oldest.done) {
+          this.verifiedCallbacks.delete(oldest.value);
+        }
+      }
+    });
+  }
+
   async subscribe(params: SubscribeParams, owner: EventOwner) {
     const { id, args, principal } = await this.identity(params, owner);
 
@@ -131,7 +162,7 @@ export class McpEvents {
       if (!previous && this.count("mcp_event_subscriptions") >= MAX_SUBSCRIPTIONS) {
         throw new ProtocolError(-32_603, "Event subscription limit reached.");
       }
-      await verifyCallback(id, params.delivery.url, params.delivery.secret);
+      await this.verifySubscriptionCallback(id, principal, params.delivery);
 
       if (grantedExpiry <= Date.now() || !(await this.isAuthorized(owner))) {
         throw new ProtocolError(-32_012, "Event authorization expired or was revoked.");
