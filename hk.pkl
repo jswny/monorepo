@@ -18,6 +18,7 @@ steps {
     types = null
   }
   ["rumdl"] = Builtins.rumdl
+  ["actionlint"] = Builtins.actionlint
   ["worker-types"] {
     glob = sourceFiles
     depends = "rumdl"

@@ -10,6 +10,7 @@
 - Install from the repo root with the pinned Node and npm versions. Keep one root lockfile and let npm regenerate it when dependencies change. Keep shared tooling dependencies at the root and runtime dependencies in their consuming workspaces.
 - Inherit code linting and formatting from the [root Vite+ configuration](vite.config.ts). Use app-local Vite configs for plugins, development, and builds. Keep lint warnings blocking and scope any rule exceptions to the code that needs them. Add workspaces that adopt Effect to the root Effect lint rule scope.
 - Use rumdl for Markdown linting and formatting. Install it with `brew install rumdl` for the hk pre-commit hook.
+- Use actionlint for GitHub Actions workflow changes. Install it with `brew install actionlint` for the hk pre-commit hook.
 - Extend [`tsconfig.base.json`](tsconfig.base.json) from workspace TypeScript configs. Keep file scope, runtime libraries, and binding types with the workspace that uses them.
 - Give independently deployed apps `dev`, `build`, `deploy`, `deploy:prebuilt`, and `deploy:dry-run` scripts. Have `deploy` build first and forward arguments to `deploy:prebuilt`. Have `deploy:dry-run` call `deploy:prebuilt` with `--dry-run`. The root release checks discover apps by `deploy:prebuilt`. Release supporting workspaces through the owning app’s scripts.
 
