@@ -20,7 +20,7 @@ const BROWSER_CONNECTOR_HINT = [
 const BROWSER_EXECUTE_DESCRIPTION = [
   "Run an async JavaScript arrow function in a sandbox with access to a live browser through the cdp connector.",
   "Use this only when a task needs rendered page state, browser interaction, screenshots, or CDP inspection.",
-  "Files created or downloaded by the browser and browser filesystem paths are isolated from the channel workspace. Workspace tools cannot read those paths, and exportWorkspaceFile cannot export them; use the workspace tools for files the user should receive.",
+  "Browser downloads stay in the browser filesystem. Use files under /workspace for Discord attachments.",
   "Return the small result needed for the final answer.",
   "Available globals are cdp, codemode, and standard JavaScript. Do not use imports, require, process, Node.js APIs, or TypeScript-only syntax such as type annotations, interfaces, or generics.",
   BROWSER_CONNECTOR_HINT,

@@ -1,9 +1,11 @@
-import type { WorkspaceFsLike } from "@cloudflare/shell";
+import { WORKSPACE_ROOT } from "@cloudflare/computer";
+import type { Workspace } from "@cloudflare/computer";
 import { tool } from "ai";
+import { posix } from "node:path";
 import { z } from "zod";
-import { getBasename, sanitizeArtifactFilename, storeResponseArtifact } from "../artifacts";
+import { sanitizeArtifactFilename, storeResponseArtifact } from "../artifacts";
 import type { ArtifactEnv, ResponseArtifact, WorkspaceExportArtifactMetadata } from "../artifacts";
-import { logError, logWarn } from "../logging";
+import { logError } from "../logging";
 
 const WORKSPACE_EXPORT_KEY_PREFIX = "files/workspace";
 const DEFAULT_WORKSPACE_EXPORT_MIME_TYPE = "application/octet-stream";
@@ -44,14 +46,17 @@ const exportWorkspaceFileResponseSchema = z.object({
 
 export function createArtifactTools(
   env: ArtifactEnv,
-  workspace: WorkspaceFsLike | undefined,
+  workspace: Workspace["fs"] | undefined,
   options: WorkspaceArtifactOptions = {},
 ) {
   return {
     exportWorkspaceFile: tool({
       description: `Attach a file from the persistent channel workspace to the Discord response. Use after creating or updating a workspace file when the user should receive it as a downloadable attachment. Sturm automatically attaches successful exports to the final Discord/debug response. In the final chat response, briefly say the file is attached; do not paste raw file data, artifact IDs, storage keys, hashes, workspace internals, or other tool result fields unless the user explicitly asks for diagnostic details. The returned artifactId is only a tool handle for same-turn follow-up artifact tools. Files larger than ${MAX_WORKSPACE_EXPORT_MIB} MiB cannot be attached.`,
       inputSchema: z.object({
-        path: z.string().min(1).describe("Path to the workspace file to attach"),
+        path: z
+          .string()
+          .min(1)
+          .describe("Path to the file to attach, relative to or under /workspace"),
         filename: z
           .string()
           .min(1)
@@ -80,7 +85,7 @@ export function createArtifactTools(
 
 async function exportWorkspaceFile(
   env: ArtifactEnv,
-  workspace: WorkspaceFsLike | undefined,
+  workspace: Workspace["fs"] | undefined,
   options: WorkspaceArtifactOptions,
   input: {
     path: string;
@@ -88,7 +93,7 @@ async function exportWorkspaceFile(
     description?: string;
   },
 ): Promise<ExportWorkspaceFileResponse> {
-  const path = normalizeWorkspacePath(input.path);
+  const path = posix.resolve(WORKSPACE_ROOT, input.path.trim());
 
   if (!workspace) {
     return {
@@ -99,7 +104,16 @@ async function exportWorkspaceFile(
     };
   }
 
-  const stat = await workspace.stat(path);
+  if (!path.startsWith(`${WORKSPACE_ROOT}/`)) {
+    return { success: false, attached: false, path, error: "Choose a file under /workspace." };
+  }
+
+  const stat = await workspace.stat(path).catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  });
 
   if (!stat) {
     return {
@@ -110,7 +124,7 @@ async function exportWorkspaceFile(
     };
   }
 
-  if (stat.type !== "file") {
+  if (!stat.isFile) {
     return {
       success: false,
       attached: false,
@@ -124,37 +138,21 @@ async function exportWorkspaceFile(
       success: false,
       attached: false,
       path,
-      filename: stat.name,
-      mimeType: stat.mimeType,
+      filename: posix.basename(path),
       error: "Workspace file is too large to attach.",
     };
   }
 
-  const bytes = await workspace.readFileBytes(path);
-
-  if (!bytes) {
-    logWarn("Workspace export read returned no bytes", {
-      path,
-      sizeBytes: stat.size,
-    });
-
-    return {
-      success: false,
-      attached: false,
-      path,
-      error: "Workspace file could not be read.",
-    };
-  }
-
-  const attachmentFilename = sanitizeArtifactFilename(
-    input.filename ?? getBasename(path) ?? stat.name,
-    stat.name || "workspace-file.bin",
-  );
+  const basename = posix.basename(path);
+  const attachmentFilename = sanitizeArtifactFilename(input.filename ?? basename, basename);
 
   const mimeType =
-    stat.mimeType || inferMimeType(attachmentFilename) || DEFAULT_WORKSPACE_EXPORT_MIME_TYPE;
+    inferMimeType(basename) ??
+    inferMimeType(attachmentFilename) ??
+    DEFAULT_WORKSPACE_EXPORT_MIME_TYPE;
 
   try {
+    const bytes = new Uint8Array(await new Response(await workspace.readFile(path)).arrayBuffer());
     const artifact = await storeResponseArtifact(env, {
       source: "workspace_export",
       filename: attachmentFilename,
@@ -182,7 +180,7 @@ async function exportWorkspaceFile(
       path,
       filename: attachmentFilename,
       mimeType,
-      sizeBytes: bytes.byteLength,
+      sizeBytes: stat.size,
     });
 
     return {
@@ -194,13 +192,6 @@ async function exportWorkspaceFile(
       error: "Workspace file could not be stored as a response artifact.",
     };
   }
-}
-
-function normalizeWorkspacePath(path: string) {
-  const trimmed = path.trim();
-  const absolute = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-
-  return absolute.replaceAll(/\/+/g, "/");
 }
 
 function inferMimeType(filename: string) {

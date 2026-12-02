@@ -1,4 +1,4 @@
-import type { WorkspaceFsLike } from "@cloudflare/shell";
+import type { Workspace } from "@cloudflare/computer";
 import type { ArtifactResolver, ResponseArtifact } from "../artifacts";
 import type { ConsensusEnv } from "../consensus";
 import type { DiscordMessageHistoryEnv } from "../discord-message-history";
@@ -38,7 +38,7 @@ export type ToolOptions = {
   discordBotUserId?: string;
   scheduledTasks?: ScheduledTaskController;
   userPrompts?: UserPromptController;
-  workspace?: WorkspaceFsLike;
+  workspace?: Workspace["fs"];
   resolveArtifact?: ArtifactResolver;
   onArtifactCreated?: (artifact: ResponseArtifact) => void | Promise<void>;
 };

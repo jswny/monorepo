@@ -1,7 +1,10 @@
+import { ToolResultEntry } from "@earendil-works/pi-durable";
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
-import { env } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
+import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
+import type { DiscordGuildChannelLocation } from "../src/discord/conversation";
 import { getGuildMemoryObject } from "../src/memory";
 
 type WorkerFetch = {
@@ -13,11 +16,11 @@ type JsonRecord = z.infer<typeof jsonRecord>;
 
 const worker = exports.default as WorkerFetch;
 
-const surface = {
+const surface: DiscordGuildChannelLocation & { type: "guild_channel" } = {
   type: "guild_channel",
   guildId: "test-guild",
   channelId: "test-channel",
-} as const;
+};
 
 const user = {
   id: "test-user",
@@ -25,7 +28,7 @@ const user = {
 } as const;
 
 describe("debug AI integration", () => {
-  it("reads existing guild memory through the durable Agent path", async () => {
+  it("uses the workspace through Pi before and after eviction, exports files, and preserves reset scope", async () => {
     const correlationId = `debug-ai-integration-${crypto.randomUUID()}`;
     const resetCorrelationId = `${correlationId}-reset`;
     const memory = getGuildMemoryObject(env.GuildMemory, surface.guildId);
@@ -63,7 +66,7 @@ describe("debug AI integration", () => {
       surface,
       user,
       correlationId,
-      text: "What is the build verification phrase in guild memory? Reply with the phrase alone. No tools are needed.",
+      text: "Find the build verification phrase in guild memory. Write just that phrase with no quotes or trailing newline to /workspace/verification.txt. Also write a disposable file at /workspace/scratch.txt. Then attach verification.txt using exportWorkspaceFile and include the phrase in your reply.",
     });
 
     expect(chat.status).toBe(200);
@@ -76,6 +79,13 @@ describe("debug AI integration", () => {
     const chatResponse = expectString(chat.body.response, "chat response");
     expect(chatResponse.length).toBeGreaterThan(0);
     expect(chatResponse.toLowerCase()).toContain(phrase);
+    expect(chat.body.attachments).toEqual([
+      expect.objectContaining({
+        filename: "verification.txt",
+        mimeType: "text/plain",
+        base64: btoa(phrase),
+      }),
+    ]);
 
     const chatStatus = await waitForDebugStatus(correlationId, (status) => {
       const delivery = getOptionalRecord(status, "delivery");
@@ -112,6 +122,62 @@ describe("debug AI integration", () => {
       status: "completed",
     });
 
+    const agent = env.ChatAgent.getByName(getDiscordGuildChannelConversationName(surface));
+    const otherAgent = env.ChatAgent.getByName(
+      getDiscordGuildChannelConversationName({
+        ...surface,
+        channelId: `${surface.channelId}-other`,
+      }),
+    );
+    const otherContent = "This file belongs to a separate channel.";
+    await runInDurableObject(otherAgent, async (instance) => {
+      expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+      await instance.workspace.fs.writeFile("/workspace/verification.txt", otherContent);
+    });
+    await evictDurableObject(agent);
+
+    const updatedPhrase = "silver planet beacon";
+    const followUp = await postJson("/debug/chat", {
+      surface,
+      user,
+      correlationId: `${correlationId}-follow-up`,
+      text: [
+        "Run these workspace checks with the exact tools named, in order. Keep the existing verification file and edit it in place.",
+        "Call ls on /workspace, then find the *.txt files there, then grep /workspace for 'comet'. Call read on /workspace/verification.txt to confirm the original contents.",
+        `Use edit to replace the entire old phrase with '${updatedPhrase}' without adding a newline. Use delete to remove /workspace/scratch.txt. Use exportWorkspaceFile to attach the edited verification.txt.`,
+      ].join("\n"),
+    });
+    expect(followUp.status).toBe(200);
+    expect(followUp.body.attachments).toEqual([
+      expect.objectContaining({ filename: "verification.txt", base64: btoa(updatedPhrase) }),
+    ]);
+
+    await runInDurableObject(agent, async (instance) => {
+      const results = (await instance["turns"].history())
+        .filter((entry) => ToolResultEntry.is(entry))
+        .flatMap((entry) => entry.model ?? [])
+        .filter((message) => message.role === "toolResult")
+        .filter((message) => !message.isError);
+      expect(results.map((result) => result.toolName)).toEqual(
+        expect.arrayContaining([
+          "write",
+          "ls",
+          "find",
+          "grep",
+          "read",
+          "edit",
+          "delete",
+          "exportWorkspaceFile",
+        ]),
+      );
+      expect(results.find((result) => result.toolName === "read")?.content).toContainEqual(
+        expect.objectContaining({ type: "text", text: expect.stringContaining(phrase) }),
+      );
+      expect((await instance.workspace.fs.readdir("/workspace")).map(({ name }) => name)).toEqual([
+        "verification.txt",
+      ]);
+    });
+
     const reset = await postJson("/debug/reset", {
       surface,
       correlationId: resetCorrelationId,
@@ -140,19 +206,89 @@ describe("debug AI integration", () => {
     });
     expect(resetStatus.submission).toBeNull();
     expect(resetStatus.memoryReflection).toBeNull();
+    await runInDurableObject(agent, async (instance) => {
+      expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+    });
+    await runInDurableObject(otherAgent, async (instance) => {
+      expect(await instance.workspace.fs.readFile("/workspace/verification.txt", "utf8")).toBe(
+        otherContent,
+      );
+    });
     expect((await memory.getMemoryCatalog()).records).toContainEqual(
       expect.objectContaining({ content }),
     );
   });
+
+  it("replays a workspace write interrupted after its bytes were stored", async () => {
+    const recoverySurface = { ...surface, channelId: `${surface.channelId}-recovery` };
+    const name = getDiscordGuildChannelConversationName(recoverySurface);
+    const agent = env.ChatAgent.getByName(name);
+    const correlationId = `debug-ai-workspace-recovery-${crypto.randomUUID()}`;
+    const path = "/workspace/recovery.txt";
+    const content = "durable workspace recovery";
+    const failureKey = "test:workspace:interrupted-write";
+
+    await runInDurableObject(agent, (instance, state) => {
+      const fs = instance.workspace.fs;
+      const writeFile = fs.writeFile.bind(fs);
+      fs.writeFile = async (target, bytes, options) => {
+        await writeFile(target, bytes, options);
+        if (target === path) {
+          await state.storage.put(failureKey, true);
+          await state.storage.sync();
+          state.abort("Workspace recovery test interrupted a completed file write");
+        }
+      };
+    });
+
+    await agent.enqueueDiscordChat({
+      request: {
+        correlationId,
+        guildId: recoverySurface.guildId,
+        channelId: recoverySurface.channelId,
+        userId: user.id,
+        user,
+        text: `Use the write tool to write exactly '${content}' to ${path}, then say done. Make no other tool calls.`,
+      },
+      responseTarget: { type: "debug", id: correlationId },
+    });
+
+    await expect
+      .poll(
+        () =>
+          runInDurableObject(env.ChatAgent.getByName(name), (_, state) =>
+            state.storage.get(failureKey),
+          ),
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    await waitForDebugStatus(
+      correlationId,
+      (status) => getOptionalRecord(status, "delivery")?.status === "delivered",
+      recoverySurface,
+    );
+    await runInDurableObject(env.ChatAgent.getByName(name), async (instance) => {
+      expect(await instance.workspace.fs.readFile(path, "utf8")).toBe(content);
+      const writes = (await instance["turns"].history())
+        .filter((entry) => ToolResultEntry.is(entry))
+        .flatMap((entry) => entry.model ?? [])
+        .filter((message) => message.role === "toolResult" && message.toolName === "write");
+      expect(writes).toEqual([expect.objectContaining({ toolName: "write", isError: false })]);
+    });
+  });
 });
 
-async function waitForDebugStatus(correlationId: string, isReady: (status: JsonRecord) => boolean) {
+async function waitForDebugStatus(
+  correlationId: string,
+  isReady: (status: JsonRecord) => boolean,
+  location = surface,
+) {
   const deadline = Date.now() + 180_000;
   let lastStatus: JsonRecord | undefined;
 
   while (Date.now() < deadline) {
     const status = await postJson("/debug/status", {
-      surface,
+      surface: location,
       correlationId,
     });
 

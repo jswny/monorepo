@@ -41,10 +41,10 @@ describe("conversation artifacts", () => {
 
       const tools = instance["createDiscordPiTools"](turn, undefined);
 
-      await instance.workspace.writeFileBytes("/reaction.png", PNG_BYTES, "image/png");
+      await instance.workspace.fs.writeFile("/workspace/reaction.png", PNG_BYTES);
 
       const exported = await executeTool(tools, "exportWorkspaceFile", {
-        path: "/reaction.png",
+        path: "reaction.png",
       });
 
       expect(exported).toMatchObject({ success: true, attached: true });

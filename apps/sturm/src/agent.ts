@@ -1,4 +1,4 @@
-import { Workspace } from "@cloudflare/shell";
+import { WORKSPACE_ROOT, Workspace } from "@cloudflare/computer";
 import { Agent, isPlatformTransientError } from "agents";
 import type { FiberInspection, FiberRecoveryContext, FiberRecoveryResult } from "agents";
 import { PiTurns, STURM_MAX_STEPS } from "./pi-turns";
@@ -117,11 +117,7 @@ type DiscordComponentContinuationReconciliationResult = {
 };
 
 export class DiscordChannelAgent extends Agent<Env> {
-  readonly workspace = new Workspace({
-    sql: this.ctx.storage.sql,
-    namespace: "discord_workspace",
-    name: () => this.name,
-  });
+  readonly workspace = new Workspace({ storage: this.ctx.storage });
   private readonly maxSteps = STURM_MAX_STEPS;
 
   private discordDeliveries = new DiscordDeliveryStore(this.ctx.storage);
@@ -137,6 +133,7 @@ export class DiscordChannelAgent extends Agent<Env> {
   private readonly turns = new PiTurns({
     env: this.env,
     storage: this.ctx.storage,
+    workspace: this.workspace,
     definitions: () => this.createDiscordPiTools({ correlationId: "", text: "" }),
     prepare: (id) => this.preparePiTurn(id),
     affinity: () => this.sessionAffinity,
@@ -156,6 +153,9 @@ export class DiscordChannelAgent extends Agent<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    void ctx.blockConcurrencyWhile(() =>
+      this.workspace.fs.mkdir(WORKSPACE_ROOT, { recursive: true }),
+    );
     this.lifecycle.use(this.turns.harness);
   }
   private botUserId?: string;
@@ -780,7 +780,7 @@ export class DiscordChannelAgent extends Agent<Env> {
         discordRequest: turn,
         recentChannelBeforeMessageId,
         discordBotUserId,
-        workspace: this.workspace,
+        workspace: this.workspace.fs,
         resolveArtifact: turn
           ? (artifactId) => this.resolveDiscordArtifact(turn, artifactId)
           : undefined,
@@ -1144,9 +1144,13 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   private async clearWorkspace() {
-    const entries = await this.workspace.readDir("/");
+    const { fs } = this.workspace;
+    await fs.mkdir(WORKSPACE_ROOT, { recursive: true });
+    const entries = await fs.readdir(WORKSPACE_ROOT);
     await Promise.all(
-      entries.map((entry) => this.workspace.rm(entry.path, { recursive: true, force: true })),
+      entries.map(({ name }) =>
+        fs.rm(`${WORKSPACE_ROOT}/${name}`, { recursive: true, force: true }),
+      ),
     );
 
     return entries.length;

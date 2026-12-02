@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { DiscordDeliveryStore } from "../src/discord/delivery";
 import { executeDiscordToolWrite } from "../src/discord/tool-writes";
 import { getGuildMemoryObject } from "../src/memory";
+import { createWorkspaceTools } from "../src/tools/workspace";
 
 type WorkerFetch = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
@@ -123,6 +124,33 @@ describe("debug integration", () => {
   it("handles debug status and reset without live AI", async () => {
     const correlationId = `debug-integration-${crypto.randomUUID()}`;
     const resetCorrelationId = `${correlationId}-reset`;
+    const agent = env.ChatAgent.getByName(
+      `discord:guild:${surface.guildId}:channel:${surface.channelId}`,
+    );
+    await runInDurableObject(agent, async (instance) => {
+      const { execute } = createWorkspaceTools(instance.workspace);
+      expect(
+        await execute({
+          id: "outside-write",
+          name: "write",
+          arguments: { path: "/outside-workspace.txt", content: "blocked" },
+        }),
+      ).toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining("Path is outside /workspace") }],
+      });
+      expect(
+        await execute({
+          id: "root-delete",
+          name: "delete",
+          arguments: { path: "/workspace", recursive: true },
+        }),
+      ).toMatchObject({
+        isError: true,
+        content: [{ text: "Delete files or directories inside /workspace." }],
+      });
+      await instance.workspace.fs.rm("/workspace", { recursive: true });
+    });
 
     const health = await requestJson("GET", "/");
     expect(health.status).toBe(200);
@@ -172,6 +200,9 @@ describe("debug integration", () => {
     });
     expect(resetStatus.submission).toBeNull();
     expect(resetStatus.memoryReflection).toBeNull();
+    await runInDurableObject(agent, async (instance) => {
+      expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+    });
   });
 });
 

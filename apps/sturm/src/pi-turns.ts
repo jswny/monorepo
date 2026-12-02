@@ -1,3 +1,4 @@
+import type { Workspace } from "@cloudflare/computer";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -21,6 +22,7 @@ import type {
   TaskId,
   ToolExecutionApi,
   ToolExecutionResult,
+  ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { PiHarness } from "agents/harness/pi";
@@ -49,6 +51,7 @@ import {
   SCHEDULED_CHAT_MAX_RETRIES,
 } from "./model";
 import { stripModelThinkingTraces } from "./model-output";
+import { createWorkspaceTools } from "./tools/workspace";
 
 export const STURM_MAX_STEPS = 10;
 const TURN_ENTRY = "sturm.discord";
@@ -97,6 +100,7 @@ type TurnContext = { prompt: string; tools: ToolSet; request: DiscordChatRequest
 type PiTurnHost = {
   env: Env;
   storage: DurableObjectStorage;
+  workspace: Workspace;
   definitions: () => ToolSet;
   prepare: (correlationId: string) => Promise<TurnContext | undefined>;
   affinity: () => string | undefined;
@@ -194,7 +198,7 @@ export class PiTurns {
         );
         registry.install({
           name: "sturm",
-          tools,
+          tools: [...tools, ...createWorkspaceToolRegistrations(host.workspace)],
           tasks: [deliver, this.channelContextReflection, this.guildMemoryReflection],
           hooks: [
             hook(GenerationTask, {
@@ -561,6 +565,23 @@ export class PiTurns {
     const text = await executeForModel();
     return { output: [{ type: "text", text }] };
   }
+}
+
+function createWorkspaceToolRegistrations(workspace: Workspace): Array<ToolRegistration> {
+  const { tools, execute } = createWorkspaceTools(workspace);
+  const replaySafe = new Set(["read", "ls", "find", "grep", "write", "delete"]);
+  return tools.map((tool) => ({
+    ...tool,
+    replay: replaySafe.has(tool.name) ? "safe" : "unsafe",
+    executionMode: "sequential",
+    async execute(args, api, context) {
+      const { content, isError } = await execute(
+        { id: api.callId, name: tool.name, arguments: args },
+        { abortSignal: context.abortSignal },
+      );
+      return { output: content, isError };
+    },
+  }));
 }
 
 function readCorrelation(entry: EntryRecord | undefined) {
