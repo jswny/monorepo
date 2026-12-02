@@ -40,7 +40,6 @@
 ## Operations and verification
 
 - Preserve the deployed Worker identity, Discord endpoint, guild memory and observer namespaces, and artifact bucket. Keep `--force` on the prebuilt deploy for known dashboard-origin conflicts and review intentional dashboard edits before releasing. [cf issue #69](https://github.com/cloudflare/cf/issues/69) · [cf issue #466](https://github.com/cloudflare/cf/issues/466)
-- The Pi cutover starts channel state in `DiscordChannelAgent` and permanently retires the old `ChatAgent` namespace. The `ChatAgent` binding points to the new class. Guild memory and its observation state remain in their existing namespaces.
 - Keep chat flows on Workers AI, AI Gateway, and Unified Billing with OpenAI Responses shaping. Keep image generation on its dedicated model.
 - Correlate AI Gateway entries tagged `app: "sturm"` with Worker logs, Pi submission status, and Discord delivery using `correlationId`. Start with metadata and inspect retained payloads only when necessary. Keep credentials and raw request bodies out of logs.
 - Use synthetic Discord IDs and read-only calls for routine checks. Use `/debug/chat` and `/debug/status` for the local durable submission and delivery path. Verify real Discord behavior when changing platform delivery, command registration, or bot-token writes, and obtain approval for live side effects.

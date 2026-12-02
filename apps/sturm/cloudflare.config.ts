@@ -9,7 +9,6 @@ export default defineConfig(({ mode }) => {
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
     exports: {
-      ChatAgent: exports.durableObject({ storage: "sqlite" }),
       DiscordChannelAgent: exports.durableObject({ storage: "sqlite" }),
       GuildMemoryObject: exports.durableObject({ storage: "sqlite" }),
       GuildMemoryObserverAgent: exports.durableObject({ storage: "sqlite" }),

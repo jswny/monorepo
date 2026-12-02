@@ -1,4 +1,3 @@
-import { DurableObject } from "cloudflare:workers";
 import { handleAdminRequest } from "./admin";
 import { handleDebugRequest } from "./debug";
 import { handleDiscordRequest } from "./discord";
@@ -13,13 +12,6 @@ export { DiscordRestDispatcher } from "./discord/rest-dispatcher";
 export { GuildMemoryObserverAgent } from "./guild-memory-observer";
 
 export { GuildMemoryObject } from "./memory";
-
-// The active Worker must release its old binding before Cloudflare can delete the namespace.
-export class ChatAgent extends DurableObject<Env> {
-  async alarm() {
-    await this.ctx.storage.deleteAlarm();
-  }
-}
 
 type ServerEnv = Env & {
   DISCORD_APPLICATION_ID?: string;
