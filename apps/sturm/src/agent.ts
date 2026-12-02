@@ -89,6 +89,9 @@ import type { UserPromptController } from "./tools/user-prompts";
 
 const HOUSEKEEPING_INTERVAL_SECONDS = 24 * 60 * 60;
 const PI_DELIVERY_FIBER_PREFIX = "discord-pi-turn:";
+const DISCORD_RESET_FIBER_PREFIX = "discord-reset:";
+const DISCORD_ADMISSION_RETRY_SECONDS = 5;
+const DISCORD_CHAT_CANCELED_BY_RESET = "This request was canceled because the channel was reset.";
 const TERMINAL_SUBMISSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DISCORD_ADMISSION_RECONCILIATION_LIMIT = 100;
 const CHAT_RECOVERY_TERMINAL_MESSAGE =
@@ -127,6 +130,7 @@ export class DiscordChannelAgent extends Agent<Env> {
   private progressReporters = new Map<string, DiscordProgressReporter>();
   private artifactSummaryPromises = new Map<string, Promise<DiscordChatRequest | undefined>>();
   private turnDeliveries = new Map<string, Promise<void>>();
+  private nextDiscordAdmission = Promise.resolve();
   private readonly guildMemoryProvider = new GuildMemoryProvider(this.env.GuildMemory, () =>
     getGuildIdFromDiscordConversationName(this.name),
   );
@@ -259,6 +263,11 @@ export class DiscordChannelAgent extends Agent<Env> {
       await this.startPiDeliveryObserver(id, `${ctx.name}:after:${ctx.id}`);
       return { status: "completed" };
     }
+    if (ctx.name.startsWith(DISCORD_RESET_FIBER_PREFIX)) {
+      const id = ctx.name.slice(DISCORD_RESET_FIBER_PREFIX.length);
+      await this.startDiscordReset(id, `${ctx.name}:after:${ctx.id}`);
+      return { status: "completed" };
+    }
     const deliveryCorrelationId = getDiscordDeliveryFiberCorrelationId(ctx.name);
 
     if (deliveryCorrelationId) {
@@ -349,32 +358,18 @@ export class DiscordChannelAgent extends Agent<Env> {
         ? frozenRequest
         : { ...frozenRequest, user: resolvedUser };
 
-    const result = await this.discordDeliveries.create({
-      ...input,
-      request: enrichedRequest,
-    });
-
-    if (!result.record || result.record.type !== "chat") {
-      return;
-    }
-
-    const record = result.record;
-
-    if (isTerminalDelivery(record)) {
-      return;
-    }
-    const correlationId = getDeliveryCorrelationId(record);
-
-    try {
-      await this.submitDiscordChatDelivery(record);
-    } catch (error) {
-      // The delivery row is the durable source for admission repair after a restart.
-      logWarn("Discord Pi submission could not be confirmed", {
-        correlationId,
-        error: getErrorMessage(error),
+    await this.withDiscordAdmission(async () => {
+      const { created, record } = await this.discordDeliveries.create({
+        ...input,
+        request: enrichedRequest,
       });
-      throw error;
-    }
+      if (created && record?.type === "chat") {
+        await this.startAcceptedDiscordAdmission(record.correlationId, async () => {
+          await this.submitDiscordChatDelivery(record);
+          await this.startPiDeliveryObserver(record.correlationId);
+        });
+      }
+    });
   }
 
   private async enrichDiscordUserSnapshot(
@@ -411,19 +406,58 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   async enqueueDiscordReset(input: DiscordDeliveryResetInput) {
-    const result = await this.discordDeliveries.create(input);
-
-    if (!result.created || !result.record) {
-      return;
+    const { created } = await this.withDiscordAdmission(() => this.discordDeliveries.create(input));
+    if (created) {
+      await this.startAcceptedDiscordAdmission(input.correlationId, () =>
+        this.startDiscordReset(input.correlationId),
+      );
     }
+  }
 
-    const record = result.record;
-
-    if (record.type !== "reset") {
-      throw new Error("Discord reset delivery record had unexpected type.");
+  private async withDiscordAdmission<T>(admit: () => Promise<T>) {
+    // Serialize the handoff to Pi against recording a reset. Pi runs the turns separately.
+    const previous = this.nextDiscordAdmission;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.nextDiscordAdmission = promise;
+    await previous;
+    try {
+      return await admit();
+    } finally {
+      resolve();
     }
+  }
 
-    await this.createDiscordDeliveryRunner().processReset(record);
+  private async startAcceptedDiscordAdmission(id: string, start: () => Promise<void>) {
+    try {
+      await start();
+    } catch (error) {
+      logWarn("Accepted Discord request needs admission repair", {
+        correlationId: id,
+        error: getErrorMessage(error),
+      });
+      try {
+        await this.schedule(DISCORD_ADMISSION_RETRY_SECONDS, "retryDiscordAdmission", id, {
+          idempotent: true,
+        });
+      } catch (scheduleError) {
+        logError("Discord admission retry could not be scheduled", scheduleError, {
+          correlationId: id,
+        });
+      }
+    }
+  }
+
+  private async startDiscordReset(id: string, key = `${DISCORD_RESET_FIBER_PREFIX}${id}`) {
+    await this.startFiber(
+      `${DISCORD_RESET_FIBER_PREFIX}${id}`,
+      async () => {
+        const record = await this.discordDeliveries.getDelivery(id);
+        if (record?.type === "reset" && !isTerminalDelivery(record)) {
+          await this.createDiscordDeliveryRunner().processReset(record);
+        }
+      },
+      { idempotencyKey: key },
+    );
   }
 
   async runDebugQueuedDiscordChat(request: DiscordChatRequest): Promise<DiscordChatResponse> {
@@ -591,10 +625,8 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   private async submitDiscordChatDelivery(record: DiscordChatDeliveryRecord) {
-    const id = record.correlationId;
     const message = createDiscordUserMessage(record.request);
     await this.turns.submit(record.request, message);
-    await this.startPiDeliveryObserver(id);
   }
 
   private async startPiDeliveryObserver(id: string, key = `${PI_DELIVERY_FIBER_PREFIX}${id}`) {
@@ -610,9 +642,10 @@ export class DiscordChannelAgent extends Agent<Env> {
   private async startDiscordResponseDelivery(
     record: DiscordChatDeliveryRecord,
     snapshot: DiscordDeliveryFiberSnapshot,
-    recoveredFrom?: string,
+    options: { recoveredFrom?: string; waitForCompletion?: boolean } = {},
   ) {
     const fiberName = getDiscordDeliveryFiberName(record.correlationId);
+    const { recoveredFrom, waitForCompletion = !recoveredFrom } = options;
 
     const fiber = await this.startFiber(
       fiberName,
@@ -623,7 +656,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       {
         idempotencyKey: recoveredFrom ? `${fiberName}:after:${recoveredFrom}` : fiberName,
         metadata: createDiscordDeliveryFiberMetadata(record),
-        waitForCompletion: !recoveredFrom,
+        waitForCompletion,
       },
     );
 
@@ -722,7 +755,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     const record = await this.discordDeliveries.getDelivery(correlationId);
     if (record?.type === "chat") {
       // Fiber recovery precedes Lifecycle startup. Restart delivery without waiting for Pi initialization here.
-      await this.startDiscordResponseDelivery(record, snapshot, ctx.id);
+      await this.startDiscordResponseDelivery(record, snapshot, { recoveredFrom: ctx.id });
     }
     return { status: "completed" };
   }
@@ -742,6 +775,11 @@ export class DiscordChannelAgent extends Agent<Env> {
 
   private async reconcileDiscordAdmissions() {
     const result = createEmptyDiscordAdmissionReconciliationResult();
+    const { activeResetId } = await this.discordDeliveries.getResetState();
+    if (activeResetId) {
+      await this.startDiscordReset(activeResetId);
+      return result;
+    }
 
     const records = await this.discordDeliveries.listActiveDeliveryRecords(
       DISCORD_ADMISSION_RECONCILIATION_LIMIT,
@@ -753,9 +791,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       }
       result.deliveriesInspected++;
       try {
-        const existing = await this.turns.inspect(record.correlationId);
-        await this.submitDiscordChatDelivery(record);
-        if (!existing) {
+        if (await this.retryDiscordAdmission(record.correlationId)) {
           result.missingSubmissionsRepaired++;
         }
       } catch (error) {
@@ -767,6 +803,45 @@ export class DiscordChannelAgent extends Agent<Env> {
       }
     }
     return result;
+  }
+
+  async retryDiscordAdmission(id: string) {
+    const result = await this.withDiscordAdmission(async () => {
+      const record = await this.discordDeliveries.getDelivery(id);
+      if (!record || isTerminalDelivery(record)) {
+        return;
+      }
+      if (record.type === "reset") {
+        await this.startDiscordReset(id);
+        return;
+      }
+
+      const { activeResetId, resetSequence } = await this.discordDeliveries.getResetState();
+      if (activeResetId) {
+        return;
+      }
+      const existing = await this.turns.inspect(id);
+      if (!existing && resetSequence !== undefined && record.sequence < resetSequence) {
+        return { canceled: record };
+      }
+      if (!existing) {
+        await this.submitDiscordChatDelivery(record);
+      }
+      await this.startPiDeliveryObserver(id);
+      return { repaired: !existing };
+    });
+    if (result?.canceled) {
+      await this.startDiscordResponseDelivery(
+        result.canceled,
+        createFailedDiscordDeliveryFiberSnapshot(
+          result.canceled,
+          DISCORD_CHAT_CANCELED_BY_RESET,
+          DISCORD_CHAT_CANCELED_BY_RESET,
+        ),
+        { waitForCompletion: false },
+      );
+    }
+    return result?.repaired ?? false;
   }
 
   private createDiscordPiTools(

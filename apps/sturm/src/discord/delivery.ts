@@ -11,6 +11,8 @@ import type {
 
 type DiscordDeliveryMeta = {
   nextSequence: number;
+  activeResetId?: string;
+  resetSequence?: number;
 };
 
 type DiscordDeliveryStatus = "pending" | "running" | "delivered" | "failed";
@@ -109,6 +111,8 @@ const ACTIVE_DELIVERY_MIGRATION_BATCH_SIZE = 100;
 const DEBUG_RESULT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const DEBUG_RESULT_PRUNE_BATCH_SIZE = 100;
 
+export const DISCORD_CHANNEL_RESETTING = "This channel is resetting. Please try again shortly.";
+
 export class DiscordDeliveryStore {
   constructor(private storage: DurableObjectStorage) {}
 
@@ -131,8 +135,16 @@ export class DiscordDeliveryStore {
       const meta =
         (await txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY)) ?? getDefaultDeliveryMeta();
 
+      if (meta.activeResetId) {
+        throw new Error(DISCORD_CHANNEL_RESETTING);
+      }
+
       const sequence = meta.nextSequence++;
       const record = createDiscordDeliveryRecord(input, sequence, now);
+      if (record.type === "reset") {
+        meta.activeResetId = correlationId;
+        meta.resetSequence = sequence;
+      }
 
       await txn.put(DISCORD_DELIVERY_META_KEY, meta);
       await txn.put(deliveryKey, record);
@@ -142,18 +154,9 @@ export class DiscordDeliveryStore {
     });
   }
 
-  async deleteCreatedDelivery(record: DiscordDeliveryRecord) {
-    await this.storage.transaction(async (txn) => {
-      const key = getDiscordDeliveryKey(getDeliveryCorrelationId(record));
-      const current = await txn.get<DiscordDeliveryRecord>(key);
-
-      if (current?.sequence !== record.sequence || current.status !== "pending") {
-        return;
-      }
-
-      await txn.delete(key);
-      await txn.delete(getDiscordActiveDeliveryKey(getDeliveryCorrelationId(record)));
-    });
+  async getResetState() {
+    const meta = await this.storage.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY);
+    return { activeResetId: meta?.activeResetId, resetSequence: meta?.resetSequence };
   }
 
   async getDelivery(correlationId: string) {
@@ -324,6 +327,13 @@ export class DiscordDeliveryStore {
 
       await txn.put<DiscordDeliveryRecord>(key, nextRecord);
       await txn.delete(getDiscordActiveDeliveryKey(getDeliveryCorrelationId(record)));
+      if (current.type === "reset") {
+        const meta = await txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY);
+        if (meta?.activeResetId === current.correlationId) {
+          delete meta.activeResetId;
+          await txn.put(DISCORD_DELIVERY_META_KEY, meta);
+        }
+      }
     });
   }
 

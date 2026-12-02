@@ -25,6 +25,7 @@ import type { ComponentPromptSelectionResult } from "./discord/component-prompts
 import { getDiscordGuildChannelConversationName } from "./discord/conversation";
 import type { DiscordGuildChannelLocation } from "./discord/conversation";
 import { createDiscordRuntimeContext } from "./discord/context";
+import { DISCORD_CHANNEL_RESETTING } from "./discord/delivery";
 import { runMemoryCommand } from "./discord/memory-command";
 import type { DiscordRequestAttachment, DiscordWebhookResponseTarget } from "./discord/types";
 import {
@@ -32,7 +33,7 @@ import {
   createPendingDiscordUserSnapshot,
 } from "./discord/user-snapshot";
 import { BodyTooLargeError, readRequestTextWithLimit } from "./http";
-import { logError, logWarn } from "./logging";
+import { getErrorMessage, logError, logWarn } from "./logging";
 
 export type {
   DiscordChatRequest,
@@ -300,8 +301,14 @@ function deferDiscordWork(
       try {
         await work();
       } catch (error) {
-        logDiscordCommandError(failureLogMessage, error, interaction);
-        await deliverDeferredInteractionFailure(interaction);
+        const resetting = getErrorMessage(error) === DISCORD_CHANNEL_RESETTING;
+        if (!resetting) {
+          logDiscordCommandError(failureLogMessage, error, interaction);
+        }
+        await deliverDeferredInteractionFailure(
+          interaction,
+          resetting ? DISCORD_CHANNEL_RESETTING : "Sorry, I could not queue that request.",
+        );
       }
     })(),
   );
@@ -309,12 +316,10 @@ function deferDiscordWork(
 
 async function deliverDeferredInteractionFailure(
   interaction: APIChatInputApplicationCommandInteraction,
+  message: string,
 ) {
   try {
-    await editOriginalInteractionResponse(
-      getResponseTarget(interaction),
-      "Sorry, I could not queue that request.",
-    );
+    await editOriginalInteractionResponse(getResponseTarget(interaction), message);
   } catch (error) {
     logDiscordCommandError("Discord deferred enqueue failure response failed", error, interaction);
   }

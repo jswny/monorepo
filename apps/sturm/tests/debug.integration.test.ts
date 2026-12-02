@@ -2,7 +2,7 @@ import { z } from "zod";
 import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import { DiscordDeliveryStore } from "../src/discord/delivery";
+import { DISCORD_CHANNEL_RESETTING, DiscordDeliveryStore } from "../src/discord/delivery";
 import { executeDiscordToolWrite } from "../src/discord/tool-writes";
 import { getGuildMemoryObject } from "../src/memory";
 import { createWorkspaceTools } from "../src/tools/workspace";
@@ -204,7 +204,160 @@ describe("debug integration", () => {
       expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
     });
   });
+
+  it("blocks chat during reset and finishes the reset after eviction", async () => {
+    const name = `discord:guild:test-guild:channel:${crypto.randomUUID()}`;
+    const agent = env.ChatAgent.getByName(name);
+    const pending = debugChat("before-reset");
+    const overlapping = debugChat("during-reset");
+    const correlationId = "reset";
+    const enteredKey = "test:reset:entered";
+    const releaseKey = "test:reset:release";
+    const interruption = "Reset recovery test interrupted workspace cleanup";
+
+    await agent.getDebugDiscordStatus(correlationId);
+    await runInDurableObject(agent, async (instance, state) => {
+      await new DiscordDeliveryStore(state.storage).create(pending);
+      const fs = instance.workspace.fs;
+      await fs.writeFile("/workspace/before-reset.txt", "old file");
+      const readdir = fs.readdir.bind(fs);
+      fs.readdir = async (path, options) => {
+        if (path === "/workspace" && !(await state.storage.get(releaseKey))) {
+          await state.storage.put(enteredKey, true);
+          while (!(await state.storage.get(releaseKey))) {
+            await sleep(25);
+          }
+          state.abort(interruption);
+        }
+        return readdir(path, options);
+      };
+    });
+
+    try {
+      await agent.enqueueDiscordReset({
+        correlationId,
+        responseTarget: { type: "debug", id: correlationId },
+      });
+      await expect
+        .poll(() => runInDurableObject(agent, (_, state) => state.storage.get(enteredKey)))
+        .toBe(true);
+
+      // Catch the expected rejection inside the object to avoid the test pool reporting it.
+      await runInDurableObject(agent, async (instance) => {
+        await expect(instance.enqueueDiscordChat(overlapping)).rejects.toThrow(
+          DISCORD_CHANNEL_RESETTING,
+        );
+        await instance.enqueueDiscordChat(pending);
+      });
+      expect(await agent.getDebugDiscordStatus(overlapping.request.correlationId)).toMatchObject({
+        delivery: null,
+        submission: null,
+      });
+    } finally {
+      await runInDurableObject(agent, (_, state) => state.storage.put(releaseKey, true));
+    }
+
+    await expect
+      .poll(
+        async () => {
+          try {
+            return await env.ChatAgent.getByName(name).getDebugDiscordStatus(correlationId);
+          } catch (error) {
+            if (!(error instanceof Error) || !error.message.includes(interruption)) {
+              throw error;
+            }
+            return null;
+          }
+        },
+        { timeout: 5000 },
+      )
+      .toMatchObject({ delivery: { status: "delivered" } });
+    const recovered = env.ChatAgent.getByName(name);
+    await expect
+      .poll(() => recovered.getDebugDiscordStatus(pending.request.correlationId))
+      .toMatchObject({
+        delivery: {
+          status: "failed",
+          error: "This request was canceled because the channel was reset.",
+        },
+        submission: null,
+      });
+    await runInDurableObject(recovered, async (instance, state) => {
+      expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+      expect(
+        (await new DiscordDeliveryStore(state.storage).getResetState()).activeResetId,
+      ).toBeUndefined();
+    });
+  });
+
+  it.each(["submit", "observer"] as const)(
+    "keeps a durable chat accepted and retries after a Pi %s failure",
+    async (failure) => {
+      const agent = env.ChatAgent.getByName(
+        `discord:guild:test-guild:channel:${crypto.randomUUID()}`,
+      );
+      const correlationId = "retry-chat";
+      const input = debugChat(correlationId);
+      const submission = {
+        submissionId: correlationId,
+        idempotencyKey: correlationId,
+        status: "completed",
+      } as const;
+      const submissionsKey = "test:handoff:submissions";
+
+      await runInDurableObject(agent, async (instance, state) => {
+        const turns = instance["turns"];
+        let attempts = 0;
+        turns.submit = async (request) => {
+          attempts++;
+          if (failure === "submit" && attempts === 1) {
+            throw new Error("Injected Pi submit failure");
+          }
+          expect(request.correlationId).toBe(correlationId);
+          await state.storage.put(
+            submissionsKey,
+            ((await state.storage.get<number>(submissionsKey)) ?? 0) + 1,
+          );
+          return { operationId: correlationId, session: "root", accepted: true };
+        };
+        turns.inspect = async () => ((await state.storage.get(submissionsKey)) ? submission : null);
+        turns.waitForAnswer = async () => ({
+          id: correlationId,
+          role: "assistant",
+          parts: [{ type: "text", text: "Delivered after retry." }],
+        });
+        const startObserver = instance["startPiDeliveryObserver"].bind(instance);
+        instance["startPiDeliveryObserver"] = async (id, key) => {
+          if (failure === "observer") {
+            instance["startPiDeliveryObserver"] = startObserver;
+            throw new Error("Injected observer startup failure");
+          }
+          await startObserver(id, key);
+        };
+
+        await instance.enqueueDiscordChat(input);
+        await instance.enqueueDiscordChat(input);
+        expect(await instance.listSchedules({ type: "delayed" })).toContainEqual(
+          expect.objectContaining({ callback: "retryDiscordAdmission", payload: correlationId }),
+        );
+      });
+
+      await expect
+        .poll(() => agent.getDebugDiscordStatus(correlationId), { timeout: 15_000 })
+        .toMatchObject({ delivery: { status: "delivered" }, submission });
+      await runInDurableObject(agent, async (_, state) => {
+        expect(await state.storage.get(submissionsKey)).toBe(1);
+      });
+    },
+  );
 });
+
+function debugChat(correlationId: string) {
+  return {
+    request: { correlationId, text: "Test Discord admission." },
+    responseTarget: { type: "debug", id: correlationId },
+  } as const;
+}
 
 async function waitForDebugStatus(correlationId: string, isReady: (status: JsonRecord) => boolean) {
   const deadline = Date.now() + 180_000;
