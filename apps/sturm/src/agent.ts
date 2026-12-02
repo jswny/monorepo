@@ -265,8 +265,9 @@ export class DiscordChannelAgent extends Agent<Env> {
     }
     if (ctx.name.startsWith(DISCORD_RESET_FIBER_PREFIX)) {
       const id = ctx.name.slice(DISCORD_RESET_FIBER_PREFIX.length);
-      await this.startDiscordReset(id, `${ctx.name}:after:${ctx.id}`);
-      return { status: "completed" };
+      const successorKey = `${ctx.name}:after:${ctx.id}`;
+      await this.startDiscordResetAttempt(id, successorKey);
+      return { status: "completed", metadata: { ...ctx.metadata, successorKey } };
     }
     const deliveryCorrelationId = getDiscordDeliveryFiberCorrelationId(ctx.name);
 
@@ -447,8 +448,20 @@ export class DiscordChannelAgent extends Agent<Env> {
     }
   }
 
-  private async startDiscordReset(id: string, key = `${DISCORD_RESET_FIBER_PREFIX}${id}`) {
-    await this.startFiber(
+  private async startDiscordReset(id: string) {
+    // A fiber can fail after startFiber has returned. Recheck it on a durable alarm.
+    await this.schedule(DISCORD_ADMISSION_RETRY_SECONDS, "retryDiscordAdmission", id, {
+      idempotent: true,
+    });
+    await this.startDiscordResetAttempt(id, `${DISCORD_RESET_FIBER_PREFIX}${id}`);
+  }
+
+  private async startDiscordResetAttempt(
+    id: string,
+    idempotencyKey: string,
+    waitForCompletion = false,
+  ) {
+    return this.startFiber(
       `${DISCORD_RESET_FIBER_PREFIX}${id}`,
       async () => {
         const record = await this.discordDeliveries.getDelivery(id);
@@ -456,8 +469,52 @@ export class DiscordChannelAgent extends Agent<Env> {
           await this.createDiscordDeliveryRunner().processReset(record);
         }
       },
-      { idempotencyKey: key },
+      { idempotencyKey, waitForCompletion },
     );
+  }
+
+  private async finishDiscordReset(id: string) {
+    const originalKey = `${DISCORD_RESET_FIBER_PREFIX}${id}`;
+    let attemptKey = originalKey;
+    let retried = false;
+    for (;;) {
+      const record = await this.discordDeliveries.getDelivery(id);
+      if (record?.type !== "reset" || isTerminalDelivery(record)) {
+        return;
+      }
+      const fiber = await this.startDiscordResetAttempt(id, attemptKey, true);
+      const successorKey = fiber.metadata?.successorKey;
+      if (typeof successorKey === "string") {
+        attemptKey = successorKey;
+        continue;
+      }
+
+      const remaining = await this.discordDeliveries.getDelivery(id);
+      if (remaining?.type !== "reset" || isTerminalDelivery(remaining)) {
+        return;
+      }
+      if (fiber.status === "completed") {
+        // Resets recovered before the handoff was recorded can already have a successor.
+        const previousRecoveryKey = `${fiber.name}:after:${fiber.fiberId}`;
+        if (await this.inspectFiberByKey(previousRecoveryKey)) {
+          attemptKey = previousRecoveryKey;
+          continue;
+        }
+      }
+      if (!retried && (fiber.status === "error" || fiber.status === "interrupted")) {
+        // The channel stays fenced. Retrying the same reset can safely repeat cleanup.
+        retried = true;
+        attemptKey = `${originalKey}:retry`;
+        continue;
+      }
+
+      await this.createDiscordDeliveryRunner().failDelivery(
+        remaining,
+        fiber.error ?? "Discord reset could not finish.",
+        { userMessage: "The channel reset did not finish. Please try /reset again." },
+      );
+      return;
+    }
   }
 
   async runDebugQueuedDiscordChat(request: DiscordChatRequest): Promise<DiscordChatResponse> {
@@ -827,8 +884,7 @@ export class DiscordChannelAgent extends Agent<Env> {
         return;
       }
       if (record.type === "reset") {
-        await this.startDiscordReset(id);
-        return;
+        return { reset: true };
       }
 
       const { activeResetId, resetSequence } = await this.discordDeliveries.getResetState();
@@ -845,7 +901,9 @@ export class DiscordChannelAgent extends Agent<Env> {
       await this.startPiDeliveryObserver(id);
       return { repaired: !existing };
     });
-    if (result?.canceled) {
+    if (result?.reset) {
+      await this.finishDiscordReset(id);
+    } else if (result?.canceled) {
       await this.startDiscordResponseDelivery(
         result.canceled,
         createFailedDiscordDeliveryFiberSnapshot(

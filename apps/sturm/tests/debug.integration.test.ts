@@ -348,6 +348,60 @@ describe("debug integration", () => {
     });
   });
 
+  it.each([
+    { failures: 1, status: "delivered" },
+    { failures: 2, status: "failed" },
+  ] as const)(
+    "repairs a reset fiber after $failures startup failures ($status)",
+    async ({ failures, status }) => {
+      const id = crypto.randomUUID();
+      const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
+      const attemptsKey = "test:reset:attempts";
+      const path = "/workspace/old.txt";
+      await agent.getDebugDiscordStatus(id);
+
+      await runInDurableObject(agent, async (instance, state) => {
+        await instance.workspace.fs.writeFile(path, "old workspace file");
+        const startFiber = instance.startFiber.bind(instance);
+        instance.startFiber = (name, run, options) =>
+          startFiber(
+            name,
+            async (ctx) => {
+              if (name === `discord-reset:${id}`) {
+                const attempt = ((await state.storage.get<number>(attemptsKey)) ?? 0) + 1;
+                await state.storage.put(attemptsKey, attempt);
+                if (attempt <= failures) {
+                  throw new Error("Injected reset fiber startup failure");
+                }
+              }
+              await run(ctx);
+            },
+            options,
+          );
+      });
+
+      await agent.enqueueDiscordReset({
+        correlationId: id,
+        responseTarget: { type: "debug", id },
+      });
+      await expect
+        .poll(() => agent.getDebugDiscordStatus(id), { timeout: 15_000 })
+        .toMatchObject({ delivery: { status } });
+
+      await runInDurableObject(agent, async (instance, state) => {
+        const deliveries = new DiscordDeliveryStore(state.storage);
+        expect((await deliveries.getResetState()).activeResetId).toBeUndefined();
+        expect(await state.storage.get(attemptsKey)).toBe(2);
+        expect(await instance.workspace.fs.readdir("/workspace")).toEqual(
+          status === "delivered" ? [] : [expect.objectContaining({ name: "old.txt" })],
+        );
+        expect(await deliveries.getDebugResult(id)).toMatchObject({
+          status: status === "delivered" ? "completed" : "failed",
+        });
+      });
+    },
+  );
+
   it.each(["submit", "observer"] as const)(
     "keeps a durable chat accepted and retries after a Pi %s failure",
     async (failure) => {
