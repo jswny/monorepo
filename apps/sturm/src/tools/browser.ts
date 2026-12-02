@@ -1,5 +1,5 @@
 import type { CodemodeRuntimeHandle } from "@cloudflare/codemode";
-import { createBrowserRuntime } from "@cloudflare/think/tools/browser";
+import { createBrowserRuntime } from "agents/browser/ai";
 import type { BrowserBinding } from "agents/browser";
 import { tool } from "ai";
 import type { ToolSet } from "ai";
@@ -20,7 +20,7 @@ const BROWSER_CONNECTOR_HINT = [
 const BROWSER_EXECUTE_DESCRIPTION = [
   "Run an async JavaScript arrow function in a sandbox with access to a live browser through the cdp connector.",
   "Use this only when a task needs rendered page state, browser interaction, screenshots, or CDP inspection.",
-  "Files created or downloaded by the browser and browser filesystem paths are isolated from the Think workspace. Workspace tools cannot read those paths, and exportWorkspaceFile cannot export them; use the workspace tools for files the user should receive.",
+  "Files created or downloaded by the browser and browser filesystem paths are isolated from the channel workspace. Workspace tools cannot read those paths, and exportWorkspaceFile cannot export them; use the workspace tools for files the user should receive.",
   "Return the small result needed for the final answer.",
   "Available globals are cdp, codemode, and standard JavaScript. Do not use imports, require, process, Node.js APIs, or TypeScript-only syntax such as type annotations, interfaces, or generics.",
   BROWSER_CONNECTOR_HINT,

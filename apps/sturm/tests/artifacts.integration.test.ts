@@ -4,12 +4,14 @@ import { getAgentByName } from "agents";
 import type { ToolExecuteFunction, ToolSet } from "ai";
 import { PermissionFlagsBits } from "discord-api-types/v10";
 import { describe, expect, it } from "vite-plus/test";
-import type { ChatAgent } from "../src/agent";
+import type { DiscordChannelAgent } from "../src/agent";
 import { base64ToBytes, storeResponseArtifact, toStoredResponseArtifact } from "../src/artifacts";
 import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
 import { DiscordDeliveryStore } from "../src/discord/delivery";
 import { createDiscordUserMessage, withAssistantText } from "../src/discord/turn";
 import type { DiscordChatRequest } from "../src/discord/types";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { CompactionEntry, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 
 const PNG_BYTES = base64ToBytes(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4ICfyH4QZYAwATHAIhVXf2RcAAAAASUVORK5CYII=",
@@ -22,7 +24,7 @@ describe("conversation artifacts", () => {
 
     const turn = createTurn();
 
-    const agent = await getAgentByName<Env, ChatAgent>(
+    const agent = await getAgentByName<Env, DiscordChannelAgent>(
       env.ChatAgent,
       getDiscordGuildChannelConversationName({
         guildId: turn.guildId,
@@ -37,7 +39,7 @@ describe("conversation artifacts", () => {
         responseTarget: { type: "debug", id: turn.correlationId },
       });
 
-      const tools = await instance["createDiscordThinkTools"](turn, undefined);
+      const tools = instance["createDiscordPiTools"](turn, undefined);
 
       await instance.workspace.writeFileBytes("/reaction.png", PNG_BYTES, "image/png");
 
@@ -101,7 +103,7 @@ describe("conversation artifacts", () => {
     });
 
     await runInDurableObject(agent, async (instance, state) => {
-      const tools = await instance["createDiscordThinkTools"](turn, undefined);
+      const tools = instance["createDiscordPiTools"](turn, undefined);
 
       expect(
         await executeTool(tools, "createGuildEmojiFromArtifact", {
@@ -148,7 +150,7 @@ describe("conversation artifacts", () => {
         });
       }
 
-      const otherChannelTools = await instance["createDiscordThinkTools"](
+      const otherChannelTools = instance["createDiscordPiTools"](
         {
           ...turn,
           channelId: "other-channel",
@@ -168,12 +170,12 @@ describe("conversation artifacts", () => {
     });
   });
 
-  it("resolves retained conversation artifacts and forgets them when history clears", async () => {
+  it("retains Pi transcript artifacts across compaction and forgets them on reset", async () => {
     expect(env.DISCORD_TOKEN).toBeFalsy();
 
     const turn = createTurn();
 
-    const agent = await getAgentByName<Env, ChatAgent>(
+    const agent = await getAgentByName<Env, DiscordChannelAgent>(
       env.ChatAgent,
       getDiscordGuildChannelConversationName({
         guildId: turn.guildId,
@@ -197,24 +199,38 @@ describe("conversation artifacts", () => {
         metadata: { workspacePath: "/earlier.png" },
       });
 
-      await instance.addMessages([
-        createDiscordUserMessage({
-          ...turn,
-          correlationId: "earlier-turn",
-          artifacts: [toStoredResponseArtifact(artifact)],
-        }),
-        withAssistantText(
-          {
-            id: "earlier-assistant",
-            role: "assistant",
-            parts: [],
-          },
-          "Earlier image",
-          [artifact],
-        ),
-      ]);
+      const user = createDiscordUserMessage({
+        ...turn,
+        correlationId: "earlier-turn",
+        artifacts: [toStoredResponseArtifact(artifact)],
+      });
+      const assistant = withAssistantText(
+        {
+          id: "earlier-assistant",
+          role: "assistant",
+          parts: [],
+        },
+        "Earlier image",
+        [artifact],
+      );
+      await instance["turns"].updateHistory(user);
+      await instance["turns"].updateHistory(assistant);
 
-      const tools = await instance["createDiscordThinkTools"](turn, undefined);
+      const pi = await instance["turns"].harness.pi();
+      await pi.commit(async (tx) => {
+        const kept = await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: "test.recent" });
+        await tx.appendEntry(ROOT_CONVERSATION_ID, {
+          kind: CompactionEntry.kind,
+          head: kept.id,
+          data: { reason: "threshold" },
+          model: [{ role: "user", content: "Compacted earlier context", timestamp: Date.now() }],
+        });
+      }, BACKGROUND_CONTEXT);
+      expect(
+        (await instance["turns"].history()).some((entry) => entry.kind === "sturm.history"),
+      ).toBe(false);
+
+      const tools = instance["createDiscordPiTools"](turn, undefined);
       const input = { artifactId: artifact.id, name: "earlier" };
       expect(await executeTool(tools, "createGuildEmojiFromArtifact", input)).toMatchObject({
         processedMimeType: "image/png",

@@ -3,7 +3,7 @@ import { handleDebugRequest } from "./debug";
 import { handleDiscordRequest } from "./discord";
 import { logError } from "./logging";
 
-export { ChatAgent } from "./agent";
+export { DiscordChannelAgent } from "./agent";
 
 export { CodemodeRuntime } from "@cloudflare/codemode";
 

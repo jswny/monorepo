@@ -1,23 +1,8 @@
-import { Think } from "@cloudflare/think";
-import type {
-  ChatRecoveryContext,
-  ChatRecoveryExhaustedContext,
-  ChatRecoveryOptions,
-  ChatResponseResult,
-  FiberRecoveryContext,
-  PrepareStepContext,
-  StepContext,
-  ThinkSubmissionInspection,
-  TurnConfig,
-  TurnContext,
-} from "@cloudflare/think";
 import { Workspace } from "@cloudflare/shell";
-import { isPlatformTransientError } from "agents";
-import type { FiberInspection, FiberRecoveryResult } from "agents";
-import type { Session } from "agents/experimental/memory/session";
-import { createCompactFunction } from "agents/experimental/memory/utils";
-import { generateText } from "ai";
-import type { ToolSet } from "ai";
+import { Agent, isPlatformTransientError } from "agents";
+import type { FiberInspection, FiberRecoveryContext, FiberRecoveryResult } from "agents";
+import { PiTurns, STURM_MAX_STEPS } from "./pi-turns";
+import type { ToolSet, UIMessage } from "ai";
 import type { StoredResponseArtifact } from "./artifacts";
 import {
   ChannelContextStore,
@@ -42,7 +27,6 @@ import type {
 import { summarizeDiscordArtifacts } from "./discord/artifact-summaries";
 import { formatDiscordRuntimeContext } from "./discord/context";
 import { getGuildIdFromDiscordConversationName } from "./discord/conversation";
-import { addCurrentTurnImagesToModelMessages } from "./discord/current-turn-images";
 import {
   DiscordDeliveryStore,
   getDeliveryCorrelationId,
@@ -56,7 +40,6 @@ import type {
 } from "./discord/delivery";
 import { DiscordDeliveryRunner } from "./discord/delivery-runner";
 import {
-  createCompletedDiscordDeliveryFiberSnapshot,
   createDiscordDeliveryFiberMetadata,
   createDiscordDeliveryFiberSnapshot,
   createFailedDiscordDeliveryFiberSnapshot,
@@ -65,7 +48,6 @@ import {
   parseDiscordDeliveryFiberSnapshot,
 } from "./discord/delivery-fiber";
 import type { DiscordDeliveryFiberSnapshot } from "./discord/delivery-fiber";
-import { inlineDataUrls } from "./discord/format";
 import { getCurrentBotUser, getGuildRoles } from "./discord/api";
 import { formatLiveDiscordChannelSnapshot } from "./discord/live-channel-snapshot-formatter";
 import { createLiveDiscordChannelSnapshot } from "./discord/live-channel-snapshot";
@@ -93,7 +75,6 @@ import {
 import { GuildMemoryReflectionRunner } from "./guild-memory-reflection-runner";
 import { getErrorMessage, logError, logInfo, logWarn } from "./logging";
 import { GuildMemoryProvider } from "./memory";
-import { stripModelThinkingTraces } from "./model-output";
 import {
   createGuildMemoryReflectionSnapshot,
   getGuildMemoryReflectionCorrelationId,
@@ -107,43 +88,25 @@ import type {
 } from "./memory-reflection";
 import { searchGuildMembers } from "./nickname";
 import {
-  CHAT_STREAM_STALL_TIMEOUT_MS,
-  COMPACTION_PROVIDER_OPTIONS,
-  COMPACTION_TAIL_TOKEN_BUDGET,
-  COMPACTION_TOKEN_THRESHOLD,
-  CONTEXT_OVERFLOW_HEADROOM,
-  CONTEXT_OVERFLOW_MAX_INPUT_TOKENS,
   CHAT_AI_GATEWAY_FLOWS,
   createChatModel,
   MEMORY_REFLECTION_PROVIDER_OPTIONS,
-  REPLY_PROVIDER_OPTIONS,
-  SCHEDULED_CHAT_MAX_RETRIES,
 } from "./model";
 import type { ChatAiGatewayCorrelation } from "./model";
-import { createBaseSystemPrompt } from "./prompts";
 import {
   createScheduledChannelTaskUserText,
   getScheduledChannelTaskPayload,
   SCHEDULED_CHANNEL_TASK_CALLBACK,
 } from "./scheduled-tasks";
 import type { ScheduledChannelTaskSchedule, ScheduledChannelTaskPayload } from "./scheduled-tasks";
-import {
-  createDiscordThinkSystemPrompt,
-  createSessionContextPromptProvider,
-  getFreshSessionContextPrompt,
-  GUILD_MEMORY_CONTEXT_DESCRIPTION,
-  GUILD_MEMORY_CONTEXT_LABEL,
-  GUILD_MEMORY_CONTEXT_MAX_TOKENS,
-} from "./session-context";
+import { createDiscordSystemPrompt } from "./session-context";
 import { createBrowserAutomationTools, createDiscordTools } from "./tools";
 import type { UserPromptController } from "./tools/user-prompts";
 
 const HOUSEKEEPING_INTERVAL_SECONDS = 24 * 60 * 60;
+const PI_DELIVERY_FIBER_PREFIX = "discord-pi-turn:";
 const TERMINAL_SUBMISSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DISCORD_ADMISSION_RECONCILIATION_LIMIT = 100;
-const CHAT_RECOVERY_MAX_ATTEMPTS = 6;
-const CHAT_RECOVERY_STABLE_TIMEOUT_MS = 10_000;
-
 const CHAT_RECOVERY_TERMINAL_MESSAGE =
   "Sorry, this request was interrupted and could not be recovered. Please try again.";
 
@@ -160,9 +123,6 @@ type ScheduledChannelTaskExecution = Pick<ScheduledChannelTaskSchedule, "id" | "
 type DiscordAdmissionReconciliationResult = {
   deliveriesInspected: number;
   missingSubmissionsRepaired: number;
-  pendingSubmissionsRearmed: number;
-  terminalDeliveriesResumed: number;
-  submissionsWithoutDeliveries: number;
   reconciliationFailures: number;
 };
 
@@ -172,28 +132,13 @@ type DiscordComponentContinuationReconciliationResult = {
   continuationFailures: number;
 };
 
-export class ChatAgent extends Think<Env> {
-  override sendReasoning = false;
-  // Keep overflow handling proactive-only so it cannot restart a turn and
-  // re-issue mutating Discord tools after a provider context error.
-  override contextOverflow = {
-    proactive: {
-      maxInputTokens: CONTEXT_OVERFLOW_MAX_INPUT_TOKENS,
-      headroom: CONTEXT_OVERFLOW_HEADROOM,
-    },
-  };
-  override chatRecovery = {
-    maxAttempts: CHAT_RECOVERY_MAX_ATTEMPTS,
-    stableTimeoutMs: CHAT_RECOVERY_STABLE_TIMEOUT_MS,
-    terminalMessage: CHAT_RECOVERY_TERMINAL_MESSAGE,
-    onExhausted: (ctx: ChatRecoveryExhaustedContext) => this.handleChatRecoveryExhausted(ctx),
-  };
-  override chatStreamStallTimeoutMs = CHAT_STREAM_STALL_TIMEOUT_MS;
-  override workspace = new Workspace({
+export class DiscordChannelAgent extends Agent<Env> {
+  readonly workspace = new Workspace({
     sql: this.ctx.storage.sql,
     namespace: "discord_workspace",
     name: () => this.name,
   });
+  private readonly maxSteps = STURM_MAX_STEPS;
 
   private discordDeliveries = new DiscordDeliveryStore(this.ctx.storage);
   private componentPrompts = new DiscordComponentPromptStore(this.ctx.storage);
@@ -201,70 +146,28 @@ export class ChatAgent extends Think<Env> {
   private channelContext = new ChannelContextStore(this.ctx.storage);
   private progressReporters = new Map<string, DiscordProgressReporter>();
   private artifactSummaryPromises = new Map<string, Promise<DiscordChatRequest | undefined>>();
-  private guildMemoryProvider?: GuildMemoryProvider;
+  private turnDeliveries = new Map<string, Promise<void>>();
+  private readonly guildMemoryProvider = new GuildMemoryProvider(this.env.GuildMemory, () =>
+    getGuildIdFromDiscordConversationName(this.name),
+  );
+  private readonly turns = new PiTurns({
+    env: this.env,
+    storage: this.ctx.storage,
+    definitions: () => this.createDiscordPiTools({ correlationId: "", text: "" }),
+    prepare: (id) => this.preparePiTurn(id),
+    affinity: () => this.sessionAffinity,
+    step: (id, step) => this.reportPiStep(id, step),
+    deliver: (id) => this.observePiTurn(id),
+  });
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.lifecycle.use(this.turns.harness);
+  }
   private botUserId?: string;
   private botUserIdPromise?: Promise<string | undefined>;
 
-  override getModel() {
-    const turn = this.getLatestDiscordTurn();
-
-    return createChatModel(
-      this.env,
-      CHAT_AI_GATEWAY_FLOWS.reply,
-      createChatAiGatewayCorrelation(turn),
-      this.sessionAffinity,
-    );
-  }
-
-  override getSystemPrompt() {
-    return createBaseSystemPrompt();
-  }
-
-  override configureSession(session: Session) {
-    this.guildMemoryProvider = new GuildMemoryProvider(this.env.GuildMemory, () =>
-      getGuildIdFromDiscordConversationName(this.name),
-    );
-
-    return session
-      .withContext(GUILD_MEMORY_CONTEXT_LABEL, {
-        description: GUILD_MEMORY_CONTEXT_DESCRIPTION,
-        maxTokens: GUILD_MEMORY_CONTEXT_MAX_TOKENS,
-        provider: {
-          get: () => this.guildMemoryProvider?.get() ?? Promise.resolve(null),
-        },
-      })
-      .withCachedPrompt(createSessionContextPromptProvider(this))
-      .onCompaction(
-        createCompactFunction({
-          summarize: async (prompt) => {
-            const turn = this.getLatestDiscordTurn();
-
-            const model = createChatModel(
-              this.env,
-              CHAT_AI_GATEWAY_FLOWS.compaction,
-              createChatAiGatewayCorrelation(turn),
-              this.sessionAffinity,
-            );
-
-            const result = await generateText({
-              model,
-              providerOptions: COMPACTION_PROVIDER_OPTIONS,
-              system:
-                "Summarize Discord conversation history for future assistant context. Preserve factual details, user preferences, decisions, current state, and open items.",
-              prompt,
-            });
-
-            return stripModelThinkingTraces(result.text);
-          },
-          protectHead: 2,
-          tailTokenBudget: COMPACTION_TAIL_TOKEN_BUDGET,
-          minTailMessages: 6,
-        }),
-      )
-      .compactAfter(COMPACTION_TOKEN_THRESHOLD);
-  }
-
-  override async onStart(props?: Parameters<Think<Env>["onStart"]>[0]) {
+  override async onStart(props?: Parameters<Agent<Env>["onStart"]>[0]) {
     await super.onStart(props);
 
     try {
@@ -279,225 +182,89 @@ export class ChatAgent extends Think<Env> {
     await this.reconcileComponentPromptContinuationsSafely("on_start");
   }
 
-  override async beforeTurn(ctx: TurnContext): Promise<TurnConfig> {
-    const turn = this.getLatestDiscordTurn();
-
-    const progress = turn ? await this.getOrCreateProgressReporter(turn.correlationId) : undefined;
-
-    await progress?.report({
-      type: "phase",
-      label: "Reading channel context",
-    });
-
-    const sessionContext = await getFreshSessionContextPrompt(
-      this.session,
-      this.ctx.storage,
-      this.guildMemoryProvider,
-    );
-
-    const runtimeContext = turn ? await this.createDiscordTurnRuntimeContext(turn) : undefined;
-
-    if (turn) {
-      this.startArtifactSummaries(turn);
+  private async preparePiTurn(id: string) {
+    const record = await this.discordDeliveries.getDelivery(id);
+    if (record?.type !== "chat" || isTerminalDelivery(record)) {
+      return undefined;
     }
-
-    const tools = await this.createDiscordThinkTools(
-      turn,
-      progress,
-      runtimeContext?.recentChannelBeforeMessageId,
-      runtimeContext?.discordBotUserId,
-    );
-
+    const turn = record.request;
+    const progress = await this.getOrCreateProgressReporter(id);
+    if (record.status === "running") {
+      await this.discordDeliveries.markRecovering(id);
+    } else {
+      await this.discordDeliveries.markRunning(id);
+    }
+    await progress?.report({ type: "phase", label: "Reading channel context" });
+    const [guildMemory, runtime] = await Promise.all([
+      turn.guildId ? this.guildMemoryProvider.get() : Promise.resolve(null),
+      this.createDiscordTurnRuntimeContext(turn),
+    ]);
+    this.startArtifactSummaries(turn);
     return {
-      system: createDiscordThinkSystemPrompt(sessionContext, runtimeContext?.text),
-      messages: inlineDataUrls(
-        turn
-          ? await addCurrentTurnImagesToModelMessages(ctx.messages, turn, {
-              artifactBucket: this.env.ARTIFACTS_BUCKET,
-            })
-          : ctx.messages,
+      prompt: createDiscordSystemPrompt(guildMemory ?? "", runtime.text),
+      request: turn,
+      tools: this.createDiscordPiTools(
+        turn,
+        progress,
+        runtime.recentChannelBeforeMessageId,
+        runtime.discordBotUserId,
       ),
-      tools,
-      maxSteps: this.maxSteps,
-      maxRetries:
-        turn?.trigger === "scheduled_channel_task" ? SCHEDULED_CHAT_MAX_RETRIES : undefined,
-      sendReasoning: false,
-      providerOptions: REPLY_PROVIDER_OPTIONS,
     };
   }
 
-  override async beforeStep(ctx: PrepareStepContext) {
-    const isFinalStep = ctx.stepNumber === this.maxSteps - 1;
-    const progress = await this.getActiveProgressReporter();
+  private async reportPiStep(id: string, step: number) {
+    const progress = await this.getOrCreateProgressReporter(id);
     await progress?.report({
       type: "phase",
-      label: isFinalStep
-        ? "Preparing final response"
-        : ctx.stepNumber === 0
-          ? "Thinking through the request"
-          : "Reviewing tool results",
+      label:
+        step >= this.maxSteps - 1
+          ? "Preparing final response"
+          : step === 0
+            ? "Thinking through the request"
+            : "Reviewing tool results",
     });
+  }
 
-    // Reserve the last model call for a user-facing answer instead of letting
-    // another tool call consume the turn's final step.
-    if (isFinalStep) {
-      return { activeTools: [] };
+  private observePiTurn(id: string) {
+    const existing = this.turnDeliveries.get(id);
+    if (existing) {
+      return existing;
     }
+    const delivery = this.deliverPiAnswer(id).finally(() => this.turnDeliveries.delete(id));
+    this.turnDeliveries.set(id, delivery);
+    return delivery;
   }
 
-  override async onStepFinish(ctx: StepContext) {
-    const usage = ctx.usage;
-    logInfo("Think turn step finished", {
-      agentName: this.name,
-      finishReason: ctx.finishReason,
-      inputTokens: usage?.inputTokens,
-      outputTokens: usage?.outputTokens,
-      reasoningTokens: usage?.outputTokenDetails.reasoningTokens,
-      totalTokens: usage?.totalTokens,
-    });
-  }
-
-  override async onChatRecovery(ctx: ChatRecoveryContext): Promise<ChatRecoveryOptions> {
-    logWarn("Think chat recovery started", {
-      agentName: this.name,
-      incidentId: ctx.incidentId,
-      requestId: ctx.requestId,
-      recoveryRootRequestId: ctx.recoveryRootRequestId,
-      attempt: ctx.attempt,
-      maxAttempts: ctx.maxAttempts,
-      recoveryKind: ctx.recoveryKind,
-      streamId: ctx.streamId,
-      partialTextLength: ctx.partialText.length,
-      createdAt: new Date(ctx.createdAt).toISOString(),
-    });
-
-    try {
-      await this.discordDeliveries.markRecovering(ctx.recoveryRootRequestId);
-      await this.reportDiscordRecoveryProgress(ctx.recoveryRootRequestId, {
-        type: "phase",
-        label: "Recovering interrupted work",
-      });
-    } catch (error) {
-      logWarn("Discord recovery status update failed", {
-        agentName: this.name,
-        recoveryRootRequestId: ctx.recoveryRootRequestId,
-        error: getErrorMessage(error),
-      });
-    }
-
-    return {};
-  }
-
-  override async onChatResponse(result: ChatResponseResult) {
-    let record = await this.getDiscordDeliveryForChatResponse(result);
-
-    if (!record || isTerminalDelivery(record)) {
+  private async deliverPiAnswer(id: string) {
+    const record = await this.discordDeliveries.getDelivery(id);
+    if (record?.type !== "chat" || isTerminalDelivery(record)) {
       return;
     }
-
-    if (result.status !== "completed") {
-      this.artifactSummaryPromises.delete(getDeliveryCorrelationId(record));
-
-      if (record.type !== "chat") {
-        return;
-      }
-      await this.startDiscordResponseDelivery(
-        record,
-        createFailedDiscordDeliveryFiberSnapshot(
-          record,
-          result.error ?? `Think turn ended with status ${result.status}.`,
-        ),
-      );
-
-      return;
-    }
-
+    const result = await this.turns.waitForAnswer(id);
+    const updated = await this.applyArtifactSummaries(record);
+    const snapshot =
+      "error" in result
+        ? createFailedDiscordDeliveryFiberSnapshot(
+            updated,
+            result.error,
+            CHAT_RECOVERY_TERMINAL_MESSAGE,
+          )
+        : createDiscordDeliveryFiberSnapshot(updated, result);
     try {
-      if (record.type !== "chat") {
-        return;
-      }
-      record = await this.applyArtifactSummaries(record);
-      await this.startDiscordResponseDelivery(
-        record,
-        createDiscordDeliveryFiberSnapshot(record, result),
-      );
+      await this.startDiscordResponseDelivery(updated, snapshot);
     } finally {
-      this.progressReporters.delete(getDeliveryCorrelationId(record));
-      this.artifactSummaryPromises.delete(getDeliveryCorrelationId(record));
-      await this.housekeeping();
+      this.progressReporters.delete(id);
+      this.artifactSummaryPromises.delete(id);
     }
-  }
-
-  override async onSubmissionStatus(submission: ThinkSubmissionInspection) {
-    const record = await this.discordDeliveries.getDelivery(submission.submissionId);
-
-    if (!record || isTerminalDelivery(record)) {
-      return;
-    }
-
-    if (submission.status === "running") {
-      await this.discordDeliveries.markRunning(getDeliveryCorrelationId(record));
-
-      return;
-    }
-
-    if (submission.status === "completed") {
-      const deliveryFiber = await this.inspectFiberByKey(
-        getDiscordDeliveryFiberName(getDeliveryCorrelationId(record)),
-      );
-
-      if (
-        deliveryFiber?.status === "pending" ||
-        deliveryFiber?.status === "running" ||
-        deliveryFiber?.status === "interrupted"
-      ) {
-        return;
-      }
-
-      const deliveryRecord =
-        record.type === "chat" ? await this.applyArtifactSummaries(record) : record;
-
-      if (deliveryRecord.type !== "chat") {
-        return;
-      }
-      await this.startDiscordResponseDelivery(
-        deliveryRecord,
-        createCompletedDiscordDeliveryFiberSnapshot(deliveryRecord),
-      );
-
-      return;
-    }
-
-    if (
-      submission.status === "error" ||
-      submission.status === "aborted" ||
-      submission.status === "skipped"
-    ) {
-      const error = submission.error ?? `Think submission ended with status ${submission.status}.`;
-
-      if (record.type !== "chat") {
-        return;
-      }
-      await this.startDiscordResponseDelivery(
-        record,
-        createFailedDiscordDeliveryFiberSnapshot(
-          record,
-          error,
-          error === CHAT_RECOVERY_TERMINAL_MESSAGE ? error : undefined,
-        ),
-      );
-    }
-  }
-
-  override onChatError(error: unknown) {
-    logError("Think chat turn failed", error, {
-      agentName: this.name,
-    });
-
-    return super.onChatError(error);
   }
 
   override async onFiberRecovered(ctx: FiberRecoveryContext): Promise<void | FiberRecoveryResult> {
+    if (ctx.name.startsWith(PI_DELIVERY_FIBER_PREFIX)) {
+      const id = ctx.name.slice(PI_DELIVERY_FIBER_PREFIX.length);
+      // Restart the observer without holding Lifecycle startup open during model recovery.
+      await this.startPiDeliveryObserver(id, `${ctx.name}:after:${ctx.id}`);
+      return { status: "completed" };
+    }
     const deliveryCorrelationId = getDiscordDeliveryFiberCorrelationId(ctx.name);
 
     if (deliveryCorrelationId) {
@@ -594,111 +361,15 @@ export class ChatAgent extends Think<Env> {
     }
     const correlationId = getDeliveryCorrelationId(record);
 
-    if (!result.created) {
-      const existingSubmission = await this.inspectSubmission(correlationId);
-
-      if (existingSubmission) {
-        if (existingSubmission.status === "pending") {
-          await this.submitDiscordChatDelivery(record);
-        }
-
-        return;
-      }
-
-      logWarn("Repairing pending Discord delivery without Think submission", {
-        sequence: record.sequence,
-        ...getDeliveryLogContext(record),
-        deliveryType: record.type,
-        responseTargetType: record.responseTarget.type,
-      });
-    }
-
-    const progress = createDiscordProgressReporter(record.responseTarget, {
-      createdAt: record.createdAt,
-      correlationId,
-      sequence: record.sequence,
-    });
-
-    if (progress && !this.progressReporters.has(correlationId)) {
-      this.progressReporters.set(correlationId, progress);
-    }
-
     try {
       await this.submitDiscordChatDelivery(record);
-    } catch (initialError) {
-      try {
-        const retry = await this.submitDiscordChatDelivery(record);
-        logWarn("Recovered Discord Think submission with idempotent retry", {
-          sequence: record.sequence,
-          ...getDeliveryLogContext(record),
-          deliveryType: record.type,
-          submissionStatus: retry.status,
-          submissionAccepted: retry.accepted,
-          initialError: getErrorMessage(initialError),
-        });
-
-        return;
-      } catch (retryError) {
-        let inspectionCompleted = false;
-        let persistedSubmission: ThinkSubmissionInspection | null = null;
-
-        try {
-          persistedSubmission = await this.inspectSubmission(correlationId);
-          inspectionCompleted = true;
-        } catch (inspectionError) {
-          logWarn("Discord Think submission inspection failed after enqueue error", {
-            sequence: record.sequence,
-            ...getDeliveryLogContext(record),
-            deliveryType: record.type,
-            initialError: getErrorMessage(initialError),
-            retryError: getErrorMessage(retryError),
-            inspectionError: getErrorMessage(inspectionError),
-          });
-        }
-
-        if (persistedSubmission) {
-          logWarn("Preserved Discord delivery after Think submission enqueue error", {
-            sequence: record.sequence,
-            ...getDeliveryLogContext(record),
-            deliveryType: record.type,
-            submissionStatus: persistedSubmission.status,
-            initialError: getErrorMessage(initialError),
-            retryError: getErrorMessage(retryError),
-          });
-
-          return;
-        }
-
-        if (result.created && inspectionCompleted) {
-          await this.discordDeliveries.deleteCreatedDelivery(record);
-        } else if (!inspectionCompleted) {
-          logWarn("Preserving Discord delivery because Think acceptance is uncertain", {
-            sequence: record.sequence,
-            ...getDeliveryLogContext(record),
-            deliveryType: record.type,
-          });
-        }
-
-        this.progressReporters.delete(correlationId);
-
-        const context = {
-          sequence: record.sequence,
-          ...getDeliveryLogContext(record),
-          deliveryType: record.type,
-          initialError: getErrorMessage(initialError),
-        };
-
-        if (isPlatformTransientError(retryError)) {
-          logWarn("Discord Think submission hit transient platform error", {
-            ...context,
-            error: getErrorMessage(retryError),
-          });
-        } else {
-          logError("Discord Think submission failed", retryError, context);
-        }
-
-        throw retryError;
-      }
+    } catch (error) {
+      // The delivery row is the durable source for admission repair after a restart.
+      logWarn("Discord Pi submission could not be confirmed", {
+        correlationId,
+        error: getErrorMessage(error),
+      });
+      throw error;
     }
   }
 
@@ -781,7 +452,7 @@ export class ChatAgent extends Think<Env> {
       channelContextReflectionFiber,
     ] = await Promise.all([
       this.discordDeliveries.getDelivery(correlationId),
-      this.inspectSubmission(correlationId),
+      this.turns.inspect(correlationId),
       this.inspectFiberByKey(getDiscordDeliveryFiberName(correlationId)),
       this.memoryReflections.get(correlationId),
       this.inspectFiberByKey(getGuildMemoryReflectionFiberName(correlationId)),
@@ -790,7 +461,7 @@ export class ChatAgent extends Think<Env> {
 
     return {
       delivery: delivery ? createDebugDeliveryStatus(delivery) : null,
-      submission: submission ? createDebugSubmissionStatus(submission) : null,
+      submission,
       deliveryFiber: deliveryFiber ? createDebugFiberStatus(deliveryFiber) : null,
       memoryReflection: createDebugMemoryReflectionStatus(memoryReflection, memoryReflectionFiber),
       channelContextReflection: channelContextReflectionFiber
@@ -867,7 +538,6 @@ export class ChatAgent extends Think<Env> {
         completedDeliveryRecords,
         staleDebugResults,
         staleComponentPrompts,
-        terminalSubmissions,
         memoryReflectionRecords,
         managedFiberRecords,
       ] = await Promise.all([
@@ -876,11 +546,6 @@ export class ChatAgent extends Think<Env> {
         this.discordDeliveries.pruneCompletedDeliveryRecords(),
         this.discordDeliveries.pruneStaleDebugResults(),
         this.componentPrompts.pruneStalePrompts(),
-        this.deleteSubmissions({
-          status: ["completed", "aborted", "skipped", "error"],
-          completedBefore: new Date(Date.now() - TERMINAL_SUBMISSION_RETENTION_MS),
-          limit: 100,
-        }),
         this.memoryReflections.pruneTerminalRecords(TERMINAL_SUBMISSION_RETENTION_MS),
         this.deleteFibers({
           status: ["completed", "aborted", "error"],
@@ -895,7 +560,6 @@ export class ChatAgent extends Think<Env> {
         completedDeliveryRecords > 0 ||
         staleDebugResults > 0 ||
         staleComponentPrompts > 0 ||
-        terminalSubmissions > 0 ||
         memoryReflectionRecords > 0 ||
         managedFiberRecords > 0
       ) {
@@ -906,7 +570,6 @@ export class ChatAgent extends Think<Env> {
           completedDeliveryRecords,
           staleDebugResults,
           staleComponentPrompts,
-          terminalSubmissions,
           memoryReflectionRecords,
           managedFiberRecords,
         });
@@ -919,23 +582,20 @@ export class ChatAgent extends Think<Env> {
   }
 
   private async submitDiscordChatDelivery(record: DiscordChatDeliveryRecord) {
-    const correlationId = getDeliveryCorrelationId(record);
-    const request = record.request;
+    const id = record.correlationId;
+    const message = createDiscordUserMessage(record.request);
+    await this.turns.submit(record.request, message);
+    await this.startPiDeliveryObserver(id);
+  }
 
-    return this.submitMessages([createDiscordUserMessage(request)], {
-      submissionId: correlationId,
-      idempotencyKey: correlationId,
-      metadata: {
-        source: "discord",
-        type: "chat",
-        correlationId,
-        discordInteractionId: record.discordInteractionId,
-        sequence: record.sequence,
-        guildId: request.guildId,
-        channelId: request.channelId,
-        userId: request.userId,
+  private async startPiDeliveryObserver(id: string, key = `${PI_DELIVERY_FIBER_PREFIX}${id}`) {
+    await this.startFiber(
+      `${PI_DELIVERY_FIBER_PREFIX}${id}`,
+      async () => {
+        await this.observePiTurn(id);
       },
-    });
+      { idempotencyKey: key },
+    );
   }
 
   private async startDiscordResponseDelivery(
@@ -988,17 +648,9 @@ export class ChatAgent extends Think<Env> {
       return;
     }
 
-    if (snapshot.action === "completed_without_response") {
-      if (!isTerminalDelivery(record)) {
-        await this.createDiscordDeliveryRunner().deliverCompletedSubmissionWithoutResponse(record);
-      }
-
-      return;
-    }
-
     if (!isTerminalDelivery(record)) {
       try {
-        await this.createDiscordDeliveryRunner().deliverChatResponse(record, snapshot.result);
+        await this.createDiscordDeliveryRunner().deliverChatResponse(record, snapshot.message);
       } catch (error) {
         await this.createDiscordDeliveryRunner().failDelivery(record, getErrorMessage(error));
 
@@ -1013,14 +665,14 @@ export class ChatAgent extends Think<Env> {
     }
 
     await Promise.all([
-      this.reflectGuildMemoryAfterDiscordChat(record, snapshot.result).catch((error: unknown) => {
+      this.reflectGuildMemoryAfterDiscordChat(record, snapshot.message).catch((error: unknown) => {
         logWarn("Guild memory reflection failed after Discord delivery", {
           agentName: this.name,
           ...getDeliveryLogContext(record),
           error: getErrorMessage(error),
         });
       }),
-      this.reflectChannelContextAfterDiscordChat(record, snapshot.result).catch(
+      this.reflectChannelContextAfterDiscordChat(record, snapshot.message).catch(
         (error: unknown) => {
           logWarn("Channel context reflection failed after Discord delivery", {
             agentName: this.name,
@@ -1105,88 +757,29 @@ export class ChatAgent extends Think<Env> {
         continue;
       }
       result.deliveriesInspected++;
-
       try {
-        const submission = await this.inspectSubmission(record.correlationId);
-
-        if (!submission) {
-          await this.submitDiscordChatDelivery(record);
+        const existing = await this.turns.inspect(record.correlationId);
+        await this.submitDiscordChatDelivery(record);
+        if (!existing) {
           result.missingSubmissionsRepaired++;
-          logWarn("Repaired Discord delivery without Think submission", {
-            agentName: this.name,
-            sequence: record.sequence,
-            ...getDeliveryLogContext(record),
-            responseTargetType: record.responseTarget.type,
-          });
-          continue;
         }
-
-        if (submission.status === "pending") {
-          await this.submitDiscordChatDelivery(record);
-          result.pendingSubmissionsRearmed++;
-          continue;
-        }
-
-        if (submission.status === "running") {
-          await this.discordDeliveries.markRunning(record.correlationId);
-          continue;
-        }
-
-        await this.onSubmissionStatus(submission);
-        result.terminalDeliveriesResumed++;
       } catch (error) {
         result.reconciliationFailures++;
-        logError("Discord delivery admission reconciliation failed", error, {
+        logError("Discord Pi admission reconciliation failed", error, {
           agentName: this.name,
-          sequence: record.sequence,
           ...getDeliveryLogContext(record),
-          responseTargetType: record.responseTarget.type,
         });
       }
     }
-
-    const activeSubmissions = await this.listSubmissions({
-      status: ["pending", "running"],
-      limit: DISCORD_ADMISSION_RECONCILIATION_LIMIT,
-    });
-
-    for (const submission of activeSubmissions) {
-      if (!isDiscordChatSubmission(submission)) {
-        continue;
-      }
-
-      const delivery = await this.discordDeliveries.getDelivery(submission.submissionId);
-
-      if (delivery) {
-        continue;
-      }
-
-      result.submissionsWithoutDeliveries++;
-      const metadata = sanitizeSubmissionMetadata(submission.metadata);
-      logError(
-        "Discord Think submission has no durable delivery record",
-        new Error("Cannot reconstruct a Discord response target safely."),
-        {
-          agentName: this.name,
-          correlationId: submission.submissionId,
-          submissionStatus: submission.status,
-          discordInteractionId: metadata?.discordInteractionId,
-          guildId: metadata?.guildId,
-          channelId: metadata?.channelId,
-          userId: metadata?.userId,
-        },
-      );
-    }
-
     return result;
   }
 
-  private async createDiscordThinkTools(
+  private createDiscordPiTools(
     turn: DiscordChatRequest | undefined,
-    progress: DiscordProgressReporter | undefined,
+    progress?: DiscordProgressReporter,
     recentChannelBeforeMessageId?: string,
     discordBotUserId?: string,
-  ): Promise<ToolSet> {
+  ): ToolSet {
     const tools = {
       ...createDiscordTools(this.env, {
         discordRequest: turn,
@@ -1260,7 +853,7 @@ export class ChatAgent extends Think<Env> {
     }
 
     const nextRecord = { ...record, request };
-    await this.updateMessageInHistory(createDiscordUserMessage(request));
+    await this.turns.updateHistory(createDiscordUserMessage(request));
     await this.discordDeliveries.updateChatRequest(record.correlationId, request);
 
     return nextRecord;
@@ -1271,7 +864,7 @@ export class ChatAgent extends Think<Env> {
     artifactId: string,
   ): Promise<StoredResponseArtifact | undefined> {
     // Read the delivery on every call so tools can consume artifacts persisted
-    // earlier in this turn, including after Think reconstructs tools on recovery.
+    // earlier in this turn, including after Pi reconstructs tools on recovery.
     const record = await this.discordDeliveries.getDelivery(turn.correlationId);
 
     if (
@@ -1290,7 +883,7 @@ export class ChatAgent extends Think<Env> {
       return currentArtifact;
     }
 
-    for (const message of this.messages) {
+    for await (const message of this.turns.recordedMessages()) {
       const messageTurn = getDiscordTurnFromUserMessage(message);
 
       if (
@@ -1565,13 +1158,12 @@ export class ChatAgent extends Think<Env> {
   }
 
   private async clearMessagesAndStreams() {
-    await this.clearMessages();
-    this._resumableStream.clearAll();
+    await this.turns.reset();
   }
 
   private async reflectGuildMemoryAfterDiscordChat(
     record: DiscordDeliveryRecord,
-    result: ChatResponseResult,
+    message: UIMessage,
   ) {
     if (record.type !== "chat") {
       return;
@@ -1587,7 +1179,7 @@ export class ChatAgent extends Think<Env> {
 
     const snapshot = createGuildMemoryReflectionSnapshot(
       record.request,
-      getDiscordMessageText(result.message),
+      getDiscordMessageText(message),
     );
 
     const correlationId = getDeliveryCorrelationId(record);
@@ -1633,7 +1225,7 @@ export class ChatAgent extends Think<Env> {
 
   private async reflectChannelContextAfterDiscordChat(
     record: DiscordDeliveryRecord,
-    result: ChatResponseResult,
+    message: UIMessage,
   ) {
     if (record.type !== "chat") {
       return;
@@ -1669,7 +1261,7 @@ export class ChatAgent extends Think<Env> {
 
     const snapshot = createChannelContextReflectionSnapshot({
       request: record.request,
-      assistantText: getDiscordMessageText(result.message),
+      assistantText: getDiscordMessageText(message),
       recentChannelContext: formattedLiveChannelSnapshot.text,
       lastProcessedMessageId: newestContextMessageId,
       channelContextEpoch: currentContext.epoch,
@@ -1776,20 +1368,10 @@ export class ChatAgent extends Think<Env> {
     }
   }
 
-  private requireGuildMemoryProvider() {
-    if (!this.guildMemoryProvider) {
-      this.guildMemoryProvider = new GuildMemoryProvider(this.env.GuildMemory, () =>
-        getGuildIdFromDiscordConversationName(this.name),
-      );
-    }
-
-    return this.guildMemoryProvider;
-  }
-
   private createGuildMemoryReflectionRunner() {
     return new GuildMemoryReflectionRunner({
       store: this.memoryReflections,
-      getProvider: () => this.requireGuildMemoryProvider(),
+      getProvider: () => this.guildMemoryProvider,
       createModel: (snapshot) => {
         const request = requireCompletedTurnMemoryRequest(snapshot);
 
@@ -1817,22 +1399,6 @@ export class ChatAgent extends Think<Env> {
     });
   }
 
-  private async handleChatRecoveryExhausted(ctx: ChatRecoveryExhaustedContext) {
-    logWarn("Think chat recovery exhausted", {
-      agentName: this.name,
-      incidentId: ctx.incidentId,
-      requestId: ctx.requestId,
-      recoveryRootRequestId: ctx.recoveryRootRequestId,
-      attempt: ctx.attempt,
-      maxAttempts: ctx.maxAttempts,
-      recoveryKind: ctx.recoveryKind,
-      streamId: ctx.streamId,
-      reason: ctx.reason,
-      partialTextLength: ctx.partialText.length,
-      createdAt: new Date(ctx.createdAt).toISOString(),
-    });
-  }
-
   private createDiscordDeliveryRunner() {
     return new DiscordDeliveryRunner({
       env: this.env,
@@ -1840,11 +1406,11 @@ export class ChatAgent extends Think<Env> {
       deliveries: this.discordDeliveries,
       componentPrompts: this.componentPrompts,
       updateMessageInHistory: async (message) => {
-        await this.updateMessageInHistory(message);
+        await this.turns.updateHistory(message);
       },
       resetSession: () =>
         clearDiscordSession({
-          getPathLength: () => this.session.getPathLength(),
+          getPathLength: async () => (await this.turns.history()).length,
           clearMessages: () => this.clearMessagesAndStreams(),
           clearWorkspace: () => this.clearWorkspace(),
           clearChannelContext: () => this.channelContext.reset(),
@@ -1855,12 +1421,6 @@ export class ChatAgent extends Think<Env> {
       },
       afterReset: () => this.housekeeping(),
     });
-  }
-
-  private async getActiveProgressReporter() {
-    const turn = this.getLatestDiscordTurn();
-
-    return turn ? this.getOrCreateProgressReporter(turn.correlationId) : undefined;
   }
 
   private async getOrCreateProgressReporter(correlationId: string) {
@@ -1895,83 +1455,18 @@ export class ChatAgent extends Think<Env> {
 
     return reporter;
   }
-
-  private async reportDiscordRecoveryProgress(
-    correlationId: string,
-    event: Parameters<DiscordProgressReporter["report"]>[0],
-  ) {
-    const reporter = await this.getOrCreateProgressReporter(correlationId);
-    await reporter?.report(event);
-  }
-
-  private async getDiscordDeliveryForChatResponse(result: ChatResponseResult) {
-    const directRecord = await this.discordDeliveries.getDelivery(result.requestId);
-
-    if (directRecord || !result.continuation) {
-      return directRecord;
-    }
-
-    // Think gives a recovered continuation a new request ID. The Discord
-    // delivery remains keyed by the stable correlation/recovery-root ID stored
-    // on the originating user turn.
-    const turn = this.getLatestDiscordTurn();
-
-    if (!turn) {
-      return undefined;
-    }
-
-    const recoveryRecord = await this.discordDeliveries.getDelivery(turn.correlationId);
-
-    if (
-      recoveryRecord?.type !== "chat" ||
-      isTerminalDelivery(recoveryRecord) ||
-      recoveryRecord.lifecycle?.state !== "recovering"
-    ) {
-      return undefined;
-    }
-
-    logInfo("Resolved recovered Discord delivery", {
-      agentName: this.name,
-      requestId: result.requestId,
-      correlationId: turn.correlationId,
-      discordInteractionId: recoveryRecord.discordInteractionId,
-    });
-
-    return recoveryRecord;
-  }
-
-  private getLatestDiscordTurn(): DiscordChatRequest | undefined {
-    for (let index = this.messages.length - 1; index >= 0; index--) {
-      const turn = getDiscordTurnFromUserMessage(this.messages[index]);
-
-      if (turn) {
-        return turn;
-      }
-    }
-
-    return undefined;
-  }
 }
 
 function createEmptyDiscordAdmissionReconciliationResult(): DiscordAdmissionReconciliationResult {
   return {
     deliveriesInspected: 0,
     missingSubmissionsRepaired: 0,
-    pendingSubmissionsRearmed: 0,
-    terminalDeliveriesResumed: 0,
-    submissionsWithoutDeliveries: 0,
     reconciliationFailures: 0,
   };
 }
 
 function hasDiscordAdmissionReconciliationChanges(result: DiscordAdmissionReconciliationResult) {
-  return (
-    result.missingSubmissionsRepaired > 0 ||
-    result.pendingSubmissionsRearmed > 0 ||
-    result.terminalDeliveriesResumed > 0 ||
-    result.submissionsWithoutDeliveries > 0 ||
-    result.reconciliationFailures > 0
-  );
+  return result.missingSubmissionsRepaired > 0 || result.reconciliationFailures > 0;
 }
 
 function createEmptyDiscordComponentContinuationReconciliationResult(): DiscordComponentContinuationReconciliationResult {
@@ -1986,10 +1481,6 @@ function hasDiscordComponentContinuationReconciliationChanges(
   result: DiscordComponentContinuationReconciliationResult,
 ) {
   return result.continuationsSubmitted > 0 || result.continuationFailures > 0;
-}
-
-function isDiscordChatSubmission(submission: ThinkSubmissionInspection) {
-  return submission.metadata?.source === "discord" && submission.metadata?.type === "chat";
 }
 
 function createDebugDeliveryStatus(record: DiscordDeliveryRecord) {
@@ -2078,20 +1569,6 @@ function getScheduledChannelTaskExecutionTime(schedule: ScheduledChannelTaskExec
 
 function sanitizeCorrelationIdFragment(value: string | number) {
   return String(value).replaceAll(/[^A-Za-z0-9_.:-]/g, "_");
-}
-
-function createDebugSubmissionStatus(submission: ThinkSubmissionInspection) {
-  return {
-    submissionId: submission.submissionId,
-    idempotencyKey: submission.idempotencyKey,
-    requestId: submission.requestId,
-    status: submission.status,
-    error: submission.error,
-    metadata: sanitizeSubmissionMetadata(submission.metadata),
-    createdAt: toIsoTimestamp(submission.createdAt),
-    startedAt: toOptionalIsoTimestamp(submission.startedAt),
-    completedAt: toOptionalIsoTimestamp(submission.completedAt),
-  };
 }
 
 function createDebugMemoryReflectionStatus(

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
+import { getGuildMemoryObject } from "../src/memory";
 
 type WorkerFetch = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
@@ -23,9 +25,19 @@ const user = {
 } as const;
 
 describe("debug AI integration", () => {
-  it("runs a debug chat through the durable Agent path", async () => {
+  it("reads existing guild memory through the durable Agent path", async () => {
     const correlationId = `debug-ai-integration-${crypto.randomUUID()}`;
     const resetCorrelationId = `${correlationId}-reset`;
+    const memory = getGuildMemoryObject(env.GuildMemory, surface.guildId);
+    const { epoch } = await memory.getMemoryCatalog();
+    const phrase = "copper comet handshake";
+    const content = `The build verification phrase is "${phrase}".`;
+    await memory.commitMemoryChanges({
+      correlationId: `${correlationId}-memory`,
+      baseEpoch: epoch,
+      source: "ambient_channel",
+      mutations: [{ type: "add", kind: "guild", content, subjectUserIds: [] }],
+    });
 
     const health = await requestJson("GET", "/");
     expect(health.status).toBe(200);
@@ -51,7 +63,7 @@ describe("debug AI integration", () => {
       surface,
       user,
       correlationId,
-      text: "Integration health check. Reply with exactly: integration ok. No tools are needed.",
+      text: "What is the build verification phrase in guild memory? Reply with the phrase alone. No tools are needed.",
     });
 
     expect(chat.status).toBe(200);
@@ -63,7 +75,7 @@ describe("debug AI integration", () => {
 
     const chatResponse = expectString(chat.body.response, "chat response");
     expect(chatResponse.length).toBeGreaterThan(0);
-    expect(chatResponse.toLowerCase()).toContain("integration ok");
+    expect(chatResponse.toLowerCase()).toContain(phrase);
 
     const chatStatus = await waitForDebugStatus(correlationId, (status) => {
       const delivery = getOptionalRecord(status, "delivery");
@@ -129,6 +141,9 @@ describe("debug AI integration", () => {
     });
     expect(resetStatus.submission).toBeNull();
     expect(resetStatus.memoryReflection).toBeNull();
+    expect((await memory.getMemoryCatalog()).records).toContainEqual(
+      expect.objectContaining({ content }),
+    );
   });
 });
 

@@ -9,7 +9,8 @@ export default defineConfig(({ mode }) => {
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
     exports: {
-      ChatAgent: exports.durableObject({ storage: "sqlite" }),
+      ChatAgent: exports.durableObject({ state: "deleted" }),
+      DiscordChannelAgent: exports.durableObject({ storage: "sqlite" }),
       GuildMemoryObject: exports.durableObject({ storage: "sqlite" }),
       GuildMemoryObserverAgent: exports.durableObject({ storage: "sqlite" }),
       DiscordRestDispatcher: exports.durableObject({ storage: "sqlite" }),
@@ -42,9 +43,9 @@ export default defineConfig(({ mode }) => {
         ARTIFACTS_BUCKET: bindings.r2({
           name: "sturm-artifacts",
         }),
-        ChatAgent: bindings.durableObject<typeof workerDefinition, "ChatAgent">({
+        ChatAgent: bindings.durableObject<typeof workerDefinition, "DiscordChannelAgent">({
           worker: workerDefinition,
-          exportName: "ChatAgent",
+          exportName: "DiscordChannelAgent",
         }),
         GuildMemory: bindings.durableObject<typeof workerDefinition, "GuildMemoryObject">({
           worker: workerDefinition,

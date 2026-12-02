@@ -1,8 +1,5 @@
 import type { GuildMemoryRecord } from "./memory";
 
-// Increment whenever formatGuildMemoryContext changes its model-facing contract.
-export const GUILD_MEMORY_CONTEXT_FORMAT_REVISION = 2;
-
 export function formatGuildMemoryContext(records: Array<GuildMemoryRecord>) {
   const sections = [
     formatRecordGroup(

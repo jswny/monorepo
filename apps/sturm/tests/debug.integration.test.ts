@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
+import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
+import { DiscordDeliveryStore } from "../src/discord/delivery";
+import { executeDiscordToolWrite } from "../src/discord/tool-writes";
+import { getGuildMemoryObject } from "../src/memory";
 
 type WorkerFetch = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
@@ -10,6 +14,7 @@ const jsonRecord = z.looseObject({});
 type JsonRecord = z.infer<typeof jsonRecord>;
 
 const worker = exports.default as WorkerFetch;
+const unexpectedWrite = () => Promise.reject(new Error("The write must not run again"));
 
 const surface = {
   type: "guild_channel",
@@ -18,6 +23,71 @@ const surface = {
 } as const;
 
 describe("debug integration", () => {
+  it("reuses completed Discord writes and refuses to repeat uncertain writes", async () => {
+    const id = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
+    const intent = {
+      correlationId: id,
+      name: "setNicknamePostfix",
+      input: { userId: "synthetic-user", postfix: "fixture" },
+    };
+    const interrupted = { ...intent, correlationId: `${id}-interrupted` };
+
+    await runInDurableObject(agent, async (_instance, state) => {
+      await executeDiscordToolWrite(state.storage, intent, async () => "Discord accepted");
+      await expect(
+        executeDiscordToolWrite(state.storage, interrupted, async () => {
+          throw new Error("Lost Discord response");
+        }),
+      ).rejects.toThrow("Lost Discord response");
+    });
+
+    await runInDurableObject(agent, async (_instance, state) => {
+      expect(
+        await executeDiscordToolWrite(
+          state.storage,
+          { ...intent, input: { postfix: "fixture", userId: "synthetic-user" } },
+          unexpectedWrite,
+        ),
+      ).toEqual({ output: [{ type: "text", text: "Discord accepted" }] });
+      expect(
+        await executeDiscordToolWrite(state.storage, interrupted, unexpectedWrite),
+      ).toMatchObject({
+        isError: true,
+        output: [{ type: "text", text: expect.stringContaining("may have already happened") }],
+      });
+    });
+  });
+
+  it("starts with a fresh channel transcript and reads existing guild memory", async () => {
+    const guildId = `test-guild-${crypto.randomUUID()}`;
+    const channelId = "test-channel";
+    const memory = getGuildMemoryObject(env.GuildMemory, guildId);
+    const { epoch } = await memory.getMemoryCatalog();
+    const content = "The guild mascot is a small orange fox.";
+    const correlationId = crypto.randomUUID();
+    await memory.commitMemoryChanges({
+      correlationId: `${correlationId}-memory`,
+      baseEpoch: epoch,
+      source: "ambient_channel",
+      mutations: [{ type: "add", kind: "guild", content, subjectUserIds: [] }],
+    });
+
+    const agent = env.ChatAgent.getByName(`discord:guild:${guildId}:channel:${channelId}`);
+    await runInDurableObject(agent, async (instance, state) => {
+      expect(await instance["turns"].history()).toEqual([]);
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      await deliveries.create({
+        request: { correlationId, guildId, channelId, text: "What is the guild mascot?" },
+        responseTarget: { type: "debug", id: correlationId },
+      });
+      const turn = await instance["preparePiTurn"](correlationId);
+      expect(turn?.prompt).toContain(content);
+    });
+
+    expect((await memory.getMemoryCatalog()).records).toMatchObject([{ content }]);
+  });
+
   it("handles malformed and oversized HTTP requests safely", async () => {
     const methodNotAllowed = await requestJson("GET", "/debug/status");
     expect(methodNotAllowed.status).toBe(405);

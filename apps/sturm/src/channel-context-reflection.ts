@@ -1,5 +1,5 @@
 import { isDiscordChatRequest } from "./guild-memory-reflection-evidence-snapshot";
-import type { FiberContext } from "@cloudflare/think";
+import type { FiberContext } from "agents";
 import { generateText, tool } from "ai";
 import type { LanguageModel } from "ai";
 import { z } from "zod";

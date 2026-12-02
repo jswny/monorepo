@@ -1,0 +1,478 @@
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import type { Message, UserMessage } from "@earendil-works/pi-ai";
+import {
+  createRegistry,
+  defineTask,
+  GenerationTask,
+  Harness,
+  hook,
+  hookTask,
+  LiveDoc,
+  ResetEntry,
+  ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-durable";
+import type {
+  Cursor,
+  EntryRecord,
+  ToolExecutionApi,
+  ToolExecutionResult,
+} from "@earendil-works/pi-durable";
+import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { PiHarness } from "agents/harness/pi";
+import { createAI } from "agents/models/pi-ai";
+import { asSchema } from "ai";
+import type { ToolSet, UIMessage } from "ai";
+import { z } from "zod";
+import { getCurrentTurnImageParts } from "./discord/current-turn-images";
+import { executeDiscordToolWrite } from "./discord/tool-writes";
+import { discordHistoryMessage, getDiscordMessageText } from "./discord/turn";
+import type { DiscordChatRequest } from "./discord/types";
+import {
+  CHAT_AI_GATEWAY_FLOWS,
+  CHAT_AI_GATEWAY_ID,
+  CHAT_MODEL,
+  createChatAiGatewayMetadata,
+  CHAT_STREAM_STALL_TIMEOUT_MS,
+  COMPACTION_TAIL_TOKEN_BUDGET,
+  REPLY_CHAT_BASE_TIMEOUT_MS,
+  COMPACTION_TOKEN_THRESHOLD,
+  SCHEDULED_CHAT_MAX_RETRIES,
+} from "./model";
+import { stripModelThinkingTraces } from "./model-output";
+
+export const STURM_MAX_STEPS = 10;
+const TURN_ENTRY = "sturm.discord";
+const HISTORY_ENTRY = "sturm.history";
+const turnEntryData = z.object({ correlationId: z.string(), message: z.unknown().optional() });
+
+const guardedTools = new Set([
+  "askUserToConfirm",
+  "askUserToSelect",
+  "clearNicknamePostfix",
+  "setNicknamePostfix",
+  "muteGuildMember",
+  "unmuteGuildMember",
+  "createGuildEmojiFromArtifact",
+  "createGuildStickerFromArtifact",
+  "scheduleChannelTask",
+  "updateScheduledChannelTask",
+  "cancelScheduledChannelTask",
+]);
+
+export type SturmSubmission = {
+  submissionId: string;
+  idempotencyKey: string;
+  status: "pending" | "running" | "completed" | "error" | "aborted";
+  error?: string;
+};
+
+type TurnContext = { prompt: string; tools: ToolSet; request: DiscordChatRequest };
+type PiTurnHost = {
+  env: Env;
+  storage: DurableObjectStorage;
+  definitions: () => ToolSet;
+  prepare: (correlationId: string) => Promise<TurnContext | undefined>;
+  affinity: () => string | undefined;
+  step: (correlationId: string, step: number) => Promise<void>;
+  deliver: (correlationId: string) => Promise<void>;
+};
+
+export class PiTurns {
+  readonly harness: PiHarness;
+  private storage?: SqliteStorage;
+  private prepared?: { id: string; turn: Promise<TurnContext | undefined> };
+
+  constructor(private readonly host: PiTurnHost) {
+    this.harness = new PiHarness({
+      defaults: {
+        model: { provider: "cloudflare", id: `openai/${CHAT_MODEL}` },
+        thinkingLevel: "medium",
+        maxTurns: STURM_MAX_STEPS,
+      },
+      harness: async ({ storage, context, onWake }) => {
+        this.storage = storage;
+        let request: DiscordChatRequest | undefined;
+        const ai = createAI({
+          binding: host.env.AI,
+          id: CHAT_AI_GATEWAY_ID,
+          requestTimeoutMs: REPLY_CHAT_BASE_TIMEOUT_MS,
+        });
+        const replyModel = ai(`openai/${CHAT_MODEL}`, {
+          streamIdleTimeoutMs: CHAT_STREAM_STALL_TIMEOUT_MS,
+        });
+        const models = createModels();
+        models.setProvider({
+          ...ai.provider,
+          streamSimple: (model, prompt, options) => {
+            // The generation path supplies a payload hook. Pi's summarizer uses the same
+            // provider independently of the active Discord turn.
+            const reply = options?.onPayload !== undefined;
+            return ai.provider.streamSimple(
+              model.id === replyModel.id ? replyModel : model,
+              prompt,
+              {
+                ...options,
+                reasoning: reply ? options?.reasoning : "low",
+                sessionId: host.affinity() ?? options?.sessionId,
+                metadata: createChatAiGatewayMetadata(
+                  reply ? CHAT_AI_GATEWAY_FLOWS.reply : CHAT_AI_GATEWAY_FLOWS.compaction,
+                  reply ? (request ?? {}) : {},
+                ),
+              },
+            );
+          },
+        });
+        const registry = createRegistry();
+        const deliver = defineTask<{ id: string }, { phase: "deliver" }, null>({
+          name: "sturm.deliver",
+          version: 1,
+          initial: () => ({ phase: "deliver" }),
+          abort: (_task, runtime, context) =>
+            runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+          phases: {
+            deliver: async (task, runtime, context) => {
+              await host.deliver(task.input.id);
+              await runtime.commit(
+                () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
+                context,
+              );
+            },
+          },
+        });
+        const tools = await Promise.all(
+          Object.entries(host.definitions()).map(async ([name, definition]) => ({
+            name,
+            description: typeof definition.description === "string" ? definition.description : name,
+            parameters: await asSchema(definition.inputSchema).jsonSchema,
+            replay: "unsafe" as const,
+            executionMode: "sequential" as const,
+            execute: (args: unknown, api: ToolExecutionApi, context: Context) =>
+              this.runTool(name, args, api, context),
+          })),
+        );
+        registry.install({
+          name: "sturm",
+          tools,
+          tasks: [deliver],
+          hooks: [
+            hook(GenerationTask, {
+              beforeRequest: async ({ messages }, api, context) => {
+                const live = await api.snapshot(LiveDoc, api.conversationId, context);
+                const { first, turns } = live?.run ?? {};
+                const id =
+                  first === undefined
+                    ? undefined
+                    : readCorrelation(await api.entry(first, context));
+                if (!id || turns === undefined) {
+                  throw new Error("Sturm turn is missing its Discord delivery identity.");
+                }
+                const turn = await this.prepare(id);
+                if (!turn) {
+                  throw new Error("Sturm turn is missing its Discord delivery context.");
+                }
+                request = turn.request;
+                await host.step(id, turns);
+                return { messages: await this.modelMessages(messages, turn) };
+              },
+              beforeProviderRequest: async ({ model, payload }, api, context) => {
+                if (model.api !== "openai-responses") {
+                  return;
+                }
+                const request = z.record(z.string(), z.unknown()).safeParse(payload);
+                if (!request.success) {
+                  return;
+                }
+                const live = await api.snapshot(LiveDoc, api.conversationId, context);
+                const next = { ...request.data, text: { verbosity: "low" } };
+                return {
+                  payload:
+                    (live?.run?.turns ?? 0) >= STURM_MAX_STEPS - 1
+                      ? { ...next, tools: [], tool_choice: "none" }
+                      : next,
+                };
+              },
+              afterResponse: (message) => {
+                message.content = message.content.map((part) =>
+                  part.type === "text"
+                    ? { ...part, text: stripModelThinkingTraces(part.text) }
+                    : part,
+                );
+              },
+              afterRun: async ({ first }, api, context) => {
+                const id = readCorrelation(await api.entry(first, context));
+                if (id) {
+                  return { tasks: [hookTask(deliver, { id })] };
+                }
+              },
+            }),
+          ],
+        });
+        return Harness.open(
+          storage,
+          {
+            models,
+            registry,
+            onWake,
+            settings: {
+              followUpMode: "one-at-a-time",
+              afterFailedRun: "continue",
+              restartLimit: 6,
+              stream: { timeoutMs: CHAT_STREAM_STALL_TIMEOUT_MS },
+              retry: { maxRetries: SCHEDULED_CHAT_MAX_RETRIES },
+              compaction: {
+                enabled: true,
+                reserveTokens: Math.max(0, replyModel.contextWindow - COMPACTION_TOKEN_THRESHOLD),
+                keepRecentTokens: COMPACTION_TAIL_TOKEN_BUDGET,
+              },
+            },
+          },
+          context,
+        );
+      },
+    });
+  }
+
+  async submit(request: DiscordChatRequest, message: UIMessage) {
+    return this.harness.submit(getDiscordMessageText(message), {
+      operationId: request.correlationId,
+      whenBusy: "followUp",
+      entry: {
+        kind: TURN_ENTRY,
+        data: toJson({
+          correlationId: request.correlationId,
+          message: request.artifacts?.length ? message : undefined,
+        }),
+      },
+    });
+  }
+
+  async inspect(id: string): Promise<SturmSubmission | null> {
+    await this.harness.pi();
+    const record = await this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG);
+    if (!record) {
+      return null;
+    }
+    const status = {
+      queued: "pending",
+      placed: "running",
+      done: "completed",
+      unanswered: record.reason === "aborted" ? "aborted" : "error",
+    } as const;
+    return {
+      submissionId: id,
+      idempotencyKey: id,
+      status: status[record.status],
+      error: record.reason,
+    };
+  }
+
+  async waitForAnswer(id: string, signal?: AbortSignal): Promise<UIMessage | { error: string }> {
+    const result = await this.harness.wait(id, { signal });
+    const record = await this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG);
+    if (result.status !== "done" && result.reason !== "turn_limit") {
+      return { error: result.reason ?? "Pi turn ended without an answer." };
+    }
+    const text = stripModelThinkingTraces(result.text ?? "");
+    const live = text
+      ? undefined
+      : await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BG);
+    const reachedWorkLimit =
+      result.reason === "turn_limit" ||
+      (live?.run?.first === record?.entry && (live?.run?.turns ?? 0) >= STURM_MAX_STEPS - 1);
+    const parts: UIMessage["parts"] = reachedWorkLimit
+      ? Array.from({ length: STURM_MAX_STEPS }, () => ({ type: "step-start" as const }))
+      : [{ type: "text", text }];
+    return {
+      id: record?.answer === undefined ? `sturm-${id}` : `pi-${record.answer}`,
+      role: "assistant",
+      metadata: { correlationId: id },
+      parts,
+    };
+  }
+
+  async history() {
+    return this.harness.messages();
+  }
+
+  async *recordedMessages() {
+    const conversation = await (await this.harness.pi()).conversation(ROOT_CONVERSATION_ID, BG);
+    if (!conversation) {
+      return;
+    }
+    let cursor: Cursor | undefined;
+    do {
+      // Compaction reduces the active prompt. Artifact lookup follows the stored
+      // transcript up to the last explicit reset.
+      const { items, next } = await conversation.entries({}, 32, cursor, BG);
+      for (const entry of items) {
+        if (ResetEntry.is(entry)) {
+          return;
+        }
+        const data =
+          entry.kind === HISTORY_ENTRY
+            ? entry.data
+            : entry.kind === TURN_ENTRY
+              ? turnEntryData.safeParse(entry.data).data?.message
+              : undefined;
+        const message = discordHistoryMessage.safeParse(data).data;
+        if (message) {
+          yield message;
+        }
+      }
+      cursor = next;
+    } while (cursor);
+  }
+
+  async updateHistory(message: UIMessage) {
+    await this.harness.root();
+    const conversation = await (await this.harness.pi()).conversation(ROOT_CONVERSATION_ID, BG);
+    if (!conversation) {
+      throw new Error("Pi conversation is unavailable.");
+    }
+    const data = toJson(message);
+    const id = z.object({ correlationId: z.string() }).safeParse(message.metadata)
+      .data?.correlationId;
+    const submission = id
+      ? await this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG)
+      : undefined;
+    const entryId = message.role === "assistant" ? submission?.answer : submission?.entry;
+    const entry =
+      entryId === undefined
+        ? undefined
+        : (await this.storage?.entry(ROOT_CONVERSATION_ID, entryId, BG))?.entry;
+    const old = entry?.model?.find((item) => item.role === message.role);
+    const text = getDiscordMessageText(message);
+    const replacement =
+      old?.role === "assistant"
+        ? { ...old, content: [{ type: "text" as const, text }] }
+        : old?.role === "user"
+          ? { ...old, content: text }
+          : undefined;
+    await conversation.submit(
+      {
+        type: "write",
+        requestId: `history:${message.id}`,
+        entry: {
+          kind: HISTORY_ENTRY,
+          data,
+          edits:
+            entry && replacement
+              ? [{ target: entry.id, action: "replace", messages: [replacement] }]
+              : undefined,
+        },
+      },
+      BG,
+    );
+  }
+
+  async reset() {
+    await this.harness.session().abort();
+    await this.harness.session().reset();
+    this.prepared = undefined;
+  }
+
+  private prepare(id: string) {
+    if (this.prepared?.id !== id) {
+      const turn = this.host.prepare(id).catch((error: unknown) => {
+        if (this.prepared?.id === id) {
+          this.prepared = undefined;
+        }
+        throw error;
+      });
+      this.prepared = { id, turn };
+    }
+    return this.prepared.turn;
+  }
+
+  private async modelMessages(
+    messages: ReadonlyArray<Message>,
+    turn: TurnContext,
+  ): Promise<Array<Message>> {
+    const index = messages.findLastIndex((item) => item.role === "user");
+    const entry = messages[index];
+    if (entry?.role !== "user") {
+      return [...messages];
+    }
+    const attachmentParts = await getCurrentTurnImageParts(turn.request, {
+      artifactBucket: this.host.env.ARTIFACTS_BUCKET,
+    });
+    const content: UserMessage["content"] =
+      typeof entry.content === "string"
+        ? [{ type: "text", text: entry.content }, ...attachmentParts]
+        : [...entry.content, ...attachmentParts];
+    const updated = messages.map((item, i) => (i === index ? { ...entry, content } : item));
+    return [{ role: "system", content: turn.prompt, timestamp: 0 }, ...updated];
+  }
+
+  private async runTool(
+    name: string,
+    args: unknown,
+    api: ToolExecutionApi,
+    context: Context,
+  ): Promise<ToolExecutionResult> {
+    const { abortSignal } = context;
+    const live = await api.snapshot(LiveDoc, api.conversationId, context);
+    const first = live?.run?.first;
+    if (first === undefined || !live?.tools?.some((slot) => slot.taskId === api.taskId)) {
+      throw new Error("Tool is outside its active Discord turn.");
+    }
+    const entry = await this.storage?.entry(api.conversationId, first, context);
+    const id = readCorrelation(entry?.entry);
+    const turn = id ? await this.prepare(id) : undefined;
+    const tool = turn?.tools[name];
+    const execute = tool?.execute;
+    if (!id || !tool || !execute) {
+      throw new Error("Tool is unavailable for this Discord turn.");
+    }
+
+    const validated = await asSchema(tool.inputSchema).validate?.(args);
+    if (validated && !validated.success) {
+      throw new Error("Invalid tool arguments.");
+    }
+    const input: unknown = validated?.success ? validated.value : args;
+    abortSignal?.throwIfAborted();
+
+    const executeForModel = async () => {
+      abortSignal?.throwIfAborted();
+      const output: unknown = await execute(input, {
+        toolCallId: api.callId,
+        messages: [],
+        abortSignal,
+        context: undefined,
+      });
+      const projected = await tool.toModelOutput?.({ toolCallId: api.callId, input, output });
+      const value =
+        projected?.type === "text"
+          ? projected.value
+          : projected?.type === "json"
+            ? projected.value
+            : output;
+      return typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+    };
+    if (guardedTools.has(name)) {
+      return executeDiscordToolWrite(
+        this.host.storage,
+        { correlationId: id, name, input },
+        executeForModel,
+      );
+    }
+    const text = await executeForModel();
+    return { output: [{ type: "text", text }] };
+  }
+}
+
+function readCorrelation(entry: EntryRecord | undefined) {
+  if (entry?.kind !== TURN_ENTRY) {
+    return undefined;
+  }
+  const result = turnEntryData.safeParse(entry.data);
+  return result.data?.correlationId;
+}
+
+function toJson(value: unknown) {
+  // UI message metadata may omit properties with undefined values. SQLite stores JSON.
+  const serialized = JSON.stringify(value);
+  return z.json().parse(JSON.parse(serialized));
+}

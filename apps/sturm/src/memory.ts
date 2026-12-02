@@ -95,14 +95,12 @@ type StoredCommitRow = {
 };
 
 export class GuildMemoryProvider {
-  private lastRead: GuildMemoryCatalog | null = null;
-
   constructor(
     private namespace: DurableObjectNamespace<GuildMemoryObject>,
     private getGuildId: () => string | undefined,
   ) {}
 
-  async get(): Promise<string | null> {
+  async get(): Promise<string> {
     const catalog = await this.getCatalog();
 
     return formatGuildMemoryContext(catalog.records);
@@ -110,20 +108,7 @@ export class GuildMemoryProvider {
 
   async getCatalog() {
     const guildId = this.requireGuildId();
-    const catalog = await this.getObject(guildId).getMemoryCatalog();
-    this.lastRead = catalog;
-
-    return catalog;
-  }
-
-  async getCurrentRevision() {
-    const guildId = this.requireGuildId();
-
-    return this.getObject(guildId).getMemoryRevision();
-  }
-
-  getLastReadRevision() {
-    return this.lastRead?.revision;
+    return this.getObject(guildId).getMemoryCatalog();
   }
 
   async commit(input: GuildMemoryCommitInput) {

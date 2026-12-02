@@ -1,4 +1,4 @@
-import type { FiberContext } from "@cloudflare/think";
+import type { FiberContext } from "agents";
 import type { LanguageModel } from "ai";
 import { getErrorMessage } from "./logging";
 import type { GuildMemoryProvider, GuildMemorySource } from "./memory";

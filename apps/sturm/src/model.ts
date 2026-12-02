@@ -55,9 +55,6 @@ type ChatAiGatewayMetadata = Record<string, string>;
 
 export const COMPACTION_TOKEN_THRESHOLD = 200_000;
 export const COMPACTION_TAIL_TOKEN_BUDGET = 64_000;
-export const CONTEXT_OVERFLOW_MAX_INPUT_TOKENS = COMPACTION_TOKEN_THRESHOLD;
-export const CONTEXT_OVERFLOW_HEADROOM = 0.9;
-
 type OpenAIProviderOptions = {
   readonly openai: {
     readonly reasoningEffort: "low" | "medium";
@@ -65,22 +62,6 @@ type OpenAIProviderOptions = {
     readonly store: false;
   };
 };
-
-export const REPLY_PROVIDER_OPTIONS = {
-  openai: {
-    reasoningEffort: "medium",
-    textVerbosity: "low",
-    store: false,
-  },
-} as const satisfies OpenAIProviderOptions;
-
-export const COMPACTION_PROVIDER_OPTIONS = {
-  openai: {
-    reasoningEffort: "low",
-    textVerbosity: "low",
-    store: false,
-  },
-} as const satisfies OpenAIProviderOptions;
 
 export const ARTIFACT_SUMMARY_PROVIDER_OPTIONS = {
   openai: {
@@ -98,11 +79,7 @@ export const MEMORY_REFLECTION_PROVIDER_OPTIONS = {
   },
 } as const satisfies OpenAIProviderOptions;
 
-export type ModelProviderOptions =
-  | typeof REPLY_PROVIDER_OPTIONS
-  | typeof ARTIFACT_SUMMARY_PROVIDER_OPTIONS
-  | typeof COMPACTION_PROVIDER_OPTIONS
-  | typeof MEMORY_REFLECTION_PROVIDER_OPTIONS;
+export type ModelProviderOptions = OpenAIProviderOptions;
 
 export function createChatModel(
   env: Pick<Env, "AI">,

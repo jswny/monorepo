@@ -1,4 +1,3 @@
-import type { ChatResponseResult } from "@cloudflare/think";
 import type { UIMessage } from "ai";
 import {
   deliverChannelMessage,
@@ -6,7 +5,7 @@ import {
   editOriginalInteractionResponse,
 } from "./api";
 import type { DiscordDeliveryStore } from "./delivery";
-import { getDeliveryCorrelationId, isTerminalDelivery } from "./delivery";
+import { getDeliveryCorrelationId } from "./delivery";
 import type { DiscordDeliveryRecord, DiscordResetDeliveryRecord } from "./delivery";
 import {
   createAssistantHistoryText,
@@ -51,7 +50,7 @@ type DiscordDeliveryFailureOptions = {
 export class DiscordDeliveryRunner {
   constructor(private options: DiscordDeliveryRunnerOptions) {}
 
-  async deliverChatResponse(record: DiscordDeliveryRecord, result: ChatResponseResult) {
+  async deliverChatResponse(record: DiscordDeliveryRecord, message: UIMessage) {
     if (record.type !== "chat") {
       return;
     }
@@ -63,8 +62,8 @@ export class DiscordDeliveryRunner {
       return;
     }
 
-    const rawText = getRawDiscordMessageText(result.message);
-    const text = getDiscordMessageText(result.message);
+    const rawText = getRawDiscordMessageText(message);
+    const text = getDiscordMessageText(message);
 
     const artifacts = await hydrateStoredResponseArtifacts(this.options.env, freshRecord.artifacts);
 
@@ -82,7 +81,7 @@ export class DiscordDeliveryRunner {
     const reachedMaxStepsWithoutText =
       text.length === 0 &&
       artifacts.length === 0 &&
-      getAssistantStepCount(result.message) >= this.options.maxSteps;
+      getAssistantStepCount(message) >= this.options.maxSteps;
 
     const responseText = reachedMaxStepsWithoutText ? MAX_STEPS_REACHED_RESPONSE : text;
 
@@ -100,7 +99,7 @@ export class DiscordDeliveryRunner {
     if (historyText !== rawText) {
       try {
         await this.options.updateMessageInHistory(
-          withAssistantText(result.message, historyText, artifacts, {
+          withAssistantText(message, historyText, artifacts, {
             preserveToolActivity: reachedMaxStepsWithoutText,
           }),
         );
@@ -131,44 +130,6 @@ export class DiscordDeliveryRunner {
 
     await this.deliverResponse(freshRecord, response);
     await this.options.deliveries.completeDelivery(freshRecord, "delivered");
-  }
-
-  async deliverCompletedSubmissionWithoutResponse(record: DiscordDeliveryRecord) {
-    if (record.type !== "chat") {
-      return;
-    }
-
-    try {
-      const correlationId = getDeliveryCorrelationId(record);
-
-      const freshRecord = (await this.options.deliveries.getDelivery(correlationId)) ?? record;
-
-      if (freshRecord.type !== "chat" || isTerminalDelivery(freshRecord)) {
-        return;
-      }
-
-      const artifacts = await hydrateStoredResponseArtifacts(
-        this.options.env,
-        freshRecord.artifacts,
-      );
-
-      if (shouldSuppressEmptyResponse(freshRecord, "", artifacts)) {
-        logInfo("Skipped empty completed Discord submission response", {
-          sequence: freshRecord.sequence,
-          ...getDeliveryLogContext(freshRecord),
-          responseTargetType: freshRecord.responseTarget.type,
-        });
-        await this.options.deliveries.completeDelivery(freshRecord, "delivered");
-
-        return;
-      }
-
-      const response = createDiscordResponseFromAssistantMessage("", artifacts);
-      await this.deliverResponse(freshRecord, response);
-      await this.options.deliveries.completeDelivery(freshRecord, "delivered");
-    } catch (error) {
-      await this.failDelivery(record, getErrorMessage(error));
-    }
   }
 
   async processReset(record: DiscordResetDeliveryRecord) {

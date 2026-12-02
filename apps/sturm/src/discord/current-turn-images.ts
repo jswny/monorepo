@@ -1,4 +1,4 @@
-import type { FilePart, ModelMessage, TextPart } from "ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { getErrorMessage, logWarn } from "../logging";
 import type { StoredResponseArtifact } from "../artifacts";
 import type { DiscordChatRequest } from "./types";
@@ -12,35 +12,28 @@ const SUPPORTED_CURRENT_TURN_IMAGE_MIME_TYPES = new Set([
   "image/gif",
 ]);
 
-type CurrentTurnImagePart = TextPart | FilePart;
+type CurrentTurnImagePart = TextContent | ImageContent;
 
 type CurrentTurnImageOptions = {
   artifactBucket?: R2Bucket;
   maxBytes?: number;
 };
 
-export async function addCurrentTurnImagesToModelMessages(
-  messages: Array<ModelMessage>,
+export async function getCurrentTurnImageParts(
   request: DiscordChatRequest,
   options: CurrentTurnImageOptions = {},
-): Promise<Array<ModelMessage>> {
+): Promise<Array<CurrentTurnImagePart>> {
   const artifacts = request.artifacts?.filter(isCurrentTurnImageArtifact);
 
   if (!artifacts?.length) {
-    return messages;
+    return [];
   }
 
-  const parts = (
+  return (
     await Promise.all(
       artifacts.map((artifact) => createCurrentTurnImagePart(artifact, request, options)),
     )
   ).filter((part) => part !== undefined);
-
-  if (parts.length === 0) {
-    return messages;
-  }
-
-  return appendPartsToLatestUserMessage(messages, parts);
 }
 
 async function createCurrentTurnImagePart(
@@ -115,10 +108,9 @@ async function createCurrentTurnImagePart(
     }
 
     return {
-      type: "file",
-      data: bytes,
-      filename: artifact.filename,
-      mediaType,
+      type: "image",
+      data: Buffer.from(bytes).toString("base64"),
+      mimeType: mediaType,
     };
   } catch (error) {
     logWarn("Discord current-turn image artifact read failed", {
@@ -137,45 +129,10 @@ async function createCurrentTurnImagePart(
   }
 }
 
-function appendPartsToLatestUserMessage(
-  messages: Array<ModelMessage>,
-  parts: Array<CurrentTurnImagePart>,
-): Array<ModelMessage> {
-  const targetIndex = findLatestUserMessageIndex(messages);
-
-  if (targetIndex < 0) {
-    return messages;
-  }
-
-  return messages.map((message, index) => {
-    if (index !== targetIndex || message.role !== "user") {
-      return message;
-    }
-
-    return {
-      ...message,
-      content:
-        typeof message.content === "string"
-          ? [{ type: "text", text: message.content }, ...parts]
-          : [...message.content, ...parts],
-    };
-  });
-}
-
-function findLatestUserMessageIndex(messages: Array<ModelMessage>) {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index].role === "user") {
-      return index;
-    }
-  }
-
-  return -1;
-}
-
 function createArtifactStatusPart(
   artifact: StoredResponseArtifact<"discord_attachment">,
   status: string,
-): TextPart {
+): TextContent {
   return {
     type: "text",
     text: [

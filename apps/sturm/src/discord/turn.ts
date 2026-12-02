@@ -15,6 +15,18 @@ import type { DiscordChatRequest, DiscordChatResponse } from "./types";
 const MAX_DISCORD_RESPONSE_ARTIFACTS = 10;
 const MAX_DISCORD_RESPONSE_ARTIFACT_BYTES = 24 * 1024 * 1024;
 
+export const discordHistoryMessage = z.object({
+  id: z.string(),
+  role: z.enum(["user", "assistant", "system"]),
+  metadata: z.unknown().optional(),
+  parts: z.array(
+    z.discriminatedUnion("type", [
+      z.object({ type: z.literal("text"), text: z.string() }),
+      z.object({ type: z.literal("step-start") }),
+    ]),
+  ),
+});
+
 const userMessageMetadata = z.object({
   source: z.unknown().optional(),
   correlationId: z.unknown().optional(),
