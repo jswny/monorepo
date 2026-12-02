@@ -4,6 +4,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import {
   createRegistry,
+  defineDocFamily,
   defineTask,
   GenerationTask,
   Harness,
@@ -16,6 +17,7 @@ import {
 import type {
   Cursor,
   EntryRecord,
+  TaskId,
   ToolExecutionApi,
   ToolExecutionResult,
 } from "@earendil-works/pi-durable";
@@ -25,6 +27,12 @@ import { createAI } from "agents/models/pi-ai";
 import { asSchema } from "ai";
 import type { ToolSet, UIMessage } from "ai";
 import { z } from "zod";
+import type { ChannelContextStore } from "./channel-context";
+import { createChannelContextReflectionTask } from "./channel-context-reflection";
+import type {
+  ChannelContextReflectionInput,
+  ChannelContextReflectionSnapshot,
+} from "./channel-context-reflection";
 import { getCurrentTurnImageParts } from "./discord/current-turn-images";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
 import { discordHistoryMessage, getDiscordMessageText } from "./discord/turn";
@@ -46,6 +54,14 @@ export const STURM_MAX_STEPS = 10;
 const TURN_ENTRY = "sturm.discord";
 const HISTORY_ENTRY = "sturm.history";
 const turnEntryData = z.object({ correlationId: z.string(), message: z.unknown().optional() });
+const channelContextReflectionReceipt = defineDocFamily<{ taskId: TaskId | null }, null>({
+  kind: "sturm.channel-context-reflection-receipt",
+  version: 1,
+  family: true,
+  scope: "session",
+  initial: () => ({ taskId: null }),
+  checkpointWhen: () => true,
+});
 
 const guardedTools = new Set([
   "askUserToConfirm",
@@ -77,14 +93,30 @@ type PiTurnHost = {
   affinity: () => string | undefined;
   step: (correlationId: string, step: number) => Promise<void>;
   deliver: (correlationId: string) => Promise<void>;
+  channelContext: ChannelContextStore;
+  loadChannelContextReflectionSnapshot: (
+    correlationId: string,
+  ) => Promise<ChannelContextReflectionSnapshot | undefined>;
 };
 
 export class PiTurns {
   readonly harness: PiHarness;
+  private readonly channelContextReflection: ReturnType<typeof createChannelContextReflectionTask>;
   private storage?: SqliteStorage;
   private prepared?: { id: string; turn: Promise<TurnContext | undefined> };
 
   constructor(private readonly host: PiTurnHost) {
+    const ai = createAI({
+      binding: host.env.AI,
+      id: CHAT_AI_GATEWAY_ID,
+      requestTimeoutMs: REPLY_CHAT_BASE_TIMEOUT_MS,
+    });
+    this.channelContextReflection = createChannelContextReflectionTask({
+      ai,
+      store: host.channelContext,
+      loadSnapshot: host.loadChannelContextReflectionSnapshot,
+      affinity: host.affinity,
+    });
     this.harness = new PiHarness({
       defaults: {
         model: { provider: "cloudflare", id: `openai/${CHAT_MODEL}` },
@@ -94,11 +126,6 @@ export class PiTurns {
       harness: async ({ storage, context, onWake }) => {
         this.storage = storage;
         let request: DiscordChatRequest | undefined;
-        const ai = createAI({
-          binding: host.env.AI,
-          id: CHAT_AI_GATEWAY_ID,
-          requestTimeoutMs: REPLY_CHAT_BASE_TIMEOUT_MS,
-        });
         const replyModel = ai(`openai/${CHAT_MODEL}`, {
           streamIdleTimeoutMs: CHAT_STREAM_STALL_TIMEOUT_MS,
         });
@@ -155,7 +182,7 @@ export class PiTurns {
         registry.install({
           name: "sturm",
           tools,
-          tasks: [deliver],
+          tasks: [deliver, this.channelContextReflection],
           hooks: [
             hook(GenerationTask, {
               beforeRequest: async ({ messages }, api, context) => {
@@ -232,6 +259,39 @@ export class PiTurns {
         );
       },
     });
+  }
+
+  async enqueueChannelContextReflection(input: ChannelContextReflectionInput) {
+    const pi = await this.harness.pi();
+    await pi.commit(async (tx) => {
+      const receipt = await tx.doc(channelContextReflectionReceipt, input.correlationId, null);
+      if (receipt.taskId === null) {
+        receipt.taskId = await tx.createTask(this.channelContextReflection, input, {
+          conversationId: ROOT_CONVERSATION_ID,
+          ownership: { kind: "conversation" },
+          background: true,
+        });
+      }
+    }, BG);
+  }
+
+  async inspectChannelContextReflection(correlationId: string) {
+    const pi = await this.harness.pi();
+    const receipt = await pi.snapshot(channelContextReflectionReceipt, correlationId, BG);
+    const task = receipt?.taskId ? await pi.getTask(receipt.taskId, BG) : undefined;
+    if (!task) {
+      return null;
+    }
+
+    const outcome = task.state.outcome;
+    return {
+      taskId: task.id,
+      name: task.kind,
+      status: outcome?.error ? "error" : (outcome?.status ?? task.state.status),
+      error: outcome?.error?.message,
+      startedAt: task.startedAt === undefined ? undefined : new Date(task.startedAt).toISOString(),
+      settledAt: task.endedAt === undefined ? undefined : new Date(task.endedAt).toISOString(),
+    };
   }
 
   async submit(request: DiscordChatRequest, message: UIMessage) {

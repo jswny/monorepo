@@ -2,6 +2,10 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createGatewayProvider } from "workers-ai-provider/gateway";
 
 export const CHAT_MODEL = "gpt-6.1-sol";
+export const CHANNEL_CONTEXT_REFLECTION_MODEL = {
+  id: "openai/gpt-6-luna",
+  reasoning: "medium",
+} as const;
 export const IMAGE_GENERATION_MODEL = "google/nano-banana-2";
 export const IMAGE_GENERATION_TIMEOUT_MS = 180_000;
 export const BROWSER_EXECUTION_TIMEOUT_MS = 60_000;

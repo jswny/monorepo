@@ -1,7 +1,5 @@
-import { isDiscordChatRequest } from "./guild-memory-reflection-evidence-snapshot";
-import type { FiberContext } from "agents";
-import { generateText, tool } from "ai";
-import type { LanguageModel } from "ai";
+import { defineTask } from "@earendil-works/pi-durable";
+import type { createAI } from "agents/models/pi-ai";
 import { z } from "zod";
 import type { ChannelContextStore } from "./channel-context";
 import {
@@ -11,285 +9,228 @@ import {
   isChannelContextReflectionStale,
 } from "./channel-context";
 import type { DiscordChatRequest } from "./discord/types";
-import { MEMORY_REFLECTION_PROVIDER_OPTIONS } from "./model";
-import type { ModelProviderOptions } from "./model";
+import { getErrorMessage, logInfo, logWarn } from "./logging";
+import {
+  CHANNEL_CONTEXT_REFLECTION_MODEL,
+  CHAT_AI_GATEWAY_FLOWS,
+  createChatAiGatewayMetadata,
+} from "./model";
 
-const CHANNEL_CONTEXT_REFLECTION_PREFIX = "channel-context-reflection:";
 const CHANNEL_CONTEXT_REFLECTION_ATTEMPTS = 2;
 
 const replaceChannelContextInputSchema = z.object({
-  content: z
-    .string()
-    .min(1)
-    .max(CHANNEL_CONTEXT_MAX_CHARS)
-    .describe(
-      `Complete replacement channel context, up to ${CHANNEL_CONTEXT_MAX_CHARS} characters`,
-    ),
+  content: z.string().min(1).max(CHANNEL_CONTEXT_MAX_CHARS),
+});
+const noChannelContextUpdateInputSchema = z.strictObject({});
+const decisionTools = [
+  {
+    name: "replaceChannelContext",
+    description: `Replace the complete current-channel context brief when the new discussion materially improves durable channel context. The replacement must be at most ${CHANNEL_CONTEXT_MAX_CHARS} characters.`,
+    parameters: z.toJSONSchema(replaceChannelContextInputSchema, { target: "draft-07" }),
+  },
+  {
+    name: "noChannelContextUpdate",
+    description:
+      "Record that the current channel context is already sufficient or the new discussion is transient, sensitive, unsupported, or not durable.",
+    parameters: z.toJSONSchema(noChannelContextUpdateInputSchema, { target: "draft-07" }),
+  },
+];
+
+export type ChannelContextReflectionInput = {
+  correlationId: string;
+  channelContextEpoch: number;
+};
+
+const interruptedReflectionSchema = z.object({
+  kind: z.literal("channel_context_reflection"),
+  version: z.literal(1),
+  correlationId: z.string(),
+  channelContextEpoch: z.int(),
 });
 
-const noChannelContextUpdateInputSchema = z.object({});
-
-type ChannelContextReflectionDecision = {
-  operation: "no_change" | "replace";
-  content?: string;
-};
-
-export type ChannelContextReflectionResult = {
-  changed: boolean;
-  operation: "no_change" | "replace";
-  attempts: number;
-  duplicate?: boolean;
-  skippedAfterReset?: boolean;
-  skippedAsStale?: boolean;
-};
+export function readInterruptedChannelContextReflection(
+  value: unknown,
+): ChannelContextReflectionInput | undefined {
+  const { data } = interruptedReflectionSchema.safeParse(value);
+  return (
+    data && { correlationId: data.correlationId, channelContextEpoch: data.channelContextEpoch }
+  );
+}
 
 export type ChannelContextReflectionSnapshot = {
-  kind: "channel_context_reflection";
-  version: 1;
-  correlationId: string;
-  discordInteractionId?: string;
-  channelContextEpoch: number;
   request: DiscordChatRequest;
   assistantText: string;
   recentChannelContext: string;
-  lastProcessedMessageId?: string;
+  lastProcessedMessageId: string;
 };
 
-export type RunChannelContextReflectionInput = {
+type ReflectionProposal = {
+  baseVersion: number;
+  content: string;
+  lastProcessedMessageId: string;
+};
+
+type ReflectionPhase =
+  | { phase: "reflect"; attempt: number }
+  | { phase: "apply"; attempt: number; proposal: ReflectionProposal };
+
+function retryReflection(attempt: number, error: unknown, correlationId: string) {
+  if (attempt < CHANNEL_CONTEXT_REFLECTION_ATTEMPTS) {
+    return { status: "running", checkpoint: { phase: "reflect", attempt: attempt + 1 } } as const;
+  }
+
+  const message = getErrorMessage(error);
+  logWarn("Channel context reflection failed", { correlationId, error: message });
+  return { status: "terminal", outcome: { status: "failed", error: { message } } } as const;
+}
+
+export function createChannelContextReflectionTask(options: {
+  ai: ReturnType<typeof createAI>;
   store: ChannelContextStore;
-  snapshot: ChannelContextReflectionSnapshot;
-  createModel(snapshot: ChannelContextReflectionSnapshot): LanguageModel;
-  providerOptions?: ModelProviderOptions;
-  fiber?: FiberContext;
-};
-
-export async function runChannelContextReflection(
-  input: RunChannelContextReflectionInput,
-): Promise<ChannelContextReflectionResult> {
-  input.fiber?.stash(input.snapshot);
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= CHANNEL_CONTEXT_REFLECTION_ATTEMPTS; attempt++) {
-    assertNotAborted(input.fiber);
-    const current = await input.store.get();
-
-    if (current.epoch !== input.snapshot.channelContextEpoch) {
-      return {
-        changed: false,
-        operation: "no_change",
-        attempts: attempt,
-        skippedAfterReset: true,
-      };
-    }
-
-    if (current.lastReflectionCorrelationId === input.snapshot.correlationId) {
-      return {
-        changed: false,
-        operation: "no_change",
-        attempts: attempt,
-        duplicate: true,
-      };
-    }
-
-    if (
-      isChannelContextReflectionStale(
-        current.lastProcessedMessageId,
-        input.snapshot.lastProcessedMessageId,
-      )
-    ) {
-      return {
-        changed: false,
-        operation: "no_change",
-        attempts: attempt,
-        skippedAsStale: true,
-      };
-    }
-
-    try {
-      const decision = await generateChannelContextDecision({
-        model: input.createModel(input.snapshot),
-        currentContext: current.content,
-        snapshot: input.snapshot,
-        providerOptions: input.providerOptions,
-      });
-
-      assertNotAborted(input.fiber);
-
-      const nextContent =
-        decision.operation === "replace" && decision.content ? decision.content : current.content;
-
-      const completed = await input.store.completeReflection({
-        baseEpoch: current.epoch,
-        baseVersion: current.version,
-        content: nextContent,
-        correlationId: input.snapshot.correlationId,
-        lastProcessedMessageId: input.snapshot.lastProcessedMessageId,
-      });
-
-      const result: ChannelContextReflectionResult = {
-        changed: completed.changed,
-        operation: decision.operation,
-        attempts: attempt,
-      };
-      if (completed.duplicate) {
-        result.duplicate = true;
-      }
-      return result;
-    } catch (error) {
-      if (error instanceof ChannelContextEpochChangedError) {
-        return {
-          changed: false,
-          operation: "no_change",
-          attempts: attempt,
-          skippedAfterReset: true,
-        };
-      }
-
-      if (error instanceof ChannelContextStaleReflectionError) {
-        return {
-          changed: false,
-          operation: "no_change",
-          attempts: attempt,
-          skippedAsStale: true,
-        };
-      }
-
-      lastError = error;
-      assertNotAborted(input.fiber);
-    }
-  }
-
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Channel context reflection failed.", { cause: lastError });
-}
-
-export function createChannelContextReflectionSnapshot(input: {
-  request: DiscordChatRequest;
-  assistantText: string;
-  recentChannelContext: string;
-  lastProcessedMessageId?: string;
-  channelContextEpoch: number;
-}): ChannelContextReflectionSnapshot {
-  return {
-    kind: "channel_context_reflection",
-    version: 1,
-    correlationId: input.request.correlationId,
-    discordInteractionId: input.request.discordInteractionId,
-    channelContextEpoch: input.channelContextEpoch,
-    request: input.request,
-    assistantText: input.assistantText,
-    recentChannelContext: input.recentChannelContext,
-    lastProcessedMessageId: input.lastProcessedMessageId,
-  };
-}
-
-export function parseChannelContextReflectionSnapshot(
-  value: unknown,
-): ChannelContextReflectionSnapshot | null {
-  if (!isObject(value)) {
-    return null;
-  }
-
-  if (value.kind !== "channel_context_reflection" || value.version !== 1) {
-    return null;
-  }
-
-  if (typeof value.correlationId !== "string") {
-    return null;
-  }
-
-  if (
-    typeof value.channelContextEpoch !== "number" ||
-    !Number.isInteger(value.channelContextEpoch)
-  ) {
-    return null;
-  }
-
-  if (!isDiscordChatRequest(value.request)) {
-    return null;
-  }
-
-  if (typeof value.assistantText !== "string") {
-    return null;
-  }
-
-  if (typeof value.recentChannelContext !== "string") {
-    return null;
-  }
-
-  return {
-    kind: "channel_context_reflection",
-    version: 1,
-    correlationId: value.correlationId,
-    discordInteractionId:
-      typeof value.discordInteractionId === "string" ? value.discordInteractionId : undefined,
-    channelContextEpoch: value.channelContextEpoch,
-    request: value.request,
-    assistantText: value.assistantText,
-    recentChannelContext: value.recentChannelContext,
-    lastProcessedMessageId:
-      typeof value.lastProcessedMessageId === "string" ? value.lastProcessedMessageId : undefined,
-  };
-}
-
-export function getChannelContextReflectionFiberName(correlationId: string) {
-  return `${CHANNEL_CONTEXT_REFLECTION_PREFIX}${correlationId}`;
-}
-
-export function getChannelContextReflectionCorrelationId(name: string) {
-  if (!name.startsWith(CHANNEL_CONTEXT_REFLECTION_PREFIX)) {
-    return undefined;
-  }
-  const correlationId = name.slice(CHANNEL_CONTEXT_REFLECTION_PREFIX.length);
-
-  return correlationId || undefined;
-}
-
-async function generateChannelContextDecision(input: {
-  model: LanguageModel;
-  currentContext: string;
-  snapshot: ChannelContextReflectionSnapshot;
-  providerOptions?: ModelProviderOptions;
+  loadSnapshot: (correlationId: string) => Promise<ChannelContextReflectionSnapshot | undefined>;
+  affinity: () => string | undefined;
 }) {
-  const decisions: Array<ChannelContextReflectionDecision> = [];
+  const { ai, store, loadSnapshot, affinity } = options;
+  const model = ai(CHANNEL_CONTEXT_REFLECTION_MODEL.id);
+  const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
-  await generateText({
-    model: input.model,
-    system: CHANNEL_CONTEXT_REFLECTION_SYSTEM_PROMPT,
-    prompt: createChannelContextReflectionPrompt(input),
-    tools: {
-      replaceChannelContext: tool({
-        description: `Replace the complete current-channel context brief when the new discussion materially improves durable channel context. The replacement must be at most ${CHANNEL_CONTEXT_MAX_CHARS} characters.`,
-        inputSchema: replaceChannelContextInputSchema,
-        execute: ({ content }) => {
-          decisions.push({ operation: "replace", content });
+  return defineTask<ChannelContextReflectionInput, ReflectionPhase, null>({
+    name: "sturm.channel-context-reflection",
+    version: 1,
+    initial: () => ({ phase: "reflect", attempt: 1 }),
+    abort: (_task, runtime, context) =>
+      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+    phases: {
+      reflect: async (task, runtime, context) => {
+        const { channelContextEpoch, correlationId } = task.input;
+        const { attempt } = task.state.checkpoint;
 
-          return "Channel context replacement proposal recorded.";
-        },
-      }),
-      noChannelContextUpdate: tool({
-        description:
-          "Record that the current channel context is already sufficient or the new discussion is transient, sensitive, unsupported, or not durable.",
-        inputSchema: noChannelContextUpdateInputSchema,
-        execute: () => {
-          decisions.push({ operation: "no_change" });
+        try {
+          const current = await store.get();
+          if (
+            current.epoch !== channelContextEpoch ||
+            current.lastReflectionCorrelationId === correlationId
+          ) {
+            await runtime.commit(() => completed, context);
+            return;
+          }
 
-          return "No channel context update recorded.";
-        },
-      }),
+          const snapshot = await loadSnapshot(correlationId);
+          if (
+            !snapshot ||
+            isChannelContextReflectionStale(
+              current.lastProcessedMessageId,
+              snapshot.lastProcessedMessageId,
+            )
+          ) {
+            await runtime.commit(() => completed, context);
+            return;
+          }
+
+          const reply = await ai.completeSimple(
+            model,
+            {
+              systemPrompt: CHANNEL_CONTEXT_REFLECTION_SYSTEM_PROMPT,
+              tools: decisionTools,
+              messages: [
+                {
+                  role: "user",
+                  content: createChannelContextReflectionPrompt({
+                    currentContext: current.content,
+                    snapshot,
+                  }),
+                  timestamp: Date.now(),
+                },
+              ],
+            },
+            {
+              reasoning: CHANNEL_CONTEXT_REFLECTION_MODEL.reasoning,
+              disableContinuation: true,
+              sessionId: affinity(),
+              signal: runtime.signal,
+              samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
+              metadata: createChatAiGatewayMetadata(
+                CHAT_AI_GATEWAY_FLOWS.channelContextReflection,
+                snapshot.request,
+              ),
+            },
+          );
+          if (reply.stopReason === "error" || reply.stopReason === "aborted") {
+            throw new Error(reply.errorMessage ?? "Channel context model call failed.");
+          }
+
+          const calls = reply.content.filter((part) => part.type === "toolCall");
+          const call = calls[0];
+          if (!call || calls.length !== 1) {
+            throw new Error(
+              `Channel context reflection expected exactly one tool call, received ${calls.length}.`,
+            );
+          }
+
+          let content = current.content;
+          switch (call.name) {
+            case "replaceChannelContext":
+              content = replaceChannelContextInputSchema.parse(call.arguments).content;
+              break;
+            case "noChannelContextUpdate":
+              noChannelContextUpdateInputSchema.parse(call.arguments);
+              break;
+            default:
+              throw new Error("Channel context reflection returned an unknown decision tool.");
+          }
+
+          await runtime.commit(
+            () => ({
+              status: "running",
+              checkpoint: {
+                phase: "apply",
+                attempt,
+                proposal: {
+                  baseVersion: current.version,
+                  content,
+                  lastProcessedMessageId: snapshot.lastProcessedMessageId,
+                },
+              },
+            }),
+            context,
+          );
+        } catch (error) {
+          runtime.signal.throwIfAborted();
+          await runtime.commit(() => retryReflection(attempt, error, correlationId), context);
+        }
+      },
+      apply: async (task, runtime, context) => {
+        const { channelContextEpoch, correlationId } = task.input;
+        const { attempt, proposal } = task.state.checkpoint;
+        try {
+          runtime.signal.throwIfAborted();
+          const result = await store.completeReflection({
+            ...proposal,
+            baseEpoch: channelContextEpoch,
+            correlationId,
+          });
+          if (result.changed) {
+            logInfo("Channel context reflection updated context", {
+              correlationId,
+              attempts: attempt,
+            });
+          }
+        } catch (error) {
+          runtime.signal.throwIfAborted();
+          if (
+            !(
+              error instanceof ChannelContextEpochChangedError ||
+              error instanceof ChannelContextStaleReflectionError
+            )
+          ) {
+            await runtime.commit(() => retryReflection(attempt, error, correlationId), context);
+            return;
+          }
+        }
+        await runtime.commit(() => completed, context);
+      },
     },
-    toolChoice: "required",
-    providerOptions: input.providerOptions ?? MEMORY_REFLECTION_PROVIDER_OPTIONS,
   });
-
-  if (decisions.length !== 1) {
-    throw new Error(
-      `Channel context reflection expected exactly one tool call, received ${decisions.length}.`,
-    );
-  }
-
-  return decisions[0];
 }
 
 function createChannelContextReflectionPrompt(input: {
@@ -341,28 +282,6 @@ function truncate(content: string, maxLength = 4000) {
   }
 
   return `${trimmed.slice(0, maxLength)}\n[truncated]`;
-}
-
-function assertNotAborted(fiber: FiberContext | undefined) {
-  if (!fiber?.signal.aborted) {
-    return;
-  }
-  throw new Error("Channel context reflection was canceled.");
-}
-
-function isObject(value: unknown): value is {
-  kind?: unknown;
-  version?: unknown;
-  correlationId?: unknown;
-  channelContextEpoch?: unknown;
-  request?: unknown;
-  assistantText?: unknown;
-  recentChannelContext?: unknown;
-  discordInteractionId?: unknown;
-  lastProcessedMessageId?: unknown;
-  text?: unknown;
-} {
-  return typeof value === "object" && value !== null;
 }
 
 const CHANNEL_CONTEXT_REFLECTION_SYSTEM_PROMPT = `You are Sturm's private current-channel context curator. The main assistant has already replied. Maintain a compact, durable brief that helps future turns understand this Discord channel after recent messages leave the live transcript window.

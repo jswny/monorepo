@@ -13,7 +13,8 @@
 ## Durable execution
 
 - Consult Cloudflare's [long-running Agents guidance](https://developers.cloudflare.com/agents/concepts/agentic-patterns/long-running-agents/) for queueing, scheduling, recovery, and multi-step work.
-- Pi Durable owns turn serialization, transcripts, and model recovery. Connect its wake callback to the Agent lifecycle. Keep webhook and debug delivery state in `DiscordDeliveryStore`, Discord delivery and reflections in managed fibers, and domain outcomes in their owning stores.
+- Pi Durable owns turn serialization, transcripts, and model recovery. Connect its wake callback to the Agent lifecycle. Keep webhook and debug delivery state in `DiscordDeliveryStore` and use managed fibers for Discord delivery and guild memory reflection.
+- Enqueue channel-context reflection as a Pi Durable background task after successful Discord delivery. Use the delivery ID and context reset epoch as task input, and checkpoint the Pi AI proposal before applying it through the channel context store.
 - Keep enough durable intent to resume admitted work after eviction or prompt compaction. Preserve active delivery records during cleanup. Submit scheduled turns through the same channel queue and deliver their output as bot-token channel messages.
 - Preserve the originating `correlationId` as the Pi operation ID and through delivery, tools, artifacts, memory, and logs. Keep `discordInteractionId` as Discord protocol metadata and use guild, channel, and user IDs for authorization and durable identity.
 - Reserve the final model step for a user-facing response. On budget exhaustion, preserve completed tool activity and report partial progress so the user can choose whether to continue. Route user-facing and persisted model output through the shared sanitizer and show only coarse, sanitized progress in Discord.
