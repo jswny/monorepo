@@ -642,33 +642,42 @@ export class DiscordChannelAgent extends Agent<Env> {
   private async startDiscordResponseDelivery(
     record: DiscordChatDeliveryRecord,
     snapshot: DiscordDeliveryFiberSnapshot,
-    options: { recoveredFrom?: string; waitForCompletion?: boolean } = {},
+    options: { idempotencyKey?: string; waitForCompletion?: boolean } = {},
   ) {
     const fiberName = getDiscordDeliveryFiberName(record.correlationId);
-    const { recoveredFrom, waitForCompletion = !recoveredFrom } = options;
+    const { waitForCompletion = true } = options;
+    let idempotencyKey = options.idempotencyKey ?? fiberName;
 
-    const fiber = await this.startFiber(
-      fiberName,
-      async (ctx) => {
-        ctx.stash(snapshot);
-        await this.runDiscordResponseDelivery(snapshot);
-      },
-      {
-        idempotencyKey: recoveredFrom ? `${fiberName}:after:${recoveredFrom}` : fiberName,
-        metadata: createDiscordDeliveryFiberMetadata(record),
-        waitForCompletion,
-      },
-    );
+    for (;;) {
+      const fiber = await this.startFiber(
+        fiberName,
+        async (ctx) => {
+          ctx.stash(snapshot);
+          await this.runDiscordResponseDelivery(snapshot);
+        },
+        {
+          idempotencyKey,
+          metadata: createDiscordDeliveryFiberMetadata(record),
+          waitForCompletion,
+        },
+      );
 
-    if (fiber.status === "error") {
-      const freshRecord = await this.discordDeliveries.getDelivery(record.correlationId);
-
-      if (freshRecord && !isTerminalDelivery(freshRecord)) {
-        await this.createDiscordDeliveryRunner().failDelivery(
-          freshRecord,
-          fiber.error ?? "Discord response delivery fiber failed.",
-        );
+      const successorKey = fiber.metadata?.successorKey;
+      if (typeof successorKey === "string") {
+        idempotencyKey = successorKey;
+        continue;
       }
+
+      if (fiber.status === "error" || fiber.status === "aborted") {
+        const freshRecord = await this.discordDeliveries.getDelivery(record.correlationId);
+        if (freshRecord && !isTerminalDelivery(freshRecord)) {
+          await this.createDiscordDeliveryRunner().failDelivery(
+            freshRecord,
+            fiber.error ?? "Discord response delivery fiber failed.",
+          );
+        }
+      }
+      return;
     }
   }
 
@@ -754,8 +763,14 @@ export class DiscordChannelAgent extends Agent<Env> {
 
     const record = await this.discordDeliveries.getDelivery(correlationId);
     if (record?.type === "chat") {
+      const successorKey = `${ctx.name}:after:${ctx.id}`;
       // Fiber recovery precedes Lifecycle startup. Restart delivery without waiting for Pi initialization here.
-      await this.startDiscordResponseDelivery(record, snapshot, { recoveredFrom: ctx.id });
+      await this.startDiscordResponseDelivery(record, snapshot, {
+        idempotencyKey: successorKey,
+        waitForCompletion: false,
+      });
+      // A resumed Pi run must join the replacement delivery before starting the next turn.
+      return { status: "completed", metadata: { ...ctx.metadata, successorKey } };
     }
     return { status: "completed" };
   }

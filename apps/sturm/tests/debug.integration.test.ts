@@ -3,6 +3,10 @@ import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import { DISCORD_CHANNEL_RESETTING, DiscordDeliveryStore } from "../src/discord/delivery";
+import {
+  createDiscordDeliveryFiberSnapshot,
+  getDiscordDeliveryFiberName,
+} from "../src/discord/delivery-fiber";
 import { executeDiscordToolWrite } from "../src/discord/tool-writes";
 import { getGuildMemoryObject } from "../src/memory";
 import { createWorkspaceTools } from "../src/tools/workspace";
@@ -202,6 +206,60 @@ describe("debug integration", () => {
     expect(resetStatus.memoryReflection).toBeNull();
     await runInDurableObject(agent, async (instance) => {
       expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+    });
+  });
+
+  it("waits for a recovered Discord reply before releasing the Pi delivery task", async () => {
+    const correlationId = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);
+    await agent.getDebugDiscordStatus(correlationId);
+
+    await runInDurableObject(agent, async (instance, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const { record } = await deliveries.create(debugChat(correlationId));
+      if (record?.type !== "chat") {
+        throw new Error("Expected a chat delivery.");
+      }
+
+      const snapshot = createDiscordDeliveryFiberSnapshot(record, {
+        id: "answer",
+        role: "assistant",
+        parts: [{ type: "text", text: "Recovered reply." }],
+      });
+      const name = getDiscordDeliveryFiberName(correlationId);
+      const { promise: released, resolve: release } = Promise.withResolvers<void>();
+      instance["runDiscordResponseDelivery"] = async () => {
+        await released;
+        await deliveries.completeDelivery(record, "delivered");
+      };
+
+      const recovery = await instance.onFiberRecovered({
+        id: "interrupted-attempt",
+        name,
+        recoveryReason: "interrupted",
+        snapshot,
+        createdAt: Date.now(),
+      });
+      if (recovery?.status !== "completed") {
+        throw new Error("Expected a recovery handoff.");
+      }
+
+      // The SDK retains the predecessor's recovery result under its original key.
+      await instance.startFiber(name, async () => {}, {
+        idempotencyKey: name,
+        metadata: recovery.metadata,
+        waitForCompletion: true,
+      });
+      const waiting = instance["startDiscordResponseDelivery"](record, snapshot);
+      try {
+        expect(
+          await Promise.race([waiting.then(() => "done"), sleep(25).then(() => "pending")]),
+        ).toBe("pending");
+      } finally {
+        release();
+        await waiting;
+      }
+      expect(await deliveries.getDelivery(correlationId)).toMatchObject({ status: "delivered" });
     });
   });
 
