@@ -17,13 +17,13 @@ import {
 import type {
   Cursor,
   EntryRecord,
+  Task,
   TaskId,
   ToolExecutionApi,
   ToolExecutionResult,
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { PiHarness } from "agents/harness/pi";
-import { createAI } from "agents/models/pi-ai";
 import { asSchema } from "ai";
 import type { ToolSet, UIMessage } from "ai";
 import { z } from "zod";
@@ -37,14 +37,15 @@ import { getCurrentTurnImageParts } from "./discord/current-turn-images";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
 import { discordHistoryMessage, getDiscordMessageText } from "./discord/turn";
 import type { DiscordChatRequest } from "./discord/types";
+import { createGuildMemoryReflectionTask } from "./guild-memory-reflection-runner";
+import type { GuildMemoryReflectionTaskInput } from "./guild-memory-reflection-runner";
 import {
   CHAT_AI_GATEWAY_FLOWS,
-  CHAT_AI_GATEWAY_ID,
   CHAT_MODEL,
   createChatAiGatewayMetadata,
+  createSturmPiAI,
   CHAT_STREAM_STALL_TIMEOUT_MS,
   COMPACTION_TAIL_TOKEN_BUDGET,
-  REPLY_CHAT_BASE_TIMEOUT_MS,
   COMPACTION_TOKEN_THRESHOLD,
   SCHEDULED_CHAT_MAX_RETRIES,
 } from "./model";
@@ -54,14 +55,23 @@ export const STURM_MAX_STEPS = 10;
 const TURN_ENTRY = "sturm.discord";
 const HISTORY_ENTRY = "sturm.history";
 const turnEntryData = z.object({ correlationId: z.string(), message: z.unknown().optional() });
-const channelContextReflectionReceipt = defineDocFamily<{ taskId: TaskId | null }, null>({
-  kind: "sturm.channel-context-reflection-receipt",
-  version: 1,
-  family: true,
-  scope: "session",
-  initial: () => ({ taskId: null }),
-  checkpointWhen: () => true,
-});
+const channelContextReflectionReceipt = defineReflectionReceipt(
+  "sturm.channel-context-reflection-receipt",
+);
+const guildMemoryReflectionReceipt = defineReflectionReceipt(
+  "sturm.guild-memory-reflection-receipt",
+);
+
+function defineReflectionReceipt(kind: string) {
+  return defineDocFamily<{ taskId: TaskId | null }, null>({
+    kind,
+    version: 1,
+    family: true,
+    scope: "session",
+    initial: () => ({ taskId: null }),
+    checkpointWhen: () => true,
+  });
+}
 
 const guardedTools = new Set([
   "askUserToConfirm",
@@ -94,6 +104,9 @@ type PiTurnHost = {
   step: (correlationId: string, step: number) => Promise<void>;
   deliver: (correlationId: string) => Promise<void>;
   channelContext: ChannelContextStore;
+  guildMemoryReflection: (
+    ai: ReturnType<typeof createSturmPiAI>,
+  ) => Parameters<typeof createGuildMemoryReflectionTask>[0];
   loadChannelContextReflectionSnapshot: (
     correlationId: string,
   ) => Promise<ChannelContextReflectionSnapshot | undefined>;
@@ -102,15 +115,13 @@ type PiTurnHost = {
 export class PiTurns {
   readonly harness: PiHarness;
   private readonly channelContextReflection: ReturnType<typeof createChannelContextReflectionTask>;
+  private readonly guildMemoryReflection: ReturnType<typeof createGuildMemoryReflectionTask>;
   private storage?: SqliteStorage;
   private prepared?: { id: string; turn: Promise<TurnContext | undefined> };
 
   constructor(private readonly host: PiTurnHost) {
-    const ai = createAI({
-      binding: host.env.AI,
-      id: CHAT_AI_GATEWAY_ID,
-      requestTimeoutMs: REPLY_CHAT_BASE_TIMEOUT_MS,
-    });
+    const ai = createSturmPiAI(host.env);
+    this.guildMemoryReflection = createGuildMemoryReflectionTask(host.guildMemoryReflection(ai));
     this.channelContextReflection = createChannelContextReflectionTask({
       ai,
       store: host.channelContext,
@@ -182,7 +193,7 @@ export class PiTurns {
         registry.install({
           name: "sturm",
           tools,
-          tasks: [deliver, this.channelContextReflection],
+          tasks: [deliver, this.channelContextReflection, this.guildMemoryReflection],
           hooks: [
             hook(GenerationTask, {
               beforeRequest: async ({ messages }, api, context) => {
@@ -261,12 +272,36 @@ export class PiTurns {
     });
   }
 
-  async enqueueChannelContextReflection(input: ChannelContextReflectionInput) {
+  enqueueChannelContextReflection(input: ChannelContextReflectionInput) {
+    return this.enqueueReflection(
+      channelContextReflectionReceipt,
+      this.channelContextReflection,
+      input,
+    );
+  }
+
+  enqueueGuildMemoryReflection(input: GuildMemoryReflectionTaskInput) {
+    return this.enqueueReflection(guildMemoryReflectionReceipt, this.guildMemoryReflection, input);
+  }
+
+  inspectChannelContextReflection(correlationId: string) {
+    return this.inspectReflection(channelContextReflectionReceipt, correlationId);
+  }
+
+  inspectGuildMemoryReflection(correlationId: string) {
+    return this.inspectReflection(guildMemoryReflectionReceipt, correlationId);
+  }
+
+  private async enqueueReflection<
+    I extends { correlationId: string },
+    S extends { phase: string },
+    H extends object,
+  >(receiptToken: ReturnType<typeof defineReflectionReceipt>, task: Task<I, S, null, H>, input: I) {
     const pi = await this.harness.pi();
     await pi.commit(async (tx) => {
-      const receipt = await tx.doc(channelContextReflectionReceipt, input.correlationId, null);
+      const receipt = await tx.doc(receiptToken, input.correlationId, null);
       if (receipt.taskId === null) {
-        receipt.taskId = await tx.createTask(this.channelContextReflection, input, {
+        receipt.taskId = await tx.createTask(task, input, {
           conversationId: ROOT_CONVERSATION_ID,
           ownership: { kind: "conversation" },
           background: true,
@@ -275,9 +310,12 @@ export class PiTurns {
     }, BG);
   }
 
-  async inspectChannelContextReflection(correlationId: string) {
+  private async inspectReflection(
+    receiptToken: ReturnType<typeof defineReflectionReceipt>,
+    correlationId: string,
+  ) {
     const pi = await this.harness.pi();
-    const receipt = await pi.snapshot(channelContextReflectionReceipt, correlationId, BG);
+    const receipt = await pi.snapshot(receiptToken, correlationId, BG);
     const task = receipt?.taskId ? await pi.getTask(receipt.taskId, BG) : undefined;
     if (!task) {
       return null;

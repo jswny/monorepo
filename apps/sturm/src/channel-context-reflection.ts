@@ -10,11 +10,7 @@ import {
 } from "./channel-context";
 import type { DiscordChatRequest } from "./discord/types";
 import { getErrorMessage, logInfo, logWarn } from "./logging";
-import {
-  CHANNEL_CONTEXT_REFLECTION_MODEL,
-  CHAT_AI_GATEWAY_FLOWS,
-  createChatAiGatewayMetadata,
-} from "./model";
+import { CHAT_AI_GATEWAY_FLOWS, createChatAiGatewayMetadata, REFLECTION_MODEL } from "./model";
 
 const CHANNEL_CONTEXT_REFLECTION_ATTEMPTS = 2;
 
@@ -91,7 +87,7 @@ export function createChannelContextReflectionTask(options: {
   affinity: () => string | undefined;
 }) {
   const { ai, store, loadSnapshot, affinity } = options;
-  const model = ai(CHANNEL_CONTEXT_REFLECTION_MODEL.id);
+  const model = ai(REFLECTION_MODEL.id);
   const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
   return defineTask<ChannelContextReflectionInput, ReflectionPhase, null>({
@@ -144,7 +140,7 @@ export function createChannelContextReflectionTask(options: {
               ],
             },
             {
-              reasoning: CHANNEL_CONTEXT_REFLECTION_MODEL.reasoning,
+              reasoning: REFLECTION_MODEL.reasoning,
               disableContinuation: true,
               sessionId: affinity(),
               signal: runtime.signal,

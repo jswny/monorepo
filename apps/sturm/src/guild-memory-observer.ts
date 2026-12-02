@@ -23,11 +23,7 @@ import {
   createBackfillGuildMemoryReflectionSnapshot,
   GuildMemoryReflectionStore,
 } from "./memory-reflection";
-import {
-  CHAT_AI_GATEWAY_FLOWS,
-  createChatModel,
-  MEMORY_REFLECTION_PROVIDER_OPTIONS,
-} from "./model";
+import { createSturmPiAI } from "./model";
 import { searchGuildMembers } from "./nickname";
 
 const OBSERVER_POLL_INTERVAL_SECONDS = 60;
@@ -165,6 +161,7 @@ export type StartGuildMemoryBackfillResult = {
 
 export class GuildMemoryObserverAgent extends Agent<Env> {
   private memoryReflections = new GuildMemoryReflectionStore(this.ctx.storage);
+  private readonly ai = createSturmPiAI(this.env);
 
   override async onStart(props?: Parameters<Agent<Env>["onStart"]>[0]) {
     await super.onStart(props);
@@ -899,17 +896,11 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     const runner = new GuildMemoryReflectionRunner({
       store: this.memoryReflections,
       getProvider: () => new GuildMemoryProvider(this.env.GuildMemory, () => input.guildId),
-      createModel: () =>
-        createChatModel(
-          this.env,
-          CHAT_AI_GATEWAY_FLOWS.memoryReflection,
-          { correlationId: input.correlationId, guildId: input.guildId },
-          this.name,
-        ),
+      ai: this.ai,
+      affinity: () => this.name,
       searchGuildMembers: (_snapshot, query) =>
         searchGuildMembers(this.env, { guildId: input.guildId }, query),
       assertCanCommit: () => input.assertCanCommit(),
-      providerOptions: MEMORY_REFLECTION_PROVIDER_OPTIONS,
     });
 
     try {

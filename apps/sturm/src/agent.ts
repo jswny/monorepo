@@ -2,7 +2,7 @@ import { Workspace } from "@cloudflare/shell";
 import { Agent, isPlatformTransientError } from "agents";
 import type { FiberInspection, FiberRecoveryContext, FiberRecoveryResult } from "agents";
 import { PiTurns, STURM_MAX_STEPS } from "./pi-turns";
-import type { ToolSet, UIMessage } from "ai";
+import type { ToolSet } from "ai";
 import type { StoredResponseArtifact } from "./artifacts";
 import { ChannelContextStore, formatChannelContextForPrompt } from "./channel-context";
 import { readInterruptedChannelContextReflection } from "./channel-context-reflection";
@@ -76,12 +76,7 @@ import type {
   GuildMemoryReflectionSnapshot,
 } from "./memory-reflection";
 import { searchGuildMembers } from "./nickname";
-import {
-  CHAT_AI_GATEWAY_FLOWS,
-  createChatModel,
-  MEMORY_REFLECTION_PROVIDER_OPTIONS,
-} from "./model";
-import type { ChatAiGatewayCorrelation } from "./model";
+import { createSturmPiAI } from "./model";
 import {
   createScheduledChannelTaskUserText,
   getScheduledChannelTaskPayload,
@@ -148,6 +143,14 @@ export class DiscordChannelAgent extends Agent<Env> {
     step: (id, step) => this.reportPiStep(id, step),
     deliver: (id) => this.observePiTurn(id),
     channelContext: this.channelContext,
+    guildMemoryReflection: (ai) => {
+      const runner = this.createGuildMemoryReflectionRunner(ai);
+      return {
+        store: this.memoryReflections,
+        loadSnapshot: (id) => this.loadGuildMemoryReflectionSnapshot(id),
+        run: (snapshot, controls) => runner.run(snapshot, controls),
+      };
+    },
     loadChannelContextReflectionSnapshot: (id) => this.loadChannelContextReflectionSnapshot(id),
   });
 
@@ -450,6 +453,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       deliveryFiber,
       memoryReflection,
       memoryReflectionFiber,
+      memoryReflectionTask,
       channelContextReflection,
     ] = await Promise.all([
       this.discordDeliveries.getDelivery(correlationId),
@@ -457,6 +461,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       this.inspectFiberByKey(getDiscordDeliveryFiberName(correlationId)),
       this.memoryReflections.get(correlationId),
       this.inspectFiberByKey(getGuildMemoryReflectionFiberName(correlationId)),
+      this.turns.inspectGuildMemoryReflection(correlationId),
       this.turns.inspectChannelContextReflection(correlationId),
     ]);
 
@@ -464,7 +469,12 @@ export class DiscordChannelAgent extends Agent<Env> {
       delivery: delivery ? createDebugDeliveryStatus(delivery) : null,
       submission,
       deliveryFiber: deliveryFiber ? createDebugFiberStatus(deliveryFiber) : null,
-      memoryReflection: createDebugMemoryReflectionStatus(memoryReflection, memoryReflectionFiber),
+      memoryReflection: createDebugMemoryReflectionStatus(
+        correlationId,
+        memoryReflection,
+        memoryReflectionFiber,
+        memoryReflectionTask,
+      ),
       channelContextReflection,
     };
   }
@@ -665,7 +675,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     }
 
     await Promise.all([
-      this.reflectGuildMemoryAfterDiscordChat(record, snapshot.message).catch((error: unknown) => {
+      this.enqueueGuildMemoryReflection(record).catch((error: unknown) => {
         logWarn("Guild memory reflection failed after Discord delivery", {
           agentName: this.name,
           ...getDeliveryLogContext(record),
@@ -1146,66 +1156,33 @@ export class DiscordChannelAgent extends Agent<Env> {
     await this.turns.reset();
   }
 
-  private async reflectGuildMemoryAfterDiscordChat(
-    record: DiscordDeliveryRecord,
-    message: UIMessage,
-  ) {
-    if (record.type !== "chat") {
+  private async enqueueGuildMemoryReflection(record: DiscordChatDeliveryRecord) {
+    if (record.responseTarget.type === "channel_message" || !record.request.guildId) {
       return;
     }
-
-    if (record.responseTarget.type === "channel_message") {
-      return;
-    }
-
-    if (!record.request.guildId) {
-      return;
-    }
-
-    const snapshot = createGuildMemoryReflectionSnapshot(
-      record.request,
-      getDiscordMessageText(message),
-    );
 
     const correlationId = getDeliveryCorrelationId(record);
-    const fiberName = getGuildMemoryReflectionFiberName(correlationId);
-
     try {
-      const fiber = await this.startFiber(
-        fiberName,
-        async (ctx) => {
-          const reflection = await this.createGuildMemoryReflectionRunner().run(snapshot, ctx);
-
-          if (reflection?.changed) {
-            logInfo("Guild memory reflection updated memory", {
-              agentName: this.name,
-              ...getDeliveryLogContext(record),
-              operation: reflection.operation,
-              addedCount: reflection.addedCount,
-              deletedCount: reflection.deletedCount,
-              attempts: reflection.attempts,
-            });
-          }
-        },
-        {
-          idempotencyKey: fiberName,
-          metadata: createGuildMemoryReflectionFiberMetadata(record.request),
-        },
-      );
-
-      if (!fiber.accepted) {
-        logInfo("Guild memory reflection fiber already exists", {
-          agentName: this.name,
-          ...getDeliveryLogContext(record),
-          fiberId: fiber.fiberId,
-          fiberStatus: fiber.status,
-        });
-      }
+      const { epoch } = await this.guildMemoryProvider.getCatalog();
+      await this.turns.enqueueGuildMemoryReflection({ correlationId, guildMemoryEpoch: epoch });
     } catch (error) {
-      const message = getErrorMessage(error);
-      await this.memoryReflections.fail(correlationId, message);
+      await this.memoryReflections.fail(correlationId, getErrorMessage(error));
       throw error;
     }
+  }
+
+  private async loadGuildMemoryReflectionSnapshot(correlationId: string) {
+    const record = await this.discordDeliveries.getDelivery(correlationId);
+    if (record?.type !== "chat" || record.status !== "delivered") {
+      return;
+    }
+
+    const result = await this.turns.waitForAnswer(correlationId);
+    if ("error" in result) {
+      return;
+    }
+
+    return createGuildMemoryReflectionSnapshot(record.request, getDiscordMessageText(result));
   }
 
   private async enqueueChannelContextReflection(record: DiscordChatDeliveryRecord) {
@@ -1247,20 +1224,12 @@ export class DiscordChannelAgent extends Agent<Env> {
     };
   }
 
-  private createGuildMemoryReflectionRunner() {
+  private createGuildMemoryReflectionRunner(ai = createSturmPiAI(this.env)) {
     return new GuildMemoryReflectionRunner({
       store: this.memoryReflections,
       getProvider: () => this.guildMemoryProvider,
-      createModel: (snapshot) => {
-        const request = requireCompletedTurnMemoryRequest(snapshot);
-
-        return createChatModel(
-          this.env,
-          CHAT_AI_GATEWAY_FLOWS.memoryReflection,
-          createChatAiGatewayCorrelation(request),
-          this.sessionAffinity,
-        );
-      },
+      ai,
+      affinity: () => this.sessionAffinity,
       searchGuildMembers: (snapshot, query) => {
         const request = requireCompletedTurnMemoryRequest(snapshot);
 
@@ -1274,7 +1243,6 @@ export class DiscordChannelAgent extends Agent<Env> {
           query,
         );
       },
-      providerOptions: MEMORY_REFLECTION_PROVIDER_OPTIONS,
     });
   }
 
@@ -1414,16 +1382,6 @@ function getDeliveryLogContext(record: DiscordDeliveryRecord) {
   };
 }
 
-function createChatAiGatewayCorrelation(
-  turn: DiscordChatRequest | undefined,
-): ChatAiGatewayCorrelation {
-  return {
-    correlationId: turn?.correlationId,
-    guildId: turn?.guildId,
-    channelId: turn?.channelId,
-  };
-}
-
 function createScheduledChannelTaskCorrelationId(
   task: ScheduledChannelTaskPayload,
   schedule: ScheduledChannelTaskExecution | undefined,
@@ -1451,16 +1409,14 @@ function sanitizeCorrelationIdFragment(value: string | number) {
 }
 
 function createDebugMemoryReflectionStatus(
+  correlationId: string,
   reflection: GuildMemoryReflectionRecord | undefined,
   fiber: FiberInspection | null,
+  task: Awaited<ReturnType<PiTurns["inspectGuildMemoryReflection"]>>,
 ) {
-  if (!reflection && !fiber) {
+  if (!reflection && !fiber && !task) {
     return null;
   }
-
-  const fiberCorrelationId = getGuildMemoryReflectionCorrelationId(fiber?.name ?? "");
-
-  const correlationId = reflection?.correlationId ?? fiberCorrelationId;
 
   return {
     correlationId,
@@ -1476,6 +1432,7 @@ function createDebugMemoryReflectionStatus(
     createdAt: reflection?.createdAt,
     updatedAt: reflection?.updatedAt,
     fiber: fiber ? createDebugFiberStatus(fiber) : null,
+    task,
   };
 }
 

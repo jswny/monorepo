@@ -1,15 +1,15 @@
-import type { FiberContext } from "agents";
-import type { LanguageModel } from "ai";
-import { getErrorMessage } from "./logging";
+import { defineTask } from "@earendil-works/pi-durable";
+import type { createAI } from "agents/models/pi-ai";
+import { getErrorMessage, logInfo, logWarn } from "./logging";
 import type { GuildMemoryProvider, GuildMemorySource } from "./memory";
-import type { GuildMemoryReflectionStore } from "./memory-reflection";
 import { getGuildMemoryReflectionSummary, reflectGuildMemory } from "./memory-reflection";
 import type {
-  GuildMemoryReflectionFiberPhase,
+  GuildMemoryReflectionPlan,
+  GuildMemoryReflectionStore,
   GuildMemoryReflectionSnapshot,
   GuildMemoryReflectionSummary,
 } from "./memory-reflection";
-import type { ModelProviderOptions } from "./model";
+import { CHAT_AI_GATEWAY_FLOWS, createChatAiGatewayMetadata, REFLECTION_MODEL } from "./model";
 import type { GuildMemberSearchResult } from "./nickname";
 
 const GUILD_MEMORY_COMMIT_ATTEMPTS = 2;
@@ -22,114 +22,167 @@ type GuildMemoryCommitProvenance = {
 export type GuildMemoryReflectionRunnerOptions = {
   store: GuildMemoryReflectionStore;
   getProvider(): GuildMemoryProvider;
-  createModel(snapshot: GuildMemoryReflectionSnapshot): LanguageModel;
+  ai: ReturnType<typeof createAI>;
+  affinity?: () => string | undefined;
   searchGuildMembers?: (
     snapshot: GuildMemoryReflectionSnapshot,
     query: string,
   ) => Promise<GuildMemberSearchResult>;
   assertCanCommit?(snapshot: GuildMemoryReflectionSnapshot): void;
-  providerOptions?: ModelProviderOptions;
 };
+
+type ReflectionProposal = { baseEpoch: number; plan: GuildMemoryReflectionPlan };
+
+export type GuildMemoryReflectionTaskInput = {
+  correlationId: string;
+  guildMemoryEpoch: number;
+};
+
+type ReflectionControls = {
+  signal: AbortSignal;
+  epoch: number;
+  checkpoint: (
+    key: string,
+    evaluate: () => Promise<ReflectionProposal | null>,
+  ) => Promise<ReflectionProposal | null>;
+};
+
+export function createGuildMemoryReflectionTask(options: {
+  store: GuildMemoryReflectionStore;
+  run: (
+    snapshot: GuildMemoryReflectionSnapshot,
+    controls: ReflectionControls,
+  ) => Promise<GuildMemoryReflectionSummary | null>;
+  loadSnapshot: (correlationId: string) => Promise<GuildMemoryReflectionSnapshot | undefined>;
+}) {
+  return defineTask<GuildMemoryReflectionTaskInput, { phase: "reflect" }, null>({
+    name: "sturm.guild-memory-reflection",
+    version: 1,
+    initial: () => ({ phase: "reflect" }),
+    abort: async (task, runtime, context) => {
+      await options.store.abort(task.input.correlationId, "Guild memory reflection was canceled.");
+      await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+    },
+    phases: {
+      reflect: async (task, runtime, context) => {
+        const { correlationId, guildMemoryEpoch } = task.input;
+        try {
+          const snapshot = await options.loadSnapshot(correlationId);
+          if (!snapshot) {
+            throw new Error("Guild memory reflection is missing its delivered turn.");
+          }
+          const summary = await options.run(snapshot, {
+            signal: runtime.signal,
+            epoch: guildMemoryEpoch,
+            checkpoint: async (key, evaluate) => {
+              const saved = await runtime.memo<ReflectionProposal | null>(key, context);
+              return saved === undefined ? runtime.memo(key, await evaluate(), context) : saved;
+            },
+          });
+          if (summary?.changed) {
+            logInfo("Guild memory reflection updated memory", { correlationId, ...summary });
+          }
+        } catch (error) {
+          runtime.signal.throwIfAborted();
+          const message = getErrorMessage(error);
+          await options.store.fail(correlationId, message);
+          logWarn("Guild memory reflection failed", { correlationId, error: message });
+          await runtime.commit(
+            () => ({ status: "terminal", outcome: { status: "failed", error: { message } } }),
+            context,
+          );
+          return;
+        }
+        await runtime.commit(
+          () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
+          context,
+        );
+      },
+    },
+  });
+}
 
 export class GuildMemoryReflectionRunner {
   constructor(private options: GuildMemoryReflectionRunnerOptions) {}
 
-  async run(snapshot: GuildMemoryReflectionSnapshot, fiber?: FiberContext) {
-    assertNotAborted(fiber, "before starting");
-
-    const stash = (
-      phase: GuildMemoryReflectionFiberPhase,
-      reflection?: GuildMemoryReflectionSummary,
-    ) =>
-      fiber?.stash({
-        ...snapshot,
-        phase,
-        reflection,
-      } satisfies GuildMemoryReflectionSnapshot);
-
-    stash(snapshot.phase, snapshot.reflection);
-
-    const started = await this.options.store.markRunning(
-      snapshot.correlationId,
-      snapshot.discordInteractionId,
-    );
-
+  async run(snapshot: GuildMemoryReflectionSnapshot, controls?: ReflectionControls) {
+    controls?.signal.throwIfAborted();
+    const { correlationId, discordInteractionId, evidence } = snapshot;
+    const started = await this.options.store.markRunning(correlationId, discordInteractionId);
     if (!started.started) {
       return null;
     }
 
     try {
       if ((snapshot.phase === "written" || snapshot.phase === "completed") && snapshot.reflection) {
-        await this.complete(snapshot.correlationId, snapshot.reflection);
-        stash("completed", snapshot.reflection);
-
+        await this.options.store.complete(correlationId, snapshot.reflection);
         return snapshot.reflection;
       }
 
-      const { searchGuildMembers } = this.options;
+      const { ai, searchGuildMembers } = this.options;
       const provider = this.options.getProvider();
       const provenance = getMemoryCommitProvenance(snapshot);
+      const model = ai(REFLECTION_MODEL.id, {
+        metadata: createChatAiGatewayMetadata(CHAT_AI_GATEWAY_FLOWS.memoryReflection, {
+          correlationId,
+          guildId: evidence.kind === "completed_turn" ? evidence.request.guildId : evidence.guildId,
+          channelId: evidence.kind === "completed_turn" ? evidence.request.channelId : undefined,
+        }),
+        sessionAffinity: this.options.affinity?.(),
+      });
+      let epoch = controls?.epoch;
       let totalModelAttempts = 0;
 
       for (let commitAttempt = 1; commitAttempt <= GUILD_MEMORY_COMMIT_ATTEMPTS; commitAttempt++) {
-        assertNotAborted(fiber, "before reading guild memory");
-        const currentCatalog = await provider.getCatalog();
-        assertNotAborted(fiber, "before reflecting on guild memory");
-
-        const plan = await reflectGuildMemory({
-          model: this.options.createModel(snapshot),
-          currentCatalog,
-          evidence: snapshot.evidence,
-          searchGuildMembers: searchGuildMembers
-            ? (query) => searchGuildMembers(snapshot, query)
-            : undefined,
-          providerOptions: this.options.providerOptions,
-        });
-
-        totalModelAttempts += plan.attempts;
-
-        const planWithAttempts = {
-          ...plan,
-          attempts: totalModelAttempts,
+        controls?.signal.throwIfAborted();
+        const evaluate = async () => {
+          const currentCatalog = await provider.getCatalog();
+          if (epoch !== undefined && currentCatalog.epoch !== epoch) {
+            return null;
+          }
+          controls?.signal.throwIfAborted();
+          const plan = await reflectGuildMemory({
+            model,
+            stream: ai.streamFn,
+            signal: controls?.signal,
+            currentCatalog,
+            evidence,
+            searchGuildMembers: searchGuildMembers
+              ? (query) => searchGuildMembers(snapshot, query)
+              : undefined,
+          });
+          return { baseEpoch: currentCatalog.epoch, plan };
         };
+        const proposal = controls
+          ? await controls.checkpoint(`proposal-${commitAttempt}`, evaluate)
+          : await evaluate();
 
-        const provisionalSummary = getGuildMemoryReflectionSummary(planWithAttempts);
-
-        stash("reflected", provisionalSummary);
-
-        if (plan.decision === "no_change") {
-          assertNotAborted(fiber, "before completing");
-          await this.complete(snapshot.correlationId, provisionalSummary);
-          stash("completed", provisionalSummary);
-
-          return provisionalSummary;
+        controls?.signal.throwIfAborted();
+        if (!proposal) {
+          return await this.completeReset(correlationId, totalModelAttempts);
         }
 
-        assertNotAborted(fiber, "before writing guild memory");
-        this.options.assertCanCommit?.(snapshot);
+        epoch = proposal.baseEpoch;
+        totalModelAttempts += proposal.plan.attempts;
+        const plan = { ...proposal.plan, attempts: totalModelAttempts };
+        if (plan.decision === "no_change") {
+          const summary = getGuildMemoryReflectionSummary(plan);
+          await this.options.store.complete(correlationId, summary);
+          return summary;
+        }
 
+        this.options.assertCanCommit?.(snapshot);
         const commit = await provider.commit({
-          correlationId: snapshot.correlationId,
-          baseEpoch: currentCatalog.epoch,
+          correlationId,
+          baseEpoch: epoch,
           ...provenance,
           mutations: plan.mutations,
         });
 
         if (commit.status === "conflict") {
           if (commit.reason === "reset") {
-            const resetSummary = {
-              changed: false,
-              operation: "no_change",
-              attempts: totalModelAttempts,
-              reason: "guild_memory_reset",
-            } satisfies GuildMemoryReflectionSummary;
-
-            await this.complete(snapshot.correlationId, resetSummary);
-            stash("completed", resetSummary);
-
-            return resetSummary;
+            return await this.completeReset(correlationId, totalModelAttempts);
           }
-
           if (commitAttempt < GUILD_MEMORY_COMMIT_ATTEMPTS) {
             continue;
           }
@@ -138,32 +191,30 @@ export class GuildMemoryReflectionRunner {
           );
         }
 
-        const committedSummary = getGuildMemoryReflectionSummary(planWithAttempts, commit);
-
-        stash("written", committedSummary);
-        assertNotAborted(fiber, "before completing");
-        await this.complete(snapshot.correlationId, committedSummary);
-        stash("completed", committedSummary);
-
-        return committedSummary;
+        const summary = getGuildMemoryReflectionSummary(plan, commit);
+        await this.options.store.complete(correlationId, summary);
+        return summary;
       }
 
       throw new Error("Guild memory reflection exhausted commit attempts.");
     } catch (error) {
-      const message = getErrorMessage(error);
-
-      if (error instanceof GuildMemoryReflectionAbortError) {
-        await this.options.store.abort(snapshot.correlationId, message);
-      } else {
-        await this.options.store.fail(snapshot.correlationId, message);
+      controls?.signal.throwIfAborted();
+      if (!controls) {
+        await this.options.store.fail(correlationId, getErrorMessage(error));
       }
-
       throw error;
     }
   }
 
-  private async complete(correlationId: string, reflection: GuildMemoryReflectionSummary) {
-    await this.options.store.complete(correlationId, reflection);
+  private async completeReset(correlationId: string, attempts: number) {
+    const summary = {
+      changed: false,
+      operation: "no_change",
+      attempts,
+      reason: "guild_memory_reset",
+    } satisfies GuildMemoryReflectionSummary;
+    await this.options.store.complete(correlationId, summary);
+    return summary;
   }
 }
 
@@ -195,31 +246,4 @@ function getMemoryCommitProvenance(
 
 function assertNever(value: never): never {
   throw new Error(`Unsupported guild memory evidence: ${String(value)}`);
-}
-
-class GuildMemoryReflectionAbortError extends Error {
-  constructor(stage: string, reason: unknown) {
-    const reasonText = getAbortReasonText(reason);
-    super(
-      reasonText
-        ? `Guild memory reflection was canceled ${stage}: ${reasonText}`
-        : `Guild memory reflection was canceled ${stage}.`,
-    );
-    this.name = "GuildMemoryReflectionAbortError";
-  }
-}
-
-function assertNotAborted(fiber: FiberContext | undefined, stage: string) {
-  if (!fiber?.signal.aborted) {
-    return;
-  }
-  throw new GuildMemoryReflectionAbortError(stage, fiber.signal.reason);
-}
-
-function getAbortReasonText(reason: unknown) {
-  if (reason === undefined || reason === null) {
-    return "";
-  }
-
-  return reason instanceof Error ? reason.message : String(reason);
 }

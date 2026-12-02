@@ -1,8 +1,9 @@
 import { createOpenAI } from "@ai-sdk/openai";
+import { createAI } from "agents/models/pi-ai";
 import { createGatewayProvider } from "workers-ai-provider/gateway";
 
 export const CHAT_MODEL = "gpt-6.1-sol";
-export const CHANNEL_CONTEXT_REFLECTION_MODEL = {
+export const REFLECTION_MODEL = {
   id: "openai/gpt-6-luna",
   reasoning: "medium",
 } as const;
@@ -75,15 +76,15 @@ export const ARTIFACT_SUMMARY_PROVIDER_OPTIONS = {
   },
 } as const satisfies OpenAIProviderOptions;
 
-export const MEMORY_REFLECTION_PROVIDER_OPTIONS = {
-  openai: {
-    reasoningEffort: "low",
-    textVerbosity: "low",
-    store: false,
-  },
-} as const satisfies OpenAIProviderOptions;
-
 export type ModelProviderOptions = OpenAIProviderOptions;
+
+export function createSturmPiAI(env: Pick<Env, "AI">) {
+  return createAI({
+    binding: env.AI,
+    id: CHAT_AI_GATEWAY_ID,
+    requestTimeoutMs: REPLY_CHAT_BASE_TIMEOUT_MS,
+  });
+}
 
 export function createChatModel(
   env: Pick<Env, "AI">,

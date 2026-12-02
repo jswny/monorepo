@@ -82,13 +82,13 @@ describe("debug AI integration", () => {
       const submission = getOptionalRecord(status, "submission");
       const memoryReflection = getOptionalRecord(status, "memoryReflection");
 
-      const fiber = memoryReflection ? getOptionalRecord(memoryReflection, "fiber") : null;
+      const task = memoryReflection ? getOptionalRecord(memoryReflection, "task") : null;
 
       return (
         delivery?.status === "delivered" &&
         submission?.status === "completed" &&
         memoryReflection?.status === "completed" &&
-        fiber?.status === "completed"
+        task?.status === "completed"
       );
     });
 
@@ -107,9 +107,8 @@ describe("debug AI integration", () => {
       correlationId,
       status: "completed",
     });
-    expect(getRecord(getRecord(chatStatus, "memoryReflection"), "fiber")).toMatchObject({
-      name: `guild-memory-reflection:${correlationId}`,
-      idempotencyKey: `guild-memory-reflection:${correlationId}`,
+    expect(getRecord(getRecord(chatStatus, "memoryReflection"), "task")).toMatchObject({
+      name: "sturm.guild-memory-reflection",
       status: "completed",
     });
 
