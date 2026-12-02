@@ -10,7 +10,7 @@ import {
 } from "./channel-context";
 import type { DiscordChatRequest } from "./discord/types";
 import { getErrorMessage, logInfo, logWarn } from "./logging";
-import { CHAT_AI_GATEWAY_FLOWS, createChatAiGatewayMetadata, REFLECTION_MODEL } from "./model";
+import { CHAT_AI_GATEWAY_FLOWS, createChatAiGatewayMetadata } from "./model";
 
 const CHANNEL_CONTEXT_REFLECTION_ATTEMPTS = 2;
 
@@ -82,12 +82,13 @@ function retryReflection(attempt: number, error: unknown, correlationId: string)
 
 export function createChannelContextReflectionTask(options: {
   ai: ReturnType<typeof createAI>;
+  modelConfig: Env["STURM_REFLECTION_MODEL"];
   store: ChannelContextStore;
   loadSnapshot: (correlationId: string) => Promise<ChannelContextReflectionSnapshot | undefined>;
   affinity: () => string | undefined;
 }) {
-  const { ai, store, loadSnapshot, affinity } = options;
-  const model = ai(REFLECTION_MODEL.id);
+  const { ai, modelConfig, store, loadSnapshot, affinity } = options;
+  const model = ai(`openai/${modelConfig.id}`);
   const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
   return defineTask<ChannelContextReflectionInput, ReflectionPhase, null>({
@@ -140,7 +141,7 @@ export function createChannelContextReflectionTask(options: {
               ],
             },
             {
-              reasoning: REFLECTION_MODEL.reasoning,
+              reasoning: modelConfig.reasoning,
               disableContinuation: true,
               sessionId: affinity(),
               signal: runtime.signal,

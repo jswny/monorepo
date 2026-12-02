@@ -29,7 +29,7 @@ const imageSummarySchema = z.object({
     .describe("A 2-3 sentence summary of visible image content for future conversation context."),
 });
 
-export type DiscordArtifactSummaryEnv = Pick<Env, "AI" | "ARTIFACTS_BUCKET">;
+export type DiscordArtifactSummaryEnv = Pick<Env, "AI" | "ARTIFACTS_BUCKET" | "STURM_CHAT_MODEL">;
 
 export async function summarizeDiscordArtifacts(
   env: DiscordArtifactSummaryEnv,

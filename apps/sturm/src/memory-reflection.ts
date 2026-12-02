@@ -1,6 +1,6 @@
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
 import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
-import type { Model } from "@earendil-works/pi-ai";
+import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import type { DiscordChatRequest } from "./discord/types";
 import { formatGuildMemoryReflectionContext } from "./guild-memory-formatter";
@@ -17,7 +17,6 @@ import type {
   GuildMemoryReflectionEvidence,
 } from "./guild-memory-reflection-evidence-snapshot";
 import type { GuildMemoryCatalog, GuildMemoryCommitResult, GuildMemoryMutation } from "./memory";
-import { REFLECTION_MODEL } from "./model";
 import type { GuildMemberSearchResult } from "./nickname";
 import { isTimestampBefore, pruneDurableStorageRecords } from "./storage-prune";
 
@@ -117,6 +116,7 @@ export type GuildMemoryReflectionSnapshot = {
 
 export type ReflectGuildMemoryInput = {
   model: Model<string>;
+  reasoning: ThinkingLevel;
   stream: StreamFn;
   signal?: AbortSignal;
   currentCatalog: GuildMemoryCatalog;
@@ -398,7 +398,7 @@ async function generateMemoryReflectionPlan(input: ReflectGuildMemoryInput) {
     },
     {
       model: input.model,
-      reasoning: REFLECTION_MODEL.reasoning,
+      reasoning: input.reasoning,
       disableContinuation: true,
       samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
       convertToLlm: (messages) => messages,

@@ -897,6 +897,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       store: this.memoryReflections,
       getProvider: () => new GuildMemoryProvider(this.env.GuildMemory, () => input.guildId),
       ai: this.ai,
+      modelConfig: this.env.STURM_REFLECTION_MODEL,
       affinity: () => this.name,
       searchGuildMembers: (_snapshot, query) =>
         searchGuildMembers(this.env, { guildId: input.guildId }, query),

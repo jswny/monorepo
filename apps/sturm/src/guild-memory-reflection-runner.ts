@@ -9,7 +9,7 @@ import type {
   GuildMemoryReflectionSnapshot,
   GuildMemoryReflectionSummary,
 } from "./memory-reflection";
-import { CHAT_AI_GATEWAY_FLOWS, createChatAiGatewayMetadata, REFLECTION_MODEL } from "./model";
+import { CHAT_AI_GATEWAY_FLOWS, createChatAiGatewayMetadata } from "./model";
 import type { GuildMemberSearchResult } from "./nickname";
 
 const GUILD_MEMORY_COMMIT_ATTEMPTS = 2;
@@ -23,6 +23,7 @@ export type GuildMemoryReflectionRunnerOptions = {
   store: GuildMemoryReflectionStore;
   getProvider(): GuildMemoryProvider;
   ai: ReturnType<typeof createAI>;
+  modelConfig: Env["STURM_REFLECTION_MODEL"];
   affinity?: () => string | undefined;
   searchGuildMembers?: (
     snapshot: GuildMemoryReflectionSnapshot,
@@ -119,10 +120,10 @@ export class GuildMemoryReflectionRunner {
         return snapshot.reflection;
       }
 
-      const { ai, searchGuildMembers } = this.options;
+      const { ai, modelConfig, searchGuildMembers } = this.options;
       const provider = this.options.getProvider();
       const provenance = getMemoryCommitProvenance(snapshot);
-      const model = ai(REFLECTION_MODEL.id, {
+      const model = ai(`openai/${modelConfig.id}`, {
         metadata: createChatAiGatewayMetadata(CHAT_AI_GATEWAY_FLOWS.memoryReflection, {
           correlationId,
           guildId: evidence.kind === "completed_turn" ? evidence.request.guildId : evidence.guildId,
@@ -143,6 +144,7 @@ export class GuildMemoryReflectionRunner {
           controls?.signal.throwIfAborted();
           const plan = await reflectGuildMemory({
             model,
+            reasoning: modelConfig.reasoning,
             stream: ai.streamFn,
             signal: controls?.signal,
             currentCatalog,

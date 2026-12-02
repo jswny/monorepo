@@ -41,7 +41,6 @@ import { createGuildMemoryReflectionTask } from "./guild-memory-reflection-runne
 import type { GuildMemoryReflectionTaskInput } from "./guild-memory-reflection-runner";
 import {
   CHAT_AI_GATEWAY_FLOWS,
-  CHAT_MODEL,
   createChatAiGatewayMetadata,
   createSturmPiAI,
   CHAT_STREAM_STALL_TIMEOUT_MS,
@@ -121,23 +120,26 @@ export class PiTurns {
 
   constructor(private readonly host: PiTurnHost) {
     const ai = createSturmPiAI(host.env);
+    const chatModel = host.env.STURM_CHAT_MODEL;
+    const chatModelId = `openai/${chatModel.id}`;
     this.guildMemoryReflection = createGuildMemoryReflectionTask(host.guildMemoryReflection(ai));
     this.channelContextReflection = createChannelContextReflectionTask({
       ai,
+      modelConfig: host.env.STURM_REFLECTION_MODEL,
       store: host.channelContext,
       loadSnapshot: host.loadChannelContextReflectionSnapshot,
       affinity: host.affinity,
     });
     this.harness = new PiHarness({
       defaults: {
-        model: { provider: "cloudflare", id: `openai/${CHAT_MODEL}` },
-        thinkingLevel: "medium",
+        model: { provider: "cloudflare", id: chatModelId },
+        thinkingLevel: chatModel.reasoning,
         maxTurns: STURM_MAX_STEPS,
       },
       harness: async ({ storage, context, onWake }) => {
         this.storage = storage;
         let request: DiscordChatRequest | undefined;
-        const replyModel = ai(`openai/${CHAT_MODEL}`, {
+        const replyModel = ai(chatModelId, {
           streamIdleTimeoutMs: CHAT_STREAM_STALL_TIMEOUT_MS,
         });
         const models = createModels();

@@ -33,6 +33,8 @@ export default defineConfig(({ mode }) => {
         },
       },
       env: {
+        STURM_CHAT_MODEL: bindings.json({ id: "gpt-6.2-sol", reasoning: "medium" } as const),
+        STURM_REFLECTION_MODEL: bindings.json({ id: "gpt-6-luna", reasoning: "medium" } as const),
         DISCORD_APPLICATION_ID: bindings.secret(),
         DISCORD_PUBLIC_KEY: bindings.secret(),
         DISCORD_TOKEN: bindings.secret(),

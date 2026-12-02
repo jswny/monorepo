@@ -1229,6 +1229,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       store: this.memoryReflections,
       getProvider: () => this.guildMemoryProvider,
       ai,
+      modelConfig: this.env.STURM_REFLECTION_MODEL,
       affinity: () => this.sessionAffinity,
       searchGuildMembers: (snapshot, query) => {
         const request = requireCompletedTurnMemoryRequest(snapshot);
