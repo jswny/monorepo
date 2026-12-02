@@ -1,6 +1,7 @@
 import { WORKSPACE_ROOT, Workspace } from "@cloudflare/computer";
 import { Agent, isPlatformTransientError } from "agents";
 import type { FiberInspection, FiberRecoveryContext, FiberRecoveryResult } from "agents";
+import { Browser, browserRun } from "agents/browser";
 import { PiTurns, STURM_MAX_STEPS } from "./pi-turns";
 import type { ToolSet } from "ai";
 import type { StoredResponseArtifact } from "./artifacts";
@@ -84,7 +85,7 @@ import {
 } from "./scheduled-tasks";
 import type { ScheduledChannelTaskSchedule, ScheduledChannelTaskPayload } from "./scheduled-tasks";
 import { createDiscordSystemPrompt } from "./session-context";
-import { createBrowserAutomationTools, createDiscordTools } from "./tools";
+import { createDiscordTools } from "./tools";
 import type { UserPromptController } from "./tools/user-prompts";
 
 const HOUSEKEEPING_INTERVAL_SECONDS = 24 * 60 * 60;
@@ -121,6 +122,7 @@ type DiscordComponentContinuationReconciliationResult = {
 
 export class DiscordChannelAgent extends Agent<Env> {
   readonly workspace = new Workspace({ storage: this.ctx.storage });
+  readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
   private readonly maxSteps = STURM_MAX_STEPS;
 
   private discordDeliveries = new DiscordDeliveryStore(this.ctx.storage);
@@ -138,6 +140,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     env: this.env,
     storage: this.ctx.storage,
     workspace: this.workspace,
+    browser: this.browser,
     definitions: () => this.createDiscordPiTools({ correlationId: "", text: "" }),
     prepare: (id) => this.preparePiTurn(id),
     affinity: () => this.sessionAffinity,
@@ -160,7 +163,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     void ctx.blockConcurrencyWhile(() =>
       this.workspace.fs.mkdir(WORKSPACE_ROOT, { recursive: true }),
     );
-    this.lifecycle.use(this.turns.harness);
+    this.lifecycle.use(this.browser).use(this.turns.harness);
   }
   private botUserId?: string;
   private botUserIdPromise?: Promise<string | undefined>;
@@ -190,6 +193,8 @@ export class DiscordChannelAgent extends Agent<Env> {
     if (record.status === "running") {
       await this.discordDeliveries.markRecovering(id);
     } else {
+      // A failed run can leave a browser open. Start each new turn with a clean browser.
+      await this.browser.close();
       await this.discordDeliveries.markRunning(id);
     }
     await progress?.report({ type: "phase", label: "Reading channel context" });
@@ -201,6 +206,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     return {
       prompt: createDiscordSystemPrompt(guildMemory ?? "", runtime.text),
       request: turn,
+      progress,
       tools: this.createDiscordPiTools(
         turn,
         progress,
@@ -923,8 +929,8 @@ export class DiscordChannelAgent extends Agent<Env> {
     recentChannelBeforeMessageId?: string,
     discordBotUserId?: string,
   ): ToolSet {
-    const tools = {
-      ...createDiscordTools(this.env, {
+    return withProgressTools(
+      createDiscordTools(this.env, {
         discordRequest: turn,
         recentChannelBeforeMessageId,
         discordBotUserId,
@@ -941,10 +947,8 @@ export class DiscordChannelAgent extends Agent<Env> {
           await this.discordDeliveries.addArtifact(turn.correlationId, artifact);
         },
       }),
-      ...createBrowserAutomationTools(this.env, this.ctx),
-    };
-
-    return withProgressTools(tools, progress);
+      progress,
+    );
   }
 
   private startArtifactSummaries(turn: DiscordChatRequest) {

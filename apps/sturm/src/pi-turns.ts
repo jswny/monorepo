@@ -14,17 +14,22 @@ import {
   LiveDoc,
   ResetEntry,
   ROOT_CONVERSATION_ID,
+  ToolTask,
 } from "@earendil-works/pi-durable";
 import type {
   Cursor,
   EntryRecord,
+  HookApi,
   Task,
   TaskId,
   ToolExecutionApi,
   ToolExecutionResult,
+  ToolHookCall,
   ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import type { Browser } from "agents/browser";
+import { browserTool } from "agents/browser/pi";
 import { PiHarness } from "agents/harness/pi";
 import { asSchema } from "ai";
 import type { ToolSet, UIMessage } from "ai";
@@ -36,6 +41,7 @@ import type {
   ChannelContextReflectionSnapshot,
 } from "./channel-context-reflection";
 import { getCurrentTurnImageParts } from "./discord/current-turn-images";
+import type { DiscordProgressEvent, DiscordProgressReporter } from "./discord/progress";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
 import { discordHistoryMessage, getDiscordMessageText } from "./discord/turn";
 import type { DiscordChatRequest } from "./discord/types";
@@ -46,12 +52,14 @@ import {
   createChatAiGatewayMetadata,
   createSturmPiAI,
   CHAT_STREAM_STALL_TIMEOUT_MS,
+  BROWSER_EXECUTION_TIMEOUT_MS,
   COMPACTION_TAIL_TOKEN_BUDGET,
   COMPACTION_TOKEN_THRESHOLD,
   SCHEDULED_CHAT_MAX_RETRIES,
 } from "./model";
 import { stripModelThinkingTraces } from "./model-output";
 import { createWorkspaceTools } from "./tools/workspace";
+import { getErrorMessage, logWarn } from "./logging";
 
 export const STURM_MAX_STEPS = 10;
 const TURN_ENTRY = "sturm.discord";
@@ -96,11 +104,17 @@ export type SturmSubmission = {
   error?: string;
 };
 
-type TurnContext = { prompt: string; tools: ToolSet; request: DiscordChatRequest };
+type TurnContext = {
+  prompt: string;
+  tools: ToolSet;
+  request: DiscordChatRequest;
+  progress?: DiscordProgressReporter;
+};
 type PiTurnHost = {
   env: Env;
   storage: DurableObjectStorage;
   workspace: Workspace;
+  browser: Browser;
   definitions: () => ToolSet;
   prepare: (correlationId: string) => Promise<TurnContext | undefined>;
   affinity: () => string | undefined;
@@ -177,7 +191,16 @@ export class PiTurns {
             runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
           phases: {
             deliver: async (task, runtime, context) => {
-              await host.deliver(task.input.id);
+              const { id } = task.input;
+              await Promise.all([
+                host.deliver(id),
+                host.browser.close().catch((error: unknown) => {
+                  logWarn("Discord turn browser cleanup failed", {
+                    correlationId: id,
+                    error: getErrorMessage(error),
+                  });
+                }),
+              ]);
               await runtime.commit(
                 () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
                 context,
@@ -198,9 +221,23 @@ export class PiTurns {
         );
         registry.install({
           name: "sturm",
-          tools: [...tools, ...createWorkspaceToolRegistrations(host.workspace)],
+          tools: [
+            ...tools,
+            ...createWorkspaceToolRegistrations(host.workspace),
+            browserTool({
+              browser: host.browser,
+              loader: host.env.LOADER,
+              timeoutMs: BROWSER_EXECUTION_TIMEOUT_MS,
+            }),
+          ],
           tasks: [deliver, this.channelContextReflection, this.guildMemoryReflection],
           hooks: [
+            hook(ToolTask, {
+              beforeTool: (call, api, context) =>
+                this.reportBrowserTool(call, api, context, "started"),
+              afterTool: (call, result, api, context) =>
+                this.reportBrowserTool(call, api, context, result.isError ? "failed" : "finished"),
+            }),
             hook(GenerationTask, {
               beforeRequest: async ({ messages }, api, context) => {
                 const live = await api.snapshot(LiveDoc, api.conversationId, context);
@@ -473,8 +510,30 @@ export class PiTurns {
 
   async reset() {
     await this.harness.session().abort();
+    await this.host.browser.close();
     await this.harness.session().reset();
     this.prepared = undefined;
+  }
+
+  private async reportBrowserTool(
+    call: ToolHookCall,
+    api: HookApi,
+    context: Context,
+    status: Extract<DiscordProgressEvent, { type: "tool" }>["status"],
+  ): Promise<undefined> {
+    if (call.name !== "browser" || context.abortSignal?.aborted) {
+      return;
+    }
+    const live = await api.snapshot(LiveDoc, api.conversationId, context);
+    const first = live?.run?.first;
+    const id = first === undefined ? undefined : readCorrelation(await api.entry(first, context));
+    const turn = id ? await this.prepare(id) : undefined;
+    await turn?.progress?.report({
+      type: "tool",
+      toolName: call.name,
+      toolCallId: call.id,
+      status,
+    });
   }
 
   private prepare(id: string) {

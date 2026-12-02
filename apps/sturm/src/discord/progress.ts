@@ -315,7 +315,7 @@ const TOOL_PROGRESS_COPY = new Map<string, ToolProgressCopy>(
       finished: "Prepared a file attachment",
       failed: "File attachment preparation failed",
     },
-    browser_execute: {
+    browser: {
       started: "Using the browser",
       finished: "Finished using the browser",
       failed: "Browser task failed",

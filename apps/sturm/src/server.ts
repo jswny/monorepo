@@ -5,8 +5,6 @@ import { logError } from "./logging";
 
 export { DiscordChannelAgent } from "./agent";
 
-export { CodemodeRuntime } from "@cloudflare/codemode";
-
 export { DiscordRestDispatcher } from "./discord/rest-dispatcher";
 
 export { GuildMemoryObserverAgent } from "./guild-memory-observer";

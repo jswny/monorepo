@@ -11,7 +11,6 @@ import type { SearchEnv } from "../search";
 import type { StickerEnv } from "../stickers";
 import { createArchiveTools } from "./archive";
 import { createArtifactTools } from "./artifacts";
-import { createBrowserAutomationTools } from "./browser";
 import { createDiscordMessageHistoryTools } from "./discord-message-history";
 import { createDiscordMessageSearchTools } from "./discord-message-search";
 import { createEmojiTools } from "./emojis";
@@ -76,5 +75,3 @@ export function createDiscordTools(env: ToolEnv, options: ToolOptions = {}) {
     ...createArtifactTools(env, options.workspace, options),
   };
 }
-
-export { createBrowserAutomationTools };

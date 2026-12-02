@@ -1,4 +1,5 @@
-import { ToolResultEntry } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { ROOT_CONVERSATION_ID, ToolResultEntry } from "@earendil-works/pi-durable";
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
@@ -28,6 +29,77 @@ const user = {
 } as const;
 
 describe("debug AI integration", () => {
+  it("uses the native Pi browser across calls and closes it at turn end and on reset", async () => {
+    const correlationId = crypto.randomUUID();
+    const location = { ...surface, channelId: correlationId };
+    const agent = env.ChatAgent.getByName(getDiscordGuildChannelConversationName(location));
+    const title = "Sturm Browser Check";
+    const url = `data:text/html,${encodeURIComponent(`<title>${title}</title><h1>${title}</h1>`)}`;
+    const sessionIds = new Set<string>();
+
+    try {
+      await agent.getDebugDiscordStatus(correlationId);
+      const staleSessionId = await runInDurableObject(agent, async (instance) => {
+        const { browser } = instance;
+        const { sessionId } = await browser.resolve();
+        const connect = browser.connect.bind(browser);
+        browser.connect = async (options) => {
+          const connection = await connect(options);
+          sessionIds.add(connection.sessionId);
+          return connection;
+        };
+        return sessionId;
+      });
+      const chat = await postJson("/debug/chat", {
+        surface: location,
+        user,
+        correlationId,
+        text: [
+          `Use the browser tool in two separate calls. First, navigate the active tab to ${url}.`,
+          "In the second call, reuse the active tab without navigating, capture a screenshot, and return it as an image tool result.",
+          "Read the heading from the screenshot and reply with that heading.",
+        ].join(" "),
+      });
+      expect(chat.status).toBe(200);
+      expect(expectString(chat.body.response, "browser response")).toContain(title);
+      expect(sessionIds.size).toBe(1);
+      expect(sessionIds.has(staleSessionId)).toBe(false);
+
+      await runInDurableObject(agent, async (instance) => {
+        const pi = await instance["turns"].harness.pi();
+        const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+        await conversation?.waitForIdle(BACKGROUND_CONTEXT);
+        const browserResults = (await instance["turns"].history())
+          .filter((entry) => ToolResultEntry.is(entry))
+          .flatMap((entry) => entry.model ?? [])
+          .filter((message) => message.role === "toolResult" && message.toolName === "browser");
+        expect(browserResults.length).toBeGreaterThanOrEqual(2);
+        expect(
+          browserResults.some(
+            (message) =>
+              message.role === "toolResult" &&
+              message.content.some((part) => part.type === "image"),
+          ),
+        ).toBe(true);
+        expect(await instance.browser.close()).toBe(false);
+        await instance.browser.resolve();
+      });
+
+      const reset = await postJson("/debug/reset", {
+        surface: location,
+        correlationId: `${correlationId}-reset`,
+      });
+      expect(reset.status).toBe(200);
+      await runInDurableObject(agent, async (instance) => {
+        expect(await instance.browser.close()).toBe(false);
+      });
+    } finally {
+      await runInDurableObject(agent, async (instance) => {
+        await instance.browser.close();
+      });
+    }
+  });
+
   it("uses the workspace through Pi before and after eviction, exports files, and preserves reset scope", async () => {
     const correlationId = `debug-ai-integration-${crypto.randomUUID()}`;
     const resetCorrelationId = `${correlationId}-reset`;
