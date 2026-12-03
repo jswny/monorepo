@@ -2,18 +2,14 @@ import { z } from "zod";
 import { discordAttachmentSchema } from "./snapshot-schema";
 import { isToolUIPart } from "ai";
 import type { UIMessage } from "ai";
-import { hydrateStoredArtifacts, toStoredResponseArtifact } from "../artifacts";
-import type { ResponseArtifact, StoredResponseArtifact } from "../artifacts";
+import { hydrateStoredArtifacts } from "../artifacts";
+import type { ArtifactFiles, ResponseArtifact, StoredResponseArtifact } from "../artifacts";
 import { stripModelThinkingTraces } from "../model-output";
-import {
-  formatAssistantMessageText,
-  formatDiscordResponseText,
-  formatDiscordUserMessage,
-} from "./format";
+import { formatAssistantMessageText, formatDiscordUserMessage } from "./format";
 import type { DiscordChatRequest, DiscordChatResponse } from "./types";
 
-const MAX_DISCORD_RESPONSE_ARTIFACTS = 10;
-const MAX_DISCORD_RESPONSE_ARTIFACT_BYTES = 24 * 1024 * 1024;
+export const MAX_DISCORD_RESPONSE_ARTIFACTS = 10;
+export const MAX_DISCORD_RESPONSE_ARTIFACT_BYTES = 24 * 1024 * 1024;
 
 export const discordHistoryMessage = z.object({
   id: z.string(),
@@ -123,34 +119,26 @@ export function getDiscordTurnFromUserMessage(message: UIMessage): DiscordChatRe
   };
 }
 
-export function createDiscordResponseFromAssistantMessage(
-  text: string,
-  artifacts: Array<ResponseArtifact>,
-): DiscordChatResponse {
-  const cleanText = stripModelThinkingTraces(text);
-
-  return {
-    content: formatDiscordResponseText(cleanText, artifacts),
-    attachments: artifacts.map((artifact) => ({
-      filename: artifact.filename,
-      mimeType: artifact.mimeType,
-      artifactKey: artifact.artifactKey,
-      sha256: artifact.sha256,
-      base64: artifact.base64,
-      description: formatAttachmentDescription(artifact),
-    })),
-  };
+export function createDiscordResponseAttachments(artifacts: Array<ResponseArtifact>) {
+  return artifacts.map((artifact) => ({
+    filename: artifact.filename,
+    mimeType: artifact.mimeType,
+    artifactKey: artifact.artifactKey,
+    sha256: artifact.sha256,
+    base64: artifact.base64,
+    description: formatAttachmentDescription(artifact),
+  }));
 }
 
-export function createAssistantHistoryText(text: string, artifacts: Array<ResponseArtifact>) {
+export function createAssistantHistoryText(text: string, artifacts: Array<StoredResponseArtifact>) {
   return formatAssistantMessageText(stripModelThinkingTraces(text), artifacts);
 }
 
 export async function hydrateStoredResponseArtifacts(
-  env: Env,
+  files: ArtifactFiles,
   storedArtifacts: Array<StoredResponseArtifact> = [],
 ): Promise<Array<ResponseArtifact>> {
-  return hydrateStoredArtifacts(env, storedArtifacts, {
+  return hydrateStoredArtifacts(files, storedArtifacts, {
     maxArtifacts: MAX_DISCORD_RESPONSE_ARTIFACTS,
     maxTotalBytes: MAX_DISCORD_RESPONSE_ARTIFACT_BYTES,
   });
@@ -241,7 +229,7 @@ export function getDiscordArtifactsFromAssistantMessage(
 export function withAssistantText(
   message: UIMessage,
   text: string,
-  artifacts: Array<ResponseArtifact> = [],
+  artifacts: Array<StoredResponseArtifact> = [],
   options: { preserveToolActivity?: boolean } = {},
 ): UIMessage {
   const preservedParts = options.preserveToolActivity
@@ -253,7 +241,7 @@ export function withAssistantText(
     metadata: {
       ...(message.metadata ?? {}),
       source: "discord",
-      artifacts: artifacts.map(toStoredResponseArtifact),
+      artifacts,
     },
     parts: [...preservedParts, { type: "text", text }],
   };
@@ -356,10 +344,11 @@ const artifactFields = {
   mimeType: z.string(),
   artifactKey: z.string(),
   sha256: z.string(),
+  sizeBytes: z.number().nonnegative().optional(),
   description: z.string().optional(),
   visualSummary: z.string().optional(),
 };
-const storedArtifact = z.discriminatedUnion("source", [
+export const storedArtifactSchema = z.discriminatedUnion("source", [
   z.object({
     ...artifactFields,
     source: z.literal("discord_attachment"),
@@ -389,6 +378,11 @@ const storedArtifact = z.discriminatedUnion("source", [
   }),
   z.object({
     ...artifactFields,
+    source: z.literal("browser_screenshot"),
+    metadata: z.object({ correlationId: z.string() }),
+  }),
+  z.object({
+    ...artifactFields,
     source: z.literal("workspace_export"),
     metadata: z.object({ workspacePath: z.string() }),
   }),
@@ -399,7 +393,7 @@ function getStoredArtifactMetadata(value: unknown): Array<StoredResponseArtifact
     return undefined;
   }
   return value.flatMap((item) => {
-    const result = storedArtifact.safeParse(item);
+    const result = storedArtifactSchema.safeParse(item);
     return result.success ? [result.data] : [];
   });
 }

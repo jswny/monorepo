@@ -1,6 +1,9 @@
 import { logError, logWarn, getErrorMessage } from "./logging";
-import { storeResponseArtifact } from "./artifacts";
-import type { ArtifactEnv, ResponseArtifact, ImageGenerationArtifactMetadata } from "./artifacts";
+import type {
+  ArtifactFiles,
+  StoredResponseArtifact,
+  ImageGenerationArtifactMetadata,
+} from "./artifacts";
 import {
   CHAT_AI_GATEWAY_FLOWS,
   CHAT_AI_GATEWAY_ID,
@@ -16,9 +19,9 @@ import {
 import type { ChatAiGatewayCorrelation } from "./model";
 import { readResponseBytesWithLimit } from "./http";
 
-export type ImageEnv = ArtifactEnv;
+export type ImageEnv = Pick<Env, "AI">;
 
-export type GeneratedImage = ResponseArtifact<"image_generation">;
+export type GeneratedImage = StoredResponseArtifact<"image_generation">;
 
 export type ImageAspectRatio =
   | "1:1"
@@ -42,12 +45,11 @@ export type GenerateImageInput = {
 
 export type GenerateImageOptions = {
   correlation?: ChatAiGatewayCorrelation;
+  signal?: AbortSignal;
 };
 
 export type GenerateImageResponse = {
   success: boolean;
-  attached?: boolean;
-  artifactId?: string;
   aspectRatio?: ImageAspectRatio;
   resolution?: ImageResolution;
   error?: string;
@@ -66,9 +68,11 @@ const GENERATED_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 export async function generateImage(
   env: ImageEnv,
+  files: ArtifactFiles,
   input: GenerateImageInput,
   options: GenerateImageOptions = {},
 ): Promise<{ artifact?: GeneratedImage; response: GenerateImageResponse }> {
+  const generation = await files.generation();
   const request = normalizeGenerateImageInput(input);
   const { prompt, aspectRatio, resolution } = request;
   const outputFormat = IMAGE_GENERATION_OUTPUT_FORMAT;
@@ -112,7 +116,6 @@ export async function generateImage(
     return {
       response: {
         success: false,
-        attached: false,
         aspectRatio,
         resolution,
         error: "AI Gateway image generation failed.",
@@ -137,7 +140,6 @@ export async function generateImage(
     return {
       response: {
         success: false,
-        attached: false,
         aspectRatio,
         resolution,
         error: "AI Gateway image generation returned no image.",
@@ -163,7 +165,6 @@ export async function generateImage(
     return {
       response: {
         success: false,
-        attached: false,
         aspectRatio,
         resolution,
         error: "Generated image could not be downloaded.",
@@ -175,29 +176,27 @@ export async function generateImage(
   const filename = `${id}-generated-image.${downloaded.extension}`;
 
   try {
-    const artifact = await storeResponseArtifact(env, {
-      id,
-      source: "image_generation",
-      mimeType: downloaded.mimeType,
-      filename,
-      artifactKey: createGeneratedImageArtifactKey(filename),
-      keyPrefix: "images/generated",
-      bytes: downloaded.bytes,
-      metadata: {
-        prompt,
-        model: IMAGE_MODEL,
-        aspectRatio,
-        resolution,
-      } satisfies ImageGenerationArtifactMetadata,
-      description: `Generated image for: ${prompt}`,
-    });
+    const artifact = await files.save(
+      {
+        source: "image_generation",
+        mimeType: downloaded.mimeType,
+        filename,
+        bytes: downloaded.bytes,
+        metadata: {
+          prompt,
+          model: IMAGE_MODEL,
+          aspectRatio,
+          resolution,
+        } satisfies ImageGenerationArtifactMetadata,
+        description: `Generated image for: ${prompt}`,
+      },
+      { generation, signal: options.signal },
+    );
 
     return {
       artifact,
       response: {
         success: true,
-        attached: true,
-        artifactId: artifact.id,
         aspectRatio,
         resolution,
       },
@@ -205,7 +204,6 @@ export async function generateImage(
   } catch (error) {
     logError("Generated image artifact storage failed", error, {
       model: IMAGE_MODEL,
-      artifactKey: createGeneratedImageArtifactKey(filename),
       aiGatewayLogId: env.AI.aiGatewayLogId,
       aspectRatio,
       googleSearch: IMAGE_GENERATION_GOOGLE_SEARCH,
@@ -217,7 +215,6 @@ export async function generateImage(
     return {
       response: {
         success: false,
-        attached: false,
         aspectRatio,
         resolution,
         error: "Generated image could not be stored.",
@@ -295,10 +292,4 @@ function getRequiredJpegMimeType(contentType: string | null) {
   }
 
   return mimeType;
-}
-
-function createGeneratedImageArtifactKey(filename: string) {
-  const date = new Date().toISOString().slice(0, 10);
-
-  return `images/generated/${date}/${filename}`;
 }

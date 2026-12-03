@@ -310,7 +310,7 @@ const TOOL_PROGRESS_COPY = new Map<string, ToolProgressCopy>(
       finished: "Generated an image",
       failed: "Image generation failed",
     },
-    exportWorkspaceFile: {
+    attachFile: {
       started: "Preparing a file attachment",
       finished: "Prepared a file attachment",
       failed: "File attachment preparation failed",

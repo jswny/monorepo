@@ -2,7 +2,8 @@ import { tool } from "ai";
 import { z } from "zod";
 import { generateImage } from "../images";
 import type { ImageEnv } from "../images";
-import type { ResponseArtifact } from "../artifacts";
+import type { ArtifactFiles } from "../artifacts";
+import { storedArtifactSchema } from "../discord/turn";
 import { DEFAULT_IMAGE_ASPECT_RATIO, DEFAULT_IMAGE_RESOLUTION } from "../model";
 
 const imageAspectRatioSchema = z.enum([
@@ -22,16 +23,7 @@ const imageResolutionSchema = z.enum(["1K", "2K", "4K"]);
 
 const generateImageResponseSchema = z.object({
   success: z.boolean().describe("Whether image generation completed"),
-  attached: z
-    .boolean()
-    .optional()
-    .describe("Whether the generated image was attached to the final Discord/debug response"),
-  artifactId: z
-    .string()
-    .optional()
-    .describe(
-      "Tool-only generated image artifact handle for same-turn follow-up artifact tools. Do not include in final chat text.",
-    ),
+  artifact: storedArtifactSchema.optional(),
   aspectRatio: imageAspectRatioSchema.optional().describe("Generated image aspect ratio"),
   resolution: imageResolutionSchema.optional().describe("Generated image resolution tier"),
   error: z.string().optional().describe("Error message when generation failed"),
@@ -47,15 +39,15 @@ type ImageRequestContext = {
 
 export function createImageTools(
   env: ImageEnv,
+  files: ArtifactFiles,
   options: {
-    onArtifactCreated?: (artifact: ResponseArtifact) => void | Promise<void>;
     discordRequest?: ImageRequestContext;
   } = {},
 ) {
   return {
     generateImage: tool({
       description:
-        "Generate an image from a text prompt and attach it to the response. Use when the user asks you to create, draw, render, or generate an image. Sturm automatically attaches successful generated images to the final Discord/debug response. In the final chat response, briefly say the image is attached; do not include Markdown image syntax, attachment:// URLs, file links, filenames, raw artifact IDs, hashes, provider/model metadata, prompt dumps, or other internal references unless the user explicitly asks for diagnostic details. The returned artifactId is only a tool handle for same-turn follow-up artifact tools such as sticker or emoji creation.",
+        "Generate an image and retain its original as a frozen artifact. Use its artifact ID with attachFile to send it or saveArtifact to make a workspace copy.",
       inputSchema: z.object({
         prompt: z.string().min(1).describe("Detailed visual prompt for the image generator"),
         aspectRatio: imageAspectRatioSchema
@@ -70,9 +62,10 @@ export function createImageTools(
           ),
       }),
       outputSchema: generateImageResponseSchema,
-      execute: async ({ prompt, aspectRatio, resolution }) => {
+      execute: async ({ prompt, aspectRatio, resolution }, { abortSignal }) => {
         const { artifact, response } = await generateImage(
           env,
+          files,
           {
             prompt,
             aspectRatio,
@@ -80,14 +73,11 @@ export function createImageTools(
           },
           {
             correlation: getImageGenerationCorrelation(options.discordRequest),
+            signal: abortSignal,
           },
         );
 
-        if (artifact) {
-          await options.onArtifactCreated?.(artifact);
-        }
-
-        return response;
+        return { ...response, artifact };
       },
       toModelOutput: ({ output }) => ({
         type: "text",
@@ -102,11 +92,14 @@ function formatGenerateImageOutput(output: GenerateImageToolResponse) {
     return `Image generation failed: ${output.error ?? "Unknown error."}`;
   }
 
-  const lines = ["Image generation succeeded.", `attached: ${output.attached ? "yes" : "no"}`];
+  const lines = ["Image generated and saved."];
 
-  if (output.artifactId) {
+  if (output.artifact) {
     lines.push(
-      `artifactId: ${output.artifactId} (same-turn tool handle only; do not include in final response text)`,
+      `artifactId: ${output.artifact.id}`,
+      `filename: ${output.artifact.filename}`,
+      `mimeType: ${output.artifact.mimeType}`,
+      `sizeBytes: ${output.artifact.sizeBytes}`,
     );
   }
 
@@ -117,10 +110,6 @@ function formatGenerateImageOutput(output: GenerateImageToolResponse) {
   if (output.resolution) {
     lines.push(`resolution: ${output.resolution}`);
   }
-  lines.push(
-    "Final response guidance: briefly say the image is attached. Do not write Markdown image syntax, attachment URLs, filenames, artifact IDs, hashes, provider metadata, or prompt dumps unless the user explicitly asks for diagnostics.",
-  );
-
   return lines.join("\n");
 }
 

@@ -1,7 +1,7 @@
 import { generateText, Output } from "ai";
 import type { ModelMessage } from "ai";
 import { z } from "zod";
-import type { StoredResponseArtifact } from "../artifacts";
+import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import { getErrorMessage, logWarn } from "../logging";
 import { stripModelThinkingTraces } from "../model-output";
 import {
@@ -29,10 +29,11 @@ const imageSummarySchema = z.object({
     .describe("A 2-3 sentence summary of visible image content for future conversation context."),
 });
 
-export type DiscordArtifactSummaryEnv = Pick<Env, "AI" | "ARTIFACTS_BUCKET" | "STURM_CHAT_MODEL">;
+export type DiscordArtifactSummaryEnv = Pick<Env, "AI" | "STURM_CHAT_MODEL">;
 
 export async function summarizeDiscordArtifacts(
   env: DiscordArtifactSummaryEnv,
+  files: ArtifactFiles,
   request: DiscordChatRequest,
   sessionAffinity: string | undefined,
 ): Promise<DiscordChatRequest> {
@@ -44,7 +45,7 @@ export async function summarizeDiscordArtifacts(
 
   const summaries = await Promise.all(
     imageArtifacts.map((artifact) =>
-      summarizeDiscordImageArtifact(env, request, artifact, sessionAffinity),
+      summarizeDiscordImageArtifact(env, files, request, artifact, sessionAffinity),
     ),
   );
 
@@ -78,12 +79,13 @@ function shouldSummarizeImageArtifact(
 
 async function summarizeDiscordImageArtifact(
   env: DiscordArtifactSummaryEnv,
+  files: ArtifactFiles,
   request: DiscordChatRequest,
   artifact: StoredResponseArtifact<"discord_attachment">,
   sessionAffinity: string | undefined,
 ): Promise<{ artifactId: string; summary?: string }> {
   try {
-    const object = await env.ARTIFACTS_BUCKET.get(artifact.artifactKey);
+    const object = await files.open(artifact);
 
     if (!object?.body) {
       logWarn("Image artifact summary skipped missing artifact", {
@@ -97,6 +99,7 @@ async function summarizeDiscordImageArtifact(
     }
 
     if (object.size > IMAGE_SUMMARY_MAX_BYTES) {
+      await object.body.cancel();
       logWarn("Image artifact summary skipped oversized artifact", {
         correlationId: request.correlationId,
         artifactId: artifact.id,
@@ -109,19 +112,18 @@ async function summarizeDiscordImageArtifact(
       return { artifactId: artifact.id };
     }
 
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    const storedMimeType = normalizeMimeType(headers.get("content-type"));
+    const storedMimeType = normalizeMimeType(object.mimeType);
 
     const mediaType = isSupportedImageMimeType(storedMimeType)
       ? storedMimeType
       : normalizeMimeType(artifact.mimeType);
 
     if (!isSupportedImageMimeType(mediaType)) {
+      await object.body.cancel();
       return { artifactId: artifact.id };
     }
 
-    const bytes = new Uint8Array(await object.arrayBuffer());
+    const bytes = new Uint8Array(await new Response(object.body).arrayBuffer());
 
     if (!bytes.byteLength || bytes.byteLength > IMAGE_SUMMARY_MAX_BYTES) {
       return { artifactId: artifact.id };

@@ -2,7 +2,7 @@ import type { ModelMessage } from "ai";
 import { formatModelArtifactReferences } from "./artifact-references";
 import type { DiscordChatRequest } from "./types";
 import { formatDiscordUserSnapshot } from "./user-snapshot-formatter";
-import type { ResponseArtifact } from "../artifacts";
+import type { StoredResponseArtifact } from "../artifacts";
 
 /**
  * The AI SDK's downloadAssets step runs `new URL(data)` on every file
@@ -47,7 +47,7 @@ User message:
 ${request.text}${artifacts ? `\n\n${artifacts}` : ""}${attachments ? `\n\n${attachments}` : ""}`;
 }
 
-export function formatAssistantMessageText(text: string, artifacts: Array<ResponseArtifact>) {
+export function formatAssistantMessageText(text: string, artifacts: Array<StoredResponseArtifact>) {
   const artifactMessage = formatModelArtifactReferences(artifacts, {
     heading: "Internal artifact references for future tool use:",
     includeUsageGuidance: false,
@@ -62,7 +62,7 @@ export function formatAssistantMessageText(text: string, artifacts: Array<Respon
   return trimmed || artifactMessage || "I did not get a text response.";
 }
 
-export function formatDiscordResponseText(text: string, artifacts: Array<ResponseArtifact>) {
+export function formatDiscordResponseText(text: string, artifacts: Array<StoredResponseArtifact>) {
   const trimmed = text.trim();
 
   if (trimmed) {
@@ -70,7 +70,7 @@ export function formatDiscordResponseText(text: string, artifacts: Array<Respons
   }
 
   if (artifacts.length === 1) {
-    return artifacts[0].mimeType.startsWith("image/")
+    return artifacts[0].source === "image_generation"
       ? "Generated image."
       : `Attached ${artifacts[0].filename}.`;
   }

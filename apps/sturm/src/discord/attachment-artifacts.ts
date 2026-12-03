@@ -1,26 +1,15 @@
-import {
-  sanitizeArtifactFilename,
-  storeResponseArtifact,
-  toStoredResponseArtifact,
-} from "../artifacts";
-import type {
-  ArtifactEnv,
-  DiscordAttachmentArtifactMetadata,
-  StoredResponseArtifact,
-} from "../artifacts";
+import { sanitizeArtifactFilename } from "../artifacts";
+import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import { readResponseBytesWithLimit, readResponseTextWithLimit } from "../http";
 import { getErrorMessage, logWarn } from "../logging";
 import type { DiscordChatRequest, DiscordRequestAttachment } from "./types";
 
-export type DiscordAttachmentArtifactEnv = ArtifactEnv;
-
-const DISCORD_ATTACHMENT_ARTIFACT_PREFIX = "attachments/discord";
 const DISCORD_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
 const DISCORD_ATTACHMENT_FETCH_TIMEOUT_MS = 15_000;
 const DISCORD_ATTACHMENT_ERROR_MAX_BYTES = 16 * 1024;
 
 export async function freezeDiscordRequestAttachments(
-  env: DiscordAttachmentArtifactEnv,
+  files: ArtifactFiles,
   request: DiscordChatRequest,
 ): Promise<DiscordChatRequest> {
   if (!request.attachments?.length) {
@@ -29,7 +18,7 @@ export async function freezeDiscordRequestAttachments(
 
   const results = await Promise.all(
     request.attachments.map((attachment) =>
-      freezeDiscordRequestAttachment(env, request, attachment),
+      freezeDiscordRequestAttachment(files, request, attachment),
     ),
   );
 
@@ -48,7 +37,7 @@ export async function freezeDiscordRequestAttachments(
 }
 
 async function freezeDiscordRequestAttachment(
-  env: DiscordAttachmentArtifactEnv,
+  files: ArtifactFiles,
   request: DiscordChatRequest,
   attachment: DiscordRequestAttachment,
 ): Promise<{
@@ -56,7 +45,8 @@ async function freezeDiscordRequestAttachment(
   artifact?: StoredResponseArtifact<"discord_attachment">;
 }> {
   if (attachment.artifactKey && attachment.sha256) {
-    const artifactId = createDiscordAttachmentArtifactId(request, attachment);
+    const artifactId =
+      attachment.artifactId ?? createDiscordAttachmentArtifactId(request, attachment);
     const updatedAttachment = { ...attachment, artifactId };
 
     return {
@@ -106,7 +96,6 @@ async function freezeDiscordRequestAttachment(
       return { attachment };
     }
 
-    const artifactId = createDiscordAttachmentArtifactId(request, attachment);
     const storedAt = new Date().toISOString();
 
     const mimeType =
@@ -114,13 +103,11 @@ async function freezeDiscordRequestAttachment(
       normalizeMimeType(attachment.mimeType) ??
       "application/octet-stream";
 
-    const artifact = await storeResponseArtifact(env, {
-      id: artifactId,
+    const sourceUrl = attachment.url.startsWith("data:") ? "" : attachment.url;
+    const artifact = await files.save({
       source: "discord_attachment",
       filename: attachment.filename,
       mimeType,
-      artifactKey: createDiscordAttachmentArtifactKey(request, attachment),
-      keyPrefix: DISCORD_ATTACHMENT_ARTIFACT_PREFIX,
       bytes: fetched.bytes,
       metadata: {
         guildId: request.guildId,
@@ -128,10 +115,10 @@ async function freezeDiscordRequestAttachment(
         correlationId: request.correlationId,
         discordInteractionId: request.discordInteractionId,
         discordAttachmentId: attachment.id,
-        sourceUrl: attachment.url,
+        sourceUrl,
         width: attachment.width,
         height: attachment.height,
-      } satisfies DiscordAttachmentArtifactMetadata,
+      },
       description: `Discord attachment from turn ${request.correlationId}: ${attachment.filename}`,
     });
 
@@ -139,13 +126,13 @@ async function freezeDiscordRequestAttachment(
       attachment: {
         ...attachment,
         artifactId: artifact.id,
-        artifactKey: artifact.artifactKey,
+        url: sourceUrl,
         sha256: artifact.sha256,
         storedAt,
-        mimeType: attachment.mimeType ?? artifact.mimeType,
-        sizeBytes: attachment.sizeBytes || fetched.bytes.byteLength,
+        mimeType: artifact.mimeType,
+        sizeBytes: artifact.sizeBytes,
       },
-      artifact: toStoredResponseArtifact(artifact),
+      artifact,
     };
   } catch (error) {
     logWarn("Discord attachment freeze failed", {
@@ -181,6 +168,7 @@ function createStoredDiscordAttachmentArtifact(
     filename: sanitizeArtifactFilename(attachment.filename, "attachment.bin"),
     mimeType: normalizeMimeType(attachment.mimeType) ?? "application/octet-stream",
     artifactKey: attachment.artifactKey,
+    sizeBytes: attachment.sizeBytes,
     sha256: attachment.sha256,
     description: `Discord attachment from turn ${request.correlationId}: ${attachment.filename}`,
     metadata: {
@@ -194,24 +182,6 @@ function createStoredDiscordAttachmentArtifact(
       height: attachment.height,
     },
   };
-}
-
-function createDiscordAttachmentArtifactKey(
-  request: DiscordChatRequest,
-  attachment: DiscordRequestAttachment,
-) {
-  const date = new Date().toISOString().slice(0, 10);
-
-  const filename = sanitizeArtifactFilename(attachment.filename, "attachment.bin");
-
-  return [
-    DISCORD_ATTACHMENT_ARTIFACT_PREFIX,
-    date,
-    sanitizePathSegment(request.guildId ?? "unknown-guild"),
-    sanitizePathSegment(request.channelId ?? "unknown-channel"),
-    sanitizePathSegment(request.correlationId),
-    `${sanitizePathSegment(attachment.id)}-${filename}`,
-  ].join("/");
 }
 
 async function fetchAttachmentBytes(attachment: DiscordRequestAttachment): Promise<
@@ -270,15 +240,6 @@ function decodeDataUrl(url: string) {
 
 function normalizeMimeType(value: string | null | undefined) {
   return value?.split(";")[0]?.trim().toLowerCase();
-}
-
-function sanitizePathSegment(value: string) {
-  return (
-    value
-      .trim()
-      .replaceAll(/[^a-zA-Z0-9._=-]+/g, "_")
-      .slice(0, 120) || "unknown"
-  );
 }
 
 function mergeStoredArtifacts(

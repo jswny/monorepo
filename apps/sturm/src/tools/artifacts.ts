@@ -1,266 +1,126 @@
-import { WORKSPACE_ROOT } from "@cloudflare/computer";
-import type { Workspace } from "@cloudflare/computer";
 import { tool } from "ai";
-import { posix } from "node:path";
 import { z } from "zod";
-import { sanitizeArtifactFilename, storeResponseArtifact } from "../artifacts";
-import type { ArtifactEnv, ResponseArtifact, WorkspaceExportArtifactMetadata } from "../artifacts";
-import { logError } from "../logging";
+import {
+  AttachmentSelectionError,
+  MAX_ATTACHMENT_BYTES,
+  sanitizeArtifactFilename,
+} from "../artifacts";
+import type { ArtifactFiles, ArtifactResolver, StoredResponseArtifact } from "../artifacts";
+import { getErrorMessage, logWarn } from "../logging";
 
-const WORKSPACE_EXPORT_KEY_PREFIX = "files/workspace";
-const DEFAULT_WORKSPACE_EXPORT_MIME_TYPE = "application/octet-stream";
-const MAX_WORKSPACE_EXPORT_BYTES = 20 * 1024 * 1024;
-const MAX_WORKSPACE_EXPORT_MIB = MAX_WORKSPACE_EXPORT_BYTES / (1024 * 1024);
+const artifactId = z.string().trim().min(1).max(256);
+const workspacePath = z.string().trim().min(1);
 
-export type WorkspaceArtifactOptions = {
-  onArtifactCreated?: (artifact: ResponseArtifact) => void | Promise<void>;
+export type ArtifactToolOptions = {
+  resolveArtifact?: ArtifactResolver;
+  queueAttachment?: (artifact: StoredResponseArtifact) => Promise<StoredResponseArtifact>;
 };
 
-export type ExportWorkspaceFileResponse = {
-  success: boolean;
-  attached?: boolean;
-  artifactId?: string;
-  path: string;
-  filename?: string;
-  mimeType?: string;
-  error?: string;
-};
-
-const exportWorkspaceFileResponseSchema = z.object({
-  success: z.boolean().describe("Whether the workspace file was exported"),
-  attached: z
-    .boolean()
-    .optional()
-    .describe("Whether the exported file was attached to the final Discord/debug response"),
-  artifactId: z
-    .string()
-    .optional()
-    .describe(
-      "Tool-only exported artifact handle for same-turn follow-up artifact tools. Do not include in final chat text.",
-    ),
-  path: z.string().describe("Workspace path that was exported"),
-  filename: z.string().optional().describe("Attachment filename"),
-  mimeType: z.string().optional().describe("Attachment MIME type"),
-  error: z.string().optional().describe("Error message when export failed"),
-});
-
-export function createArtifactTools(
-  env: ArtifactEnv,
-  workspace: Workspace["fs"] | undefined,
-  options: WorkspaceArtifactOptions = {},
-) {
+export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolOptions) {
   return {
-    exportWorkspaceFile: tool({
-      description: `Attach a file from the persistent channel workspace to the Discord response. Use after creating or updating a workspace file when the user should receive it as a downloadable attachment. Sturm automatically attaches successful exports to the final Discord/debug response. In the final chat response, briefly say the file is attached; do not paste raw file data, artifact IDs, storage keys, hashes, workspace internals, or other tool result fields unless the user explicitly asks for diagnostic details. The returned artifactId is only a tool handle for same-turn follow-up artifact tools. Files larger than ${MAX_WORKSPACE_EXPORT_MIB} MiB cannot be attached.`,
+    attachFile: tool({
+      description:
+        "Queue a file for the final Discord reply. Use source.artifactId to send a frozen upload, generated image, or screenshot directly. Use source.path to send the current version of a workspace file.",
       inputSchema: z.object({
-        path: z
-          .string()
-          .min(1)
-          .describe("Path to the file to attach, relative to or under /workspace"),
-        filename: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Optional attachment filename. Defaults to the file name."),
+        source: z.union([
+          z.strictObject({ artifactId: artifactId.describe("ID of a saved artifact.") }),
+          z.strictObject({
+            path: workspacePath.describe("Absolute or workspace-relative file path."),
+          }),
+        ]),
+        filename: z.string().min(1).optional().describe("Optional Discord attachment filename."),
         description: z
           .string()
           .min(1)
           .optional()
-          .describe("Short attachment description for Discord"),
+          .describe("Optional Discord attachment description."),
       }),
-      outputSchema: exportWorkspaceFileResponseSchema,
-      execute: ({ path, filename, description }) =>
-        exportWorkspaceFile(env, workspace, options, {
-          path,
-          filename,
-          description,
-        }),
-      toModelOutput: ({ output }) => ({
-        type: "text",
-        value: formatExportWorkspaceFileOutput(output),
+      execute: async ({ source, filename, description }, { abortSignal }) => {
+        if (!options.queueAttachment) {
+          return { success: false, error: "File attachments are unavailable for this turn." };
+        }
+        try {
+          const artifact =
+            "artifactId" in source
+              ? await options.resolveArtifact?.(source.artifactId)
+              : await files.snapshot(source.path, abortSignal);
+          if (!artifact) {
+            return {
+              success: false,
+              error: "This artifact is unavailable in the current channel.",
+            };
+          }
+          const sizeBytes = await files.attachmentSize(artifact);
+          if (sizeBytes === undefined) {
+            return { success: false, error: "This artifact is unavailable." };
+          }
+          if (sizeBytes > MAX_ATTACHMENT_BYTES) {
+            return { success: false, error: "The file exceeds the 20 MiB attachment limit." };
+          }
+          abortSignal?.throwIfAborted();
+          const queued = await options.queueAttachment({
+            ...artifact,
+            filename: filename
+              ? sanitizeArtifactFilename(filename, artifact.filename)
+              : artifact.filename,
+            description: description ?? artifact.description,
+            sizeBytes,
+          });
+          return { success: true, queued: true, artifactId: queued.id, filename: queued.filename };
+        } catch (error) {
+          if (error instanceof AttachmentSelectionError) {
+            return { success: false, error: error.message };
+          }
+          logWarn("Discord file could not be queued", { error: getErrorMessage(error) });
+          return { success: false, error: "The file could not be queued for this reply." };
+        }
+      },
+    }),
+    saveArtifact: tool({
+      description:
+        "Copy a frozen artifact into a new editable file under /workspace. Use this to work on the file in the workspace. Use attachFile directly with the artifact ID when sending the original.",
+      inputSchema: z.object({ artifactId, path: workspacePath }),
+      execute: async ({ artifactId: id, path }, { abortSignal }) => {
+        try {
+          const artifact = await options.resolveArtifact?.(id);
+          if (!artifact) {
+            return {
+              success: false,
+              error: "This artifact is unavailable in the current channel.",
+            };
+          }
+          const savedPath = await files.copyToWorkspace(artifact, path, abortSignal);
+          return { success: true, path: savedPath };
+        } catch (error) {
+          if (error instanceof AttachmentSelectionError) {
+            return { success: false, error: error.message };
+          }
+          logWarn("Artifact could not be saved to workspace", { error: getErrorMessage(error) });
+          return { success: false, error: "The artifact could not be saved to the workspace." };
+        }
+      },
+    }),
+    listArtifacts: tool({
+      description: "Find frozen files from the current channel session, newest first.",
+      inputSchema: z.object({
+        before: artifactId.optional().describe("Cursor from the previous page."),
       }),
+      execute: async ({ before }) => {
+        if (!options.resolveArtifact) {
+          return { artifacts: [] };
+        }
+        const { artifacts, nextCursor } = await files.list(before);
+        return {
+          artifacts: artifacts.map(({ id, filename, mimeType, source, sizeBytes }) => ({
+            artifactId: id,
+            filename,
+            mimeType,
+            source,
+            sizeBytes,
+          })),
+          nextCursor,
+        };
+      },
     }),
   };
-}
-
-async function exportWorkspaceFile(
-  env: ArtifactEnv,
-  workspace: Workspace["fs"] | undefined,
-  options: WorkspaceArtifactOptions,
-  input: {
-    path: string;
-    filename?: string;
-    description?: string;
-  },
-): Promise<ExportWorkspaceFileResponse> {
-  const path = posix.resolve(WORKSPACE_ROOT, input.path.trim());
-
-  if (!workspace) {
-    return {
-      success: false,
-      attached: false,
-      path,
-      error: "Workspace export is not available in this turn.",
-    };
-  }
-
-  if (!path.startsWith(`${WORKSPACE_ROOT}/`)) {
-    return { success: false, attached: false, path, error: "Choose a file under /workspace." };
-  }
-
-  const stat = await workspace.stat(path).catch((error: unknown) => {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return undefined;
-    }
-    throw error;
-  });
-
-  if (!stat) {
-    return {
-      success: false,
-      attached: false,
-      path,
-      error: "Workspace file was not found.",
-    };
-  }
-
-  if (!stat.isFile) {
-    return {
-      success: false,
-      attached: false,
-      path,
-      error: "Workspace path is not a file.",
-    };
-  }
-
-  if (stat.size > MAX_WORKSPACE_EXPORT_BYTES) {
-    return {
-      success: false,
-      attached: false,
-      path,
-      filename: posix.basename(path),
-      error: "Workspace file is too large to attach.",
-    };
-  }
-
-  const basename = posix.basename(path);
-  const attachmentFilename = sanitizeArtifactFilename(input.filename ?? basename, basename);
-
-  const mimeType =
-    inferMimeType(basename) ??
-    inferMimeType(attachmentFilename) ??
-    DEFAULT_WORKSPACE_EXPORT_MIME_TYPE;
-
-  try {
-    const bytes = new Uint8Array(await new Response(await workspace.readFile(path)).arrayBuffer());
-    const artifact = await storeResponseArtifact(env, {
-      source: "workspace_export",
-      filename: attachmentFilename,
-      mimeType,
-      keyPrefix: WORKSPACE_EXPORT_KEY_PREFIX,
-      bytes,
-      description: input.description ?? `Exported workspace file: ${path}`,
-      metadata: {
-        workspacePath: path,
-      } satisfies WorkspaceExportArtifactMetadata,
-    });
-
-    await options.onArtifactCreated?.(artifact);
-
-    return {
-      success: true,
-      attached: true,
-      artifactId: artifact.id,
-      path,
-      filename: artifact.filename,
-      mimeType: artifact.mimeType,
-    };
-  } catch (error) {
-    logError("Workspace artifact export failed", error, {
-      path,
-      filename: attachmentFilename,
-      mimeType,
-      sizeBytes: stat.size,
-    });
-
-    return {
-      success: false,
-      attached: false,
-      path,
-      filename: attachmentFilename,
-      mimeType,
-      error: "Workspace file could not be stored as a response artifact.",
-    };
-  }
-}
-
-function inferMimeType(filename: string) {
-  const extension = filename.toLowerCase().split(".").at(-1);
-
-  switch (extension) {
-    case "css":
-      return "text/css";
-    case "csv":
-      return "text/csv";
-    case "html":
-    case "htm":
-      return "text/html";
-    case "json":
-      return "application/json";
-    case "md":
-      return "text/markdown";
-    case "pdf":
-      return "application/pdf";
-    case "png":
-      return "image/png";
-    case "jpg":
-    case "jpeg":
-      return "image/jpeg";
-    case "svg":
-      return "image/svg+xml";
-    case "txt":
-      return "text/plain";
-    case "xml":
-      return "application/xml";
-    case "zip":
-      return "application/zip";
-    default:
-      return undefined;
-  }
-}
-
-function formatExportWorkspaceFileOutput(output: ExportWorkspaceFileResponse) {
-  if (!output.success) {
-    return [
-      "Workspace file export failed.",
-      `path: ${output.path}`,
-      `error: ${output.error ?? "Unknown error."}`,
-    ].join("\n");
-  }
-
-  const lines = [
-    "Workspace file exported.",
-    `attached: ${output.attached ? "yes" : "no"}`,
-    `path: ${output.path}`,
-  ];
-
-  if (output.filename) {
-    lines.push(`filename: ${output.filename}`);
-  }
-
-  if (output.mimeType) {
-    lines.push(`mimeType: ${output.mimeType}`);
-  }
-
-  if (output.artifactId) {
-    lines.push(
-      `artifactId: ${output.artifactId} (same-turn tool handle only; do not include in final response text)`,
-    );
-  }
-
-  lines.push(
-    "Final response guidance: briefly say the file is attached. Do not paste raw file data, workspace internals, artifact IDs, storage keys, hashes, or other diagnostics unless the user explicitly asks.",
-  );
-
-  return lines.join("\n");
 }

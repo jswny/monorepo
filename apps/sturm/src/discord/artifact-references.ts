@@ -19,7 +19,7 @@ export function formatModelArtifactReferences(
 
   if (options.includeUsageGuidance ?? true) {
     lines.push(
-      "Use artifactId for tool calls only. Do not repeat artifact IDs or internal references in final responses unless the user asks for diagnostics.",
+      "Use an artifact ID to attach the original or save a workspace copy. IDs are for tools.",
     );
   }
 
@@ -69,7 +69,9 @@ function formatUsefulArtifactMetadata(artifact: StoredResponseArtifact) {
         artifact.metadata.aspectRatio ? `aspectRatio: ${artifact.metadata.aspectRatio}` : "",
       ];
     case "workspace_export":
-      return [`workspacePath: ${artifact.metadata.workspacePath}`];
+      return [];
+    case "browser_screenshot":
+      return [];
   }
 }
 

@@ -4,6 +4,7 @@ import type { FiberInspection, FiberRecoveryContext, FiberRecoveryResult } from 
 import { Browser, browserRun } from "agents/browser";
 import { PiTurns, STURM_MAX_STEPS } from "./pi-turns";
 import type { ToolSet } from "ai";
+import { ArtifactFiles } from "./artifacts";
 import type { StoredResponseArtifact } from "./artifacts";
 import { ChannelContextStore, formatChannelContextForPrompt } from "./channel-context";
 import { readInterruptedChannelContextReflection } from "./channel-context-reflection";
@@ -19,6 +20,7 @@ import { formatDiscordRuntimeContext } from "./discord/context";
 import { getGuildIdFromDiscordConversationName } from "./discord/conversation";
 import {
   DiscordDeliveryStore,
+  DISCORD_CHANNEL_RESETTING,
   getDeliveryCorrelationId,
   isTerminalDelivery,
 } from "./discord/delivery";
@@ -47,8 +49,6 @@ import { createDiscordSourceTurnContext } from "./discord/source-context";
 import {
   clearDiscordSession,
   createDiscordUserMessage,
-  getDiscordArtifactsFromAssistantMessage,
-  getDiscordTurnFromUserMessage,
   getDiscordMessageText,
 } from "./discord/turn";
 import type {
@@ -89,6 +89,7 @@ import { createDiscordTools } from "./tools";
 import type { UserPromptController } from "./tools/user-prompts";
 
 const HOUSEKEEPING_INTERVAL_SECONDS = 24 * 60 * 60;
+const ARTIFACT_CLEANUP_INTERVAL_MS = 60_000;
 const PI_DELIVERY_FIBER_PREFIX = "discord-pi-turn:";
 const DISCORD_RESET_FIBER_PREFIX = "discord-reset:";
 const DISCORD_ADMISSION_RETRY_SECONDS = 5;
@@ -122,6 +123,12 @@ type DiscordComponentContinuationReconciliationResult = {
 
 export class DiscordChannelAgent extends Agent<Env> {
   readonly workspace = new Workspace({ storage: this.ctx.storage });
+  private readonly files = new ArtifactFiles(
+    this.workspace.fs,
+    this.env.ARTIFACTS_BUCKET,
+    this.ctx.storage,
+    this.ctx.id.toString(),
+  );
   readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
   private readonly maxSteps = STURM_MAX_STEPS;
 
@@ -140,6 +147,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     env: this.env,
     storage: this.ctx.storage,
     workspace: this.workspace,
+    files: this.files,
     browser: this.browser,
     definitions: () => this.createDiscordPiTools({ correlationId: "", text: "" }),
     prepare: (id) => this.preparePiTurn(id),
@@ -355,17 +363,20 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   async enqueueDiscordChat(input: DiscordChatAdmissionInput) {
-    const [frozenRequest, resolvedUser] = await Promise.all([
-      freezeDiscordRequestAttachments(this.env, input.request),
-      this.enrichDiscordUserSnapshot(input.request),
-    ]);
-
-    const enrichedRequest =
-      resolvedUser === frozenRequest.user
-        ? frozenRequest
-        : { ...frozenRequest, user: resolvedUser };
+    const resolvedUser = await this.enrichDiscordUserSnapshot(input.request);
 
     await this.withDiscordAdmission(async () => {
+      if (await this.discordDeliveries.getDelivery(input.request.correlationId)) {
+        return;
+      }
+      if ((await this.discordDeliveries.getResetState()).activeResetId) {
+        throw new Error(DISCORD_CHANNEL_RESETTING);
+      }
+      const frozenRequest = await freezeDiscordRequestAttachments(this.files, input.request);
+      const enrichedRequest =
+        resolvedUser === frozenRequest.user
+          ? frozenRequest
+          : { ...frozenRequest, user: resolvedUser };
       const { created, record } = await this.discordDeliveries.create({
         ...input,
         request: enrichedRequest,
@@ -636,8 +647,30 @@ export class DiscordChannelAgent extends Agent<Env> {
     }
   }
 
+  async cleanupRetiredArtifacts() {
+    const pending = await this.files.pruneRetired().catch((error: unknown) => {
+      logWarn("Retired Discord artifact cleanup failed", {
+        agentName: this.name,
+        error: getErrorMessage(error),
+      });
+      return true;
+    });
+    if (pending) {
+      // The due time distinguishes the next wake from a callback that is still running.
+      const due =
+        Math.ceil(Date.now() / ARTIFACT_CLEANUP_INTERVAL_MS + 1) * ARTIFACT_CLEANUP_INTERVAL_MS;
+      await this.schedule(new Date(due), "cleanupRetiredArtifacts", due, { idempotent: true });
+    }
+  }
+
   async housekeeping() {
     try {
+      await this.cleanupRetiredArtifacts().catch((error: unknown) => {
+        logWarn("Retired Discord artifact cleanup could not be scheduled", {
+          agentName: this.name,
+          error: getErrorMessage(error),
+        });
+      });
       const [
         admissionReconciliation,
         componentContinuationReconciliation,
@@ -934,18 +967,15 @@ export class DiscordChannelAgent extends Agent<Env> {
         discordRequest: turn,
         recentChannelBeforeMessageId,
         discordBotUserId,
-        workspace: this.workspace.fs,
+        files: this.files,
         resolveArtifact: turn
           ? (artifactId) => this.resolveDiscordArtifact(turn, artifactId)
           : undefined,
         scheduledTasks: turn ? this.createScheduledTaskController(turn) : undefined,
         userPrompts: turn ? this.createUserPromptController(turn) : undefined,
-        onArtifactCreated: async (artifact) => {
-          if (!turn?.correlationId) {
-            return;
-          }
-          await this.discordDeliveries.addArtifact(turn.correlationId, artifact);
-        },
+        queueAttachment: turn?.correlationId
+          ? (artifact) => this.discordDeliveries.queueAttachment(turn.correlationId, artifact)
+          : undefined,
       }),
       progress,
     );
@@ -966,6 +996,7 @@ export class DiscordChannelAgent extends Agent<Env> {
 
       const summarizedRequest = await summarizeDiscordArtifacts(
         this.env,
+        this.files,
         request,
         this.sessionAffinity,
       );
@@ -1022,35 +1053,24 @@ export class DiscordChannelAgent extends Agent<Env> {
       return undefined;
     }
 
-    const currentArtifact =
-      record.artifacts?.find((artifact) => artifact.id === artifactId) ??
-      record.request.artifacts?.find((artifact) => artifact.id === artifactId);
+    const artifact = await this.files.find(artifactId);
+    if (artifact) {
+      return artifact;
+    }
 
+    // The catalog owns new artifacts. Read deployed records from before it existed.
+    const matchesLegacy = (item: StoredResponseArtifact) =>
+      item.id === artifactId && this.files.isLegacy(item);
+    const currentArtifact =
+      record.artifacts?.find(matchesLegacy) ?? record.request.artifacts?.find(matchesLegacy);
     if (currentArtifact) {
       return currentArtifact;
     }
-
-    for await (const message of this.turns.recordedMessages()) {
-      const messageTurn = getDiscordTurnFromUserMessage(message);
-
-      if (
-        messageTurn &&
-        (messageTurn.guildId !== turn.guildId || messageTurn.channelId !== turn.channelId)
-      ) {
-        continue;
-      }
-
-      const artifacts = messageTurn
-        ? messageTurn.artifacts
-        : getDiscordArtifactsFromAssistantMessage(message);
-
-      const artifact = artifacts?.find((item) => item.id === artifactId);
-
-      if (artifact) {
-        return artifact;
+    for await (const item of this.turns.recordedArtifacts(turn)) {
+      if (matchesLegacy(item)) {
+        return item;
       }
     }
-
     return undefined;
   }
 
@@ -1406,16 +1426,20 @@ export class DiscordChannelAgent extends Agent<Env> {
   private createDiscordDeliveryRunner() {
     return new DiscordDeliveryRunner({
       env: this.env,
+      files: this.files,
       maxSteps: this.maxSteps,
       deliveries: this.discordDeliveries,
       componentPrompts: this.componentPrompts,
       updateMessageInHistory: async (message) => {
         await this.turns.updateHistory(message);
       },
-      resetSession: () =>
+      resetSession: (reset) =>
         clearDiscordSession({
           getPathLength: async () => (await this.turns.history()).length,
-          clearMessages: () => this.clearMessagesAndStreams(),
+          clearMessages: async () => {
+            await this.clearMessagesAndStreams();
+            await this.files.retire(reset.sequence);
+          },
           clearWorkspace: () => this.clearWorkspace(),
           clearChannelContext: () => this.channelContext.reset(),
         }),

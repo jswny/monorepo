@@ -1,6 +1,17 @@
-export type ArtifactEnv = Env & {
-  ARTIFACTS_BUCKET: R2Bucket;
-};
+import { WORKSPACE_ROOT } from "@cloudflare/computer";
+import type { Workspace } from "@cloudflare/computer";
+import { posix } from "node:path";
+import { BodyTooLargeError, readResponseBytesWithLimit } from "./http";
+
+const MANAGED_OBJECTS = "sturm-artifacts/v1/";
+const GENERATION_KEY = "artifacts:generation";
+const RETIRED_PREFIX = "artifacts:retired:";
+const CATALOG_PREFIX = "artifacts:catalog:";
+const ARTIFACT_PAGE_SIZE = 20;
+const CLEANUP_PAGE_SIZE = 100;
+// Keep sweeping a retired generation past any in-flight R2 write from before reset.
+const RETIRE_GRACE_MS = 5 * 60 * 1000;
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 export type ResponseArtifactSource = keyof ResponseArtifactMetadataBySource;
 
@@ -32,6 +43,7 @@ export type DiscordAttachmentArtifactMetadata = {
 export type ResponseArtifactMetadataBySource = {
   discord_attachment: DiscordAttachmentArtifactMetadata;
   image_generation: ImageGenerationArtifactMetadata;
+  browser_screenshot: { correlationId: string };
   workspace_export: WorkspaceExportArtifactMetadata;
 };
 
@@ -41,6 +53,7 @@ type StoredResponseArtifactBase = {
   mimeType: string;
   artifactKey: string;
   sha256: string;
+  sizeBytes?: number;
   description?: string;
   visualSummary?: string;
 };
@@ -62,98 +75,304 @@ export type ResponseArtifact<Source extends ResponseArtifactSource = ResponseArt
 
 export type ArtifactResolver = (artifactId: string) => Promise<StoredResponseArtifact | undefined>;
 
-export type StoreResponseArtifactInput<
-  Source extends ResponseArtifactSource = ResponseArtifactSource,
-> = Source extends ResponseArtifactSource
-  ? Omit<StoredResponseArtifact<Source>, "id" | "artifactKey" | "sha256"> & {
-      id?: string;
-      artifactKey?: string;
-      bytes: Uint8Array;
-      base64?: string;
-      keyPrefix: string;
-    }
-  : never;
+export class AttachmentSelectionError extends Error {}
 
-export type HydrateStoredArtifactsOptions = {
-  maxArtifacts?: number;
-  maxTotalBytes?: number;
+type StoreArtifactInput<Source extends ResponseArtifactSource = ResponseArtifactSource> =
+  Source extends ResponseArtifactSource
+    ? Omit<StoredResponseArtifact<Source>, "id" | "artifactKey" | "sha256" | "sizeBytes"> & {
+        bytes: Uint8Array;
+      }
+    : never;
+
+type OpenArtifact = {
+  body: ReadableStream;
+  size: number;
+  mimeType?: string;
 };
 
-export function storeResponseArtifact<Input extends StoreResponseArtifactInput>(
-  env: ArtifactEnv,
-  input: Input,
-): Promise<ResponseArtifact<Input["source"]>>;
-export async function storeResponseArtifact(
-  env: ArtifactEnv,
-  input: StoreResponseArtifactInput,
-): Promise<ResponseArtifact> {
-  const id = input.id ?? crypto.randomUUID();
-  const filename = sanitizeArtifactFilename(input.filename, `${id}.bin`);
+export class ArtifactFiles {
+  constructor(
+    private workspace: Workspace["fs"],
+    private bucket: R2Bucket,
+    private storage: DurableObjectStorage,
+    private channel: string,
+  ) {}
 
-  const artifactKey = input.artifactKey ?? createDatedArtifactKey(input.keyPrefix, id, filename);
+  async generation() {
+    return (await this.storage.get<number>(GENERATION_KEY)) ?? 0;
+  }
 
-  const sha256 = await hashSha256(input.bytes);
+  save<Input extends StoreArtifactInput>(
+    input: Input,
+    options?: { generation?: number; signal?: AbortSignal },
+  ): Promise<StoredResponseArtifact<Input["source"]> & { sizeBytes: number }>;
+  async save(
+    input: StoreArtifactInput,
+    options: { generation?: number; signal?: AbortSignal } = {},
+  ) {
+    const generation = options.generation ?? (await this.generation());
+    const { bytes, ...metadata } = input;
+    const sha256 = await hashSha256(bytes);
+    const artifactKey = `${this.objectPrefix(generation)}${sha256}`;
+    const artifact = {
+      ...metadata,
+      id: `${Date.now()}-${crypto.randomUUID()}`,
+      filename: sanitizeArtifactFilename(input.filename, "file.bin"),
+      artifactKey,
+      sha256,
+      sizeBytes: bytes.byteLength,
+    };
 
-  await env.ARTIFACTS_BUCKET.put(artifactKey, input.bytes, {
-    httpMetadata: {
-      contentType: input.mimeType,
-    },
-  });
+    options.signal?.throwIfAborted();
+    if (generation !== (await this.generation())) {
+      throw new AttachmentSelectionError("This channel was reset while saving the file.");
+    }
 
-  const { bytes, keyPrefix: _keyPrefix, ...artifact } = input;
-  return {
-    ...artifact,
-    id,
-    filename,
-    artifactKey,
-    sha256,
-    base64: input.base64 ?? bytesToBase64(bytes),
-  };
+    // Content and storage identity stay fixed. Names and MIME types live in the catalog.
+    await this.bucket.put(artifactKey, bytes, { onlyIf: { etagDoesNotMatch: "*" } });
+    const accepted = await this.storage.transaction(async (txn) => {
+      if (generation !== ((await txn.get<number>(GENERATION_KEY)) ?? 0)) {
+        await txn.put(`${RETIRED_PREFIX}${generation}`, Date.now() + RETIRE_GRACE_MS);
+        return false;
+      }
+      if (options.signal?.aborted) {
+        return false;
+      }
+      await txn.put(`${catalogPrefix(generation)}${artifact.id}`, artifact);
+      return true;
+    });
+    if (!accepted) {
+      options.signal?.throwIfAborted();
+      throw new AttachmentSelectionError("This channel was reset while saving the file.");
+    }
+    return artifact;
+  }
+
+  async find(id: string) {
+    const generation = await this.generation();
+    const artifact = await this.storage.get<StoredResponseArtifact>(
+      `${catalogPrefix(generation)}${id}`,
+    );
+    return generation === (await this.generation()) ? artifact : undefined;
+  }
+
+  async list(before?: string) {
+    const generation = await this.generation();
+    const prefix = catalogPrefix(generation);
+    const entries = await this.storage.list<StoredResponseArtifact>({
+      prefix,
+      end: before ? `${prefix}${before}` : undefined,
+      reverse: true,
+      limit: ARTIFACT_PAGE_SIZE + 1,
+    });
+    if (generation !== (await this.generation())) {
+      return { artifacts: [] };
+    }
+    const artifacts = [...entries.values()].slice(0, ARTIFACT_PAGE_SIZE);
+    return {
+      artifacts,
+      nextCursor: entries.size > ARTIFACT_PAGE_SIZE ? artifacts.at(-1)?.id : undefined,
+    };
+  }
+
+  async retire(resetSequence: number) {
+    await this.storage.transaction(async (txn) => {
+      const generation = (await txn.get<number>(GENERATION_KEY)) ?? 0;
+      if (resetSequence <= generation) {
+        return;
+      }
+      await txn.put(GENERATION_KEY, resetSequence);
+      await txn.put(`${RETIRED_PREFIX}${generation}`, Date.now() + RETIRE_GRACE_MS);
+    });
+  }
+
+  async pruneRetired() {
+    // Limit cleanup per alarm. A marker survives failed or partial cleanup.
+    const retired = await this.storage.list<number>({ prefix: RETIRED_PREFIX, limit: 8 });
+    for (const [key, completeAfter] of retired) {
+      const generation = Number(key.slice(RETIRED_PREFIX.length));
+      const catalog = await this.storage.list({
+        prefix: catalogPrefix(generation),
+        limit: CLEANUP_PAGE_SIZE,
+      });
+      const objects = await this.bucket.list({
+        prefix: this.objectPrefix(generation),
+        limit: CLEANUP_PAGE_SIZE,
+      });
+      if (objects.objects.length) {
+        await this.bucket.delete(objects.objects.map((object) => object.key));
+      }
+      if (catalog.size) {
+        await this.storage.delete([...catalog.keys()]);
+      }
+      if (!objects.truncated && catalog.size < CLEANUP_PAGE_SIZE && completeAfter <= Date.now()) {
+        await this.storage.transaction(async (txn) => {
+          if ((await txn.get<number>(key)) === completeAfter) {
+            await txn.delete(key);
+          }
+        });
+      }
+    }
+    return (await this.storage.list({ prefix: RETIRED_PREFIX, limit: 1 })).size > 0;
+  }
+
+  isLegacy(artifact: StoredResponseArtifact) {
+    return !artifact.artifactKey.startsWith(MANAGED_OBJECTS);
+  }
+
+  async snapshot(inputPath: string, signal?: AbortSignal) {
+    const generation = await this.generation();
+    const path = resolveWorkspaceFilePath(inputPath);
+    if (!path) {
+      throw new AttachmentSelectionError("Choose a file path under /workspace.");
+    }
+    const opened = await this.openWorkspace(path);
+    if (!opened) {
+      throw new AttachmentSelectionError("Workspace file was not found.");
+    }
+    const { body, size } = opened;
+    if (size > MAX_ATTACHMENT_BYTES) {
+      await body.cancel();
+      throw new AttachmentSelectionError("The file exceeds the 20 MiB attachment limit.");
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = await readResponseBytesWithLimit(new Response(body), MAX_ATTACHMENT_BYTES);
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        throw new AttachmentSelectionError("The file exceeds the 20 MiB attachment limit.");
+      }
+      throw error;
+    }
+
+    const filename = posix.basename(path);
+    return this.save(
+      {
+        source: "workspace_export",
+        filename,
+        mimeType: inferMimeType(filename) ?? "application/octet-stream",
+        bytes,
+        metadata: { workspacePath: path },
+      },
+      { generation, signal },
+    );
+  }
+
+  async copyToWorkspace(artifact: StoredResponseArtifact, inputPath: string, signal?: AbortSignal) {
+    const path = resolveWorkspaceFilePath(inputPath);
+    if (!path) {
+      throw new AttachmentSelectionError("Choose a file path under /workspace.");
+    }
+    const opened = await this.open(artifact);
+    if (!opened) {
+      throw new AttachmentSelectionError("This artifact is unavailable.");
+    }
+    try {
+      signal?.throwIfAborted();
+      const bytes = signal
+        ? opened.body.pipeThrough(new TransformStream(), { signal })
+        : opened.body;
+      await this.workspace.writeFile(path, bytes, { exclusive: true });
+    } catch (error) {
+      if (!opened.body.locked) {
+        await opened.body.cancel().catch(() => undefined);
+      }
+      if (hasFileErrorCode(error, "EEXIST")) {
+        throw new AttachmentSelectionError("That file already exists. Choose another path.");
+      }
+      throw error;
+    }
+    return path;
+  }
+
+  async attachmentSize(artifact: StoredResponseArtifact) {
+    if (!(await this.canRead(artifact.artifactKey))) {
+      return undefined;
+    }
+    return artifact.sizeBytes ?? (await this.bucket.head(artifact.artifactKey))?.size;
+  }
+
+  async open(
+    artifact: Pick<StoredResponseArtifact, "artifactKey">,
+  ): Promise<OpenArtifact | undefined> {
+    if (!(await this.canRead(artifact.artifactKey))) {
+      return undefined;
+    }
+    const object = await this.bucket.get(artifact.artifactKey);
+    if (object) {
+      return { body: object.body, size: object.size, mimeType: object.httpMetadata?.contentType };
+    }
+  }
+
+  private async canRead(key: string) {
+    return (
+      !key.startsWith(MANAGED_OBJECTS) || key.startsWith(this.objectPrefix(await this.generation()))
+    );
+  }
+
+  private objectPrefix(generation: number) {
+    return `${MANAGED_OBJECTS}${this.channel}/${generation}/`;
+  }
+
+  private async openWorkspace(path: string): Promise<OpenArtifact | undefined> {
+    try {
+      const stat = await this.workspace.stat(path);
+      if (!stat.isFile) {
+        return undefined;
+      }
+      return { body: await this.workspace.readFile(path), size: stat.size };
+    } catch (error) {
+      if (!hasFileErrorCode(error, "ENOENT")) {
+        throw error;
+      }
+    }
+  }
+}
+
+export function resolveWorkspaceFilePath(value: string) {
+  const path = posix.resolve(WORKSPACE_ROOT, value);
+  return path.startsWith(`${WORKSPACE_ROOT}/`) ? path : undefined;
+}
+
+function catalogPrefix(generation: number) {
+  return `${CATALOG_PREFIX}${generation}:`;
+}
+
+function hasFileErrorCode(error: unknown, code: string) {
+  return error instanceof Error && "code" in error && error.code === code;
 }
 
 export async function hydrateStoredArtifacts(
-  env: ArtifactEnv,
-  storedArtifacts: Array<StoredResponseArtifact> = [],
-  options: HydrateStoredArtifactsOptions = {},
+  files: ArtifactFiles,
+  storedArtifacts: Array<StoredResponseArtifact>,
+  limits: { maxArtifacts: number; maxTotalBytes: number },
 ): Promise<Array<ResponseArtifact>> {
-  if (options.maxArtifacts !== undefined && storedArtifacts.length > options.maxArtifacts) {
+  if (storedArtifacts.length > limits.maxArtifacts) {
     throw new Error(
-      `Response has ${storedArtifacts.length} artifacts; the limit is ${options.maxArtifacts}.`,
+      `Response has ${storedArtifacts.length} artifacts; the limit is ${limits.maxArtifacts}.`,
     );
   }
 
   const artifacts: Array<ResponseArtifact> = [];
-  let totalBytes = 0;
+  let remaining = limits.maxTotalBytes;
 
   for (const stored of storedArtifacts) {
-    const object = await env.ARTIFACTS_BUCKET.get(stored.artifactKey);
+    const object = await files.open(stored);
 
     if (!object) {
-      throw new Error(`Missing response artifact ${stored.artifactKey}.`);
+      throw new Error(`Missing response file ${stored.filename}.`);
+    }
+    if (object.size > remaining) {
+      await object.body.cancel();
+      throw new Error(`Response artifacts exceed the ${limits.maxTotalBytes} byte limit.`);
     }
 
-    totalBytes += object.size;
-
-    if (options.maxTotalBytes !== undefined && totalBytes > options.maxTotalBytes) {
-      throw new Error(`Response artifacts exceed the ${options.maxTotalBytes} byte limit.`);
-    }
-
-    artifacts.push({
-      ...stored,
-      base64: bytesToBase64(new Uint8Array(await object.arrayBuffer())),
-    });
+    const bytes = await readResponseBytesWithLimit(new Response(object.body), remaining);
+    remaining -= bytes.byteLength;
+    artifacts.push({ ...stored, base64: bytesToBase64(bytes) });
   }
 
   return artifacts;
-}
-
-export function toStoredResponseArtifact<Artifact extends ResponseArtifact>(
-  artifact: Artifact,
-): StoredResponseArtifact<Artifact["source"]>;
-export function toStoredResponseArtifact(artifact: ResponseArtifact): StoredResponseArtifact {
-  const { base64: _base64, ...stored } = artifact;
-
-  return stored;
 }
 
 export function sanitizeArtifactFilename(filename: string, fallback: string) {
@@ -187,7 +406,7 @@ export function base64ToBytes(base64: string) {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 }
 
-async function hashSha256(bytes: Uint8Array) {
+export async function hashSha256(bytes: Uint8Array) {
   const digestInput = Uint8Array.from(bytes);
 
   const digest = await crypto.subtle.digest("SHA-256", digestInput.buffer);
@@ -197,8 +416,39 @@ async function hashSha256(bytes: Uint8Array) {
     .join("");
 }
 
-function createDatedArtifactKey(prefix: string, id: string, filename: string) {
-  const date = new Date().toISOString().slice(0, 10);
-
-  return `${prefix}/${date}/${id}-${filename}`;
+function inferMimeType(filename: string) {
+  switch (filename.toLowerCase().split(".").at(-1)) {
+    case "css":
+      return "text/css";
+    case "csv":
+      return "text/csv";
+    case "html":
+    case "htm":
+      return "text/html";
+    case "json":
+      return "application/json";
+    case "md":
+      return "text/markdown";
+    case "pdf":
+      return "application/pdf";
+    case "gif":
+      return "image/gif";
+    case "webp":
+      return "image/webp";
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "svg":
+      return "image/svg+xml";
+    case "txt":
+      return "text/plain";
+    case "xml":
+      return "application/xml";
+    case "zip":
+      return "application/zip";
+    default:
+      return undefined;
+  }
 }

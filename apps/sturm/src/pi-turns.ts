@@ -40,10 +40,18 @@ import type {
   ChannelContextReflectionInput,
   ChannelContextReflectionSnapshot,
 } from "./channel-context-reflection";
-import { getCurrentTurnImageParts } from "./discord/current-turn-images";
+import { base64ToBytes } from "./artifacts";
+import type { ArtifactFiles } from "./artifacts";
+import { getArtifactImagePart, getCurrentTurnImageParts } from "./discord/current-turn-images";
 import type { DiscordProgressEvent, DiscordProgressReporter } from "./discord/progress";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
-import { discordHistoryMessage, getDiscordMessageText } from "./discord/turn";
+import {
+  discordHistoryMessage,
+  getDiscordArtifactsFromAssistantMessage,
+  getDiscordMessageText,
+  getDiscordTurnFromUserMessage,
+  storedArtifactSchema,
+} from "./discord/turn";
 import type { DiscordChatRequest } from "./discord/types";
 import { createGuildMemoryReflectionTask } from "./guild-memory-reflection-runner";
 import type { GuildMemoryReflectionTaskInput } from "./guild-memory-reflection-runner";
@@ -64,6 +72,8 @@ import { getErrorMessage, logWarn } from "./logging";
 export const STURM_MAX_STEPS = 10;
 const TURN_ENTRY = "sturm.discord";
 const HISTORY_ENTRY = "sturm.history";
+const MAX_VISUAL_TOOL_BYTES = 1024 * 1024;
+const toolArtifactDetails = z.object({ artifact: storedArtifactSchema });
 const turnEntryData = z.object({ correlationId: z.string(), message: z.unknown().optional() });
 const channelContextReflectionReceipt = defineReflectionReceipt(
   "sturm.channel-context-reflection-receipt",
@@ -114,6 +124,7 @@ type PiTurnHost = {
   env: Env;
   storage: DurableObjectStorage;
   workspace: Workspace;
+  files: ArtifactFiles;
   browser: Browser;
   definitions: () => ToolSet;
   prepare: (correlationId: string) => Promise<TurnContext | undefined>;
@@ -236,7 +247,7 @@ export class PiTurns {
               beforeTool: (call, api, context) =>
                 this.reportBrowserTool(call, api, context, "started"),
               afterTool: (call, result, api, context) =>
-                this.reportBrowserTool(call, api, context, result.isError ? "failed" : "finished"),
+                this.finishBrowserTool(call, result, api, context),
             }),
             hook(GenerationTask, {
               beforeRequest: async ({ messages }, api, context) => {
@@ -437,7 +448,7 @@ export class PiTurns {
     return this.harness.messages();
   }
 
-  async *recordedMessages() {
+  async *recordedArtifacts(turn: DiscordChatRequest) {
     const conversation = await (await this.harness.pi()).conversation(ROOT_CONVERSATION_ID, BG);
     if (!conversation) {
       return;
@@ -458,9 +469,20 @@ export class PiTurns {
               ? turnEntryData.safeParse(entry.data).data?.message
               : undefined;
         const message = discordHistoryMessage.safeParse(data).data;
-        if (message) {
-          yield message;
+        if (!message) {
+          continue;
         }
+        const sourceTurn = getDiscordTurnFromUserMessage(message);
+        if (
+          sourceTurn &&
+          (sourceTurn.guildId !== turn.guildId || sourceTurn.channelId !== turn.channelId)
+        ) {
+          continue;
+        }
+        yield* (
+          (sourceTurn ? sourceTurn.artifacts : getDiscordArtifactsFromAssistantMessage(message)) ??
+          []
+        );
       }
       cursor = next;
     } while (cursor);
@@ -536,6 +558,64 @@ export class PiTurns {
     });
   }
 
+  private async finishBrowserTool(
+    call: ToolHookCall,
+    result: ToolExecutionResult,
+    api: HookApi,
+    context: Context,
+  ): Promise<ToolExecutionResult | undefined> {
+    if (call.name !== "browser" || context.abortSignal?.aborted) {
+      return;
+    }
+    const image = result.output?.find((part) => part.type === "image");
+    if (!image || result.isError) {
+      return this.reportBrowserTool(call, api, context, result.isError ? "failed" : "finished");
+    }
+    try {
+      const live = await api.snapshot(LiveDoc, api.conversationId, context);
+      const first = live?.run?.first;
+      const id = first === undefined ? undefined : readCorrelation(await api.entry(first, context));
+      const turn = id ? await this.prepare(id) : undefined;
+      if (!turn || image.data.length > Math.ceil(MAX_VISUAL_TOOL_BYTES / 3) * 4) {
+        throw new Error("Screenshot is outside the active turn or exceeds its size limit.");
+      }
+      const bytes = base64ToBytes(image.data);
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_VISUAL_TOOL_BYTES) {
+        throw new Error("Screenshot is empty or exceeds its size limit.");
+      }
+      const filename = image.mimeType === "image/jpeg" ? "screenshot.jpg" : "screenshot.png";
+      const artifact = await this.host.files.save(
+        {
+          source: "browser_screenshot",
+          filename,
+          mimeType: image.mimeType,
+          bytes,
+          metadata: { correlationId: turn.request.correlationId },
+        },
+        { signal: context.abortSignal },
+      );
+      await this.reportBrowserTool(call, api, context, "finished");
+      return {
+        ...result,
+        details: { artifactId: artifact.id, browser: result.details ?? null },
+        output: [
+          ...(result.output ?? []),
+          {
+            type: "text",
+            text: `Saved screenshot. artifactId: ${artifact.id}. Use this ID with attachFile to send the original.`,
+          },
+        ],
+      };
+    } catch (error) {
+      logWarn("Browser screenshot could not be retained", { error: getErrorMessage(error) });
+      await this.reportBrowserTool(call, api, context, "failed");
+      return {
+        isError: true,
+        output: [{ type: "text", text: "The screenshot could not be saved." }],
+      };
+    }
+  }
+
   private prepare(id: string) {
     if (this.prepared?.id !== id) {
       const turn = this.host.prepare(id).catch((error: unknown) => {
@@ -559,7 +639,7 @@ export class PiTurns {
       return [...messages];
     }
     const attachmentParts = await getCurrentTurnImageParts(turn.request, {
-      artifactBucket: this.host.env.ARTIFACTS_BUCKET,
+      files: this.host.files,
     });
     const content: UserMessage["content"] =
       typeof entry.content === "string"
@@ -586,7 +666,7 @@ export class PiTurns {
     const turn = id ? await this.prepare(id) : undefined;
     const tool = turn?.tools[name];
     const execute = tool?.execute;
-    if (!id || !tool || !execute) {
+    if (!id || !turn || !tool || !execute) {
       throw new Error("Tool is unavailable for this Discord turn.");
     }
 
@@ -612,18 +692,36 @@ export class PiTurns {
           : projected?.type === "json"
             ? projected.value
             : output;
-      return typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+      return {
+        text: typeof value === "string" ? value : (JSON.stringify(value) ?? ""),
+        artifact: name === "generateImage" ? getToolArtifact(output) : undefined,
+      };
     };
     if (guardedTools.has(name)) {
       return executeDiscordToolWrite(
         this.host.storage,
         { correlationId: id, name, input },
-        executeForModel,
+        async () => (await executeForModel()).text,
       );
     }
-    const text = await executeForModel();
-    return { output: [{ type: "text", text }] };
+    const { text, artifact } = await executeForModel();
+    const output: NonNullable<ToolExecutionResult["output"]> = [{ type: "text", text }];
+    if (artifact) {
+      const visual = await getArtifactImagePart(artifact, turn.request, {
+        files: this.host.files,
+        images: this.host.env.IMAGES,
+        maxBytes: MAX_VISUAL_TOOL_BYTES,
+      });
+      if (visual) {
+        output.push(visual);
+      }
+    }
+    return { output, details: artifact ? { artifactId: artifact.id } : undefined };
   }
+}
+
+function getToolArtifact(details: unknown) {
+  return toolArtifactDetails.safeParse(details).data?.artifact;
 }
 
 function createWorkspaceToolRegistrations(workspace: Workspace): Array<ToolRegistration> {

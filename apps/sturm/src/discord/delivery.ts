@@ -1,6 +1,7 @@
-import { toStoredResponseArtifact } from "../artifacts";
-import type { ResponseArtifact, StoredResponseArtifact } from "../artifacts";
+import { AttachmentSelectionError } from "../artifacts";
+import type { StoredResponseArtifact } from "../artifacts";
 import { isTimestampBefore, pruneDurableStorageRecords } from "../storage-prune";
+import { MAX_DISCORD_RESPONSE_ARTIFACTS, MAX_DISCORD_RESPONSE_ARTIFACT_BYTES } from "./turn";
 import type {
   DiscordChatAdmissionRequest,
   DiscordChatRequest,
@@ -63,6 +64,7 @@ export type DiscordDebugResult =
   | {
       status: "completed";
       response: DiscordChatResponse;
+      artifacts?: Array<StoredResponseArtifact>;
       updatedAt: string;
     }
   | {
@@ -261,17 +263,47 @@ export class DiscordDeliveryStore {
     });
   }
 
-  async addArtifact(correlationId: string, artifact: ResponseArtifact) {
-    await this.updateDelivery(correlationId, (record) => {
-      if (record.type !== "chat" || isTerminalDeliveryStatus(record.status)) {
-        return record;
+  async queueAttachment(correlationId: string, artifact: StoredResponseArtifact) {
+    return this.storage.transaction(async (txn) => {
+      const key = getDiscordDeliveryKey(correlationId);
+      const record = await txn.get<DiscordDeliveryRecord>(key);
+      if (record?.type !== "chat" || isTerminalDelivery(record)) {
+        throw new AttachmentSelectionError("This reply is closed to new attachments.");
       }
 
-      return {
+      const resetSequence = (await txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY))
+        ?.resetSequence;
+      if (resetSequence !== undefined && record.sequence < resetSequence) {
+        throw new AttachmentSelectionError("This reply was canceled by the channel reset.");
+      }
+
+      const attachments = record.artifacts ?? [];
+      const existing = attachments.find(
+        (selected) =>
+          selected.artifactKey === artifact.artifactKey &&
+          selected.filename === artifact.filename &&
+          selected.mimeType === artifact.mimeType &&
+          selected.description === artifact.description,
+      );
+      if (existing) {
+        return existing;
+      }
+      if (attachments.length >= MAX_DISCORD_RESPONSE_ARTIFACTS) {
+        throw new AttachmentSelectionError("This reply has reached its attachment count limit.");
+      }
+      const size = attachments.reduce((sum, selected) => sum + (selected.sizeBytes ?? 0), 0);
+      if (size + (artifact.sizeBytes ?? 0) > MAX_DISCORD_RESPONSE_ARTIFACT_BYTES) {
+        throw new AttachmentSelectionError(
+          "This reply would exceed its total attachment size limit.",
+        );
+      }
+
+      await txn.put(key, {
         ...record,
-        artifacts: [...(record.artifacts ?? []), toStoredResponseArtifact(artifact)],
+        artifacts: [...attachments, artifact],
         updatedAt: new Date().toISOString(),
-      };
+      });
+      return artifact;
     });
   }
 
@@ -361,7 +393,11 @@ export class DiscordDeliveryStore {
   async putDebugResult(
     targetId: string,
     result:
-      | { status: "completed"; response: DiscordChatResponse }
+      | {
+          status: "completed";
+          response: DiscordChatResponse;
+          artifacts?: Array<StoredResponseArtifact>;
+        }
       | { status: "failed"; error: string },
   ) {
     await this.storage.put<DiscordDebugResult>(getDiscordDebugResultKey(targetId), {

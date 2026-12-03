@@ -75,7 +75,7 @@ export async function createGuildEmojiFromArtifact(
     };
   }
 
-  const processed = await transformStaticArtifactImage(env, prepared.artifact, {
+  const processed = await transformStaticArtifactImage(env, context.files, prepared.artifact, {
     targetName: "emoji",
     sizePx: EMOJI_SIZE_PX,
     maxBytes: MAX_EMOJI_BYTES,

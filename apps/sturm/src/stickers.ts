@@ -106,7 +106,7 @@ export async function createGuildStickerFromArtifact(
 
   const { metadata } = metadataResult;
 
-  const processed = await transformStaticArtifactImage(env, prepared.artifact, {
+  const processed = await transformStaticArtifactImage(env, context.files, prepared.artifact, {
     targetName: "sticker",
     sizePx: STICKER_SIZE_PX,
     maxBytes: MAX_STICKER_BYTES,

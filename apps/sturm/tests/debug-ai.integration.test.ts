@@ -29,7 +29,7 @@ const user = {
 } as const;
 
 describe("debug AI integration", () => {
-  it("uses the native Pi browser across calls and closes it at turn end and on reset", async () => {
+  it("retains a browser capture for explicit attachment in a later turn", async () => {
     const correlationId = crypto.randomUUID();
     const location = { ...surface, channelId: correlationId };
     const agent = env.ChatAgent.getByName(getDiscordGuildChannelConversationName(location));
@@ -57,34 +57,59 @@ describe("debug AI integration", () => {
         text: [
           `Use the browser tool in two separate calls. First, navigate the active tab to ${url}.`,
           "In the second call, reuse the active tab without navigating, capture a screenshot, and return it as an image tool result.",
-          "Read the heading from the screenshot and reply with that heading.",
+          "Read the heading from the screenshot and reply with just that heading. Keep the screenshot for later, without attaching it.",
         ].join(" "),
       });
       expect(chat.status).toBe(200);
       expect(expectString(chat.body.response, "browser response")).toContain(title);
+      expect(chat.body.attachments).toEqual([]);
       expect(sessionIds.size).toBe(1);
       expect(sessionIds.has(staleSessionId)).toBe(false);
 
-      await runInDurableObject(agent, async (instance) => {
+      const screenshot = await runInDurableObject(agent, async (instance) => {
         const pi = await instance["turns"].harness.pi();
         const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
         await conversation?.waitForIdle(BACKGROUND_CONTEXT);
         const browserResults = (await instance["turns"].history())
           .filter((entry) => ToolResultEntry.is(entry))
           .flatMap((entry) => entry.model ?? [])
-          .filter((message) => message.role === "toolResult" && message.toolName === "browser");
+          .filter((message) => message.role === "toolResult")
+          .filter((message) => message.toolName === "browser");
         expect(browserResults.length).toBeGreaterThanOrEqual(2);
+        const id = browserResults
+          .map((message) => jsonRecord.safeParse(message.details).data?.artifactId)
+          .filter((value) => typeof value === "string")
+          .at(-1);
+        const artifact = id ? await instance["files"].find(id) : undefined;
+        expect(artifact?.source).toBe("browser_screenshot");
         expect(
-          browserResults.some(
-            (message) =>
-              message.role === "toolResult" &&
-              message.content.some((part) => part.type === "image"),
-          ),
+          browserResults.some((message) => message.content.some((part) => part.type === "image")),
         ).toBe(true);
+        if (!artifact) {
+          throw new Error("Browser capture did not produce a durable reference.");
+        }
         expect(await instance.browser.close()).toBe(false);
-        await instance.browser.resolve();
+        return artifact;
       });
 
+      const attachment = await postJson("/debug/chat", {
+        surface: location,
+        user,
+        correlationId: `${correlationId}-attach`,
+        text: `Attach the saved screenshot using attachFile with source.artifactId ${screenshot.id}. Do not take a new screenshot.`,
+      });
+      expect(attachment.status).toBe(200);
+      expect(attachment.body.attachments).toEqual([
+        expect.objectContaining({
+          filename: screenshot.filename,
+          mimeType: screenshot.mimeType,
+          sha256: screenshot.sha256,
+          artifactKey: screenshot.artifactKey,
+        }),
+      ]);
+      await runInDurableObject(agent, async (instance) => {
+        await instance.browser.resolve();
+      });
       const reset = await postJson("/debug/reset", {
         surface: location,
         correlationId: `${correlationId}-reset`,
@@ -138,7 +163,7 @@ describe("debug AI integration", () => {
       surface,
       user,
       correlationId,
-      text: "Find the build verification phrase in guild memory. Write just that phrase with no quotes or trailing newline to /workspace/verification.txt. Also write a disposable file at /workspace/scratch.txt. Then attach verification.txt using exportWorkspaceFile and include the phrase in your reply.",
+      text: "Find the build verification phrase in guild memory. Write just that phrase with no quotes or trailing newline to /workspace/verification.txt. Also write a disposable file at /workspace/scratch.txt. Then attach verification.txt using attachFile with source.path and include the phrase in your reply.",
     });
 
     expect(chat.status).toBe(200);
@@ -216,7 +241,7 @@ describe("debug AI integration", () => {
       text: [
         "Run these workspace checks with the exact tools named, in order. Keep the existing verification file and edit it in place.",
         "Call ls on /workspace, then find the *.txt files there, then grep /workspace for 'comet'. Call read on /workspace/verification.txt to confirm the original contents.",
-        `Use edit to replace the entire old phrase with '${updatedPhrase}' without adding a newline. Use delete to remove /workspace/scratch.txt. Use exportWorkspaceFile to attach the edited verification.txt.`,
+        `Use edit to replace the entire old phrase with '${updatedPhrase}' without adding a newline. Use delete to remove /workspace/scratch.txt. Use attachFile with source.path to attach the edited verification.txt.`,
       ].join("\n"),
     });
     expect(followUp.status).toBe(200);
@@ -239,7 +264,7 @@ describe("debug AI integration", () => {
           "read",
           "edit",
           "delete",
-          "exportWorkspaceFile",
+          "attachFile",
         ]),
       );
       expect(results.find((result) => result.toolName === "read")?.content).toContainEqual(

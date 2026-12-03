@@ -1,3 +1,4 @@
+import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import type { UIMessage } from "ai";
 import {
   deliverChannelMessage,
@@ -9,13 +10,14 @@ import { getDeliveryCorrelationId } from "./delivery";
 import type { DiscordDeliveryRecord, DiscordResetDeliveryRecord } from "./delivery";
 import {
   createAssistantHistoryText,
-  createDiscordResponseFromAssistantMessage,
+  createDiscordResponseAttachments,
   getAssistantStepCount,
   getDiscordMessageText,
   getRawDiscordMessageText,
   hydrateStoredResponseArtifacts,
   withAssistantText,
 } from "./turn";
+import { formatDiscordResponseText } from "./format";
 import { renderDiscordResponseTemplate } from "./response-template";
 import {
   createComponentPromptResponse,
@@ -24,6 +26,7 @@ import {
 import type { DiscordComponentPromptStore } from "./component-prompts";
 import type { DiscordChatResponse } from "./types";
 import { getErrorMessage, logError, logInfo, logWarn } from "../logging";
+import { stripModelThinkingTraces } from "../model-output";
 
 const DISCORD_DEBUG_RESPONSE_TIMEOUT_MS = 14 * 60 * 1000;
 const DISCORD_DEBUG_RESPONSE_POLL_MS = 100;
@@ -34,11 +37,12 @@ const MAX_STEPS_REACHED_RESPONSE =
 
 export type DiscordDeliveryRunnerOptions = {
   env: Env;
+  files: ArtifactFiles;
   maxSteps: number;
   deliveries: DiscordDeliveryStore;
   componentPrompts: DiscordComponentPromptStore;
   updateMessageInHistory(message: UIMessage): Promise<void>;
-  resetSession(): Promise<DiscordChatResponse>;
+  resetSession(record: DiscordResetDeliveryRecord): Promise<DiscordChatResponse>;
   afterFailedDelivery?(record: DiscordDeliveryRecord): Promise<void> | void;
   afterReset?(record: DiscordResetDeliveryRecord): Promise<void> | void;
 };
@@ -65,7 +69,7 @@ export class DiscordDeliveryRunner {
     const rawText = getRawDiscordMessageText(message);
     const text = getDiscordMessageText(message);
 
-    const artifacts = await hydrateStoredResponseArtifacts(this.options.env, freshRecord.artifacts);
+    const artifacts = freshRecord.artifacts ?? [];
 
     if (shouldSuppressEmptyResponse(freshRecord, text, artifacts)) {
       logInfo("Skipped empty Discord channel response", {
@@ -121,21 +125,23 @@ export class DiscordDeliveryRunner {
       });
     }
 
-    const response = componentPrompt
-      ? {
-          ...createDiscordResponseFromAssistantMessage(renderedText.content, artifacts),
-          ...createComponentPromptResponse(componentPrompt),
-        }
-      : createDiscordResponseFromAssistantMessage(renderedText.content, artifacts);
-
-    await this.deliverResponse(freshRecord, response);
+    const response: DiscordChatResponse = {
+      content: formatDiscordResponseText(stripModelThinkingTraces(renderedText.content), artifacts),
+    };
+    if (!artifacts.length) {
+      response.attachments = [];
+    }
+    if (componentPrompt) {
+      Object.assign(response, createComponentPromptResponse(componentPrompt));
+    }
+    await this.deliverResponse(freshRecord, response, artifacts);
     await this.options.deliveries.completeDelivery(freshRecord, "delivered");
   }
 
   async processReset(record: DiscordResetDeliveryRecord) {
     try {
       await this.options.deliveries.markRunning(getDeliveryCorrelationId(record));
-      const response = await this.options.resetSession();
+      const response = await this.options.resetSession(record);
       await this.deliverResponse(record, response);
       await this.options.deliveries.completeDelivery(record, "delivered");
     } catch (error) {
@@ -182,7 +188,11 @@ export class DiscordDeliveryRunner {
         throw new Error(result.error);
       }
 
-      return result.response;
+      if (!result.artifacts?.length) {
+        return result.response;
+      }
+      const artifacts = await hydrateStoredResponseArtifacts(this.options.files, result.artifacts);
+      return { ...result.response, attachments: createDiscordResponseAttachments(artifacts) };
     }
 
     logWarn("Debug queued response timed out", {
@@ -192,15 +202,26 @@ export class DiscordDeliveryRunner {
     throw new Error(`Debug queued response ${targetId} was not produced.`);
   }
 
-  private async deliverResponse(record: DiscordDeliveryRecord, response: DiscordChatResponse) {
+  private async deliverResponse(
+    record: DiscordDeliveryRecord,
+    response: DiscordChatResponse,
+    artifacts: Array<StoredResponseArtifact> = [],
+  ) {
     if (record.responseTarget.type === "debug") {
       await this.options.deliveries.putDebugResult(record.responseTarget.id, {
         status: "completed",
         response,
+        artifacts: artifacts.length ? artifacts : undefined,
       });
 
       return;
     }
+
+    const attachments = artifacts.length
+      ? createDiscordResponseAttachments(
+          await hydrateStoredResponseArtifacts(this.options.files, artifacts),
+        )
+      : response.attachments;
 
     if (record.responseTarget.type === "channel_message") {
       logInfo("Sending Discord channel message", {
@@ -208,14 +229,14 @@ export class DiscordDeliveryRunner {
         ...getDeliveryLogContext(record),
         channelId: record.responseTarget.channelId,
         contentLength: response.content.length,
-        attachments: response.attachments?.length ?? 0,
+        attachments: attachments?.length ?? 0,
       });
 
       const messageCount = await deliverChannelMessage(
         this.options.env,
         record.responseTarget.channelId,
         response.content,
-        response.attachments,
+        attachments,
         response.components,
         response.flags,
         { idempotencyKey: getDeliveryCorrelationId(record) },
@@ -227,7 +248,7 @@ export class DiscordDeliveryRunner {
         channelId: record.responseTarget.channelId,
         contentLength: response.content.length,
         messageCount,
-        attachments: response.attachments?.length ?? 0,
+        attachments: attachments?.length ?? 0,
       });
 
       return;
@@ -238,7 +259,7 @@ export class DiscordDeliveryRunner {
       sequence: record.sequence,
       ...getDeliveryLogContext(record),
       contentLength: response.content.length,
-      attachments: response.attachments?.length ?? 0,
+      attachments: attachments?.length ?? 0,
     });
 
     const messageCount = await deliverInteractionResponse(
@@ -246,7 +267,7 @@ export class DiscordDeliveryRunner {
       record.responseTarget,
       record.type === "chat" ? record.request.channelId : record.channelId,
       response.content,
-      response.attachments,
+      attachments,
       response.components,
       response.flags,
       { idempotencyKey: getDeliveryCorrelationId(record) },
@@ -257,7 +278,7 @@ export class DiscordDeliveryRunner {
       ...getDeliveryLogContext(record),
       contentLength: response.content.length,
       messageCount,
-      attachments: response.attachments?.length ?? 0,
+      attachments: attachments?.length ?? 0,
     });
   }
 

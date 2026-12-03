@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from "discord-api-types/v10";
-import type { ArtifactResolver, StoredResponseArtifact } from "./artifacts";
+import type { ArtifactFiles, ArtifactResolver, StoredResponseArtifact } from "./artifacts";
 import { requireDiscordPermission } from "./discord/permissions";
 import type { DiscordChatRequest } from "./discord/types";
 import { logWarn } from "./logging";
@@ -14,7 +14,6 @@ export type StaticExpressionImage = {
 };
 
 export type StaticExpressionImageEnv = {
-  ARTIFACTS_BUCKET: R2Bucket;
   IMAGES: ImagesBinding;
 };
 
@@ -23,6 +22,7 @@ export type StaticExpressionRequestContext = Pick<
   "guildId" | "userId" | "userPermissions"
 > & {
   resolveArtifact?: ArtifactResolver;
+  files: ArtifactFiles;
 };
 
 export type StaticExpressionBaseFields = {
@@ -38,7 +38,7 @@ export type StaticExpressionSource = {
   source: StoredResponseArtifact["source"];
   filename: string;
   mimeType?: string;
-  artifactKey?: string;
+  artifactKey: string;
   sha256?: string;
   width?: number;
   height?: number;
@@ -150,6 +150,7 @@ export function isSupportedStaticImageArtifact(artifact: StaticExpressionSource)
 
 export async function transformStaticArtifactImage(
   env: StaticExpressionImageEnv,
+  files: ArtifactFiles,
   artifact: StaticExpressionSource,
   options: {
     targetName: string;
@@ -160,7 +161,7 @@ export async function transformStaticArtifactImage(
   let lastSizeBytes: number | undefined;
 
   for (const quality of TRANSFORM_QUALITIES) {
-    const source = await openStaticArtifactImageSource(env, artifact, options.targetName);
+    const source = await openStaticArtifactImageSource(files, artifact, options.targetName);
 
     if (!source.ok) {
       return {
@@ -270,13 +271,14 @@ function getArtifactDimensions(artifact: StoredResponseArtifact) {
       return artifact.metadata.width && artifact.metadata.height
         ? { width: artifact.metadata.width, height: artifact.metadata.height }
         : undefined;
+    case "browser_screenshot":
     case "workspace_export":
       return undefined;
   }
 }
 
 async function openStaticArtifactImageSource(
-  env: StaticExpressionImageEnv,
+  files: ArtifactFiles,
   artifact: StaticExpressionSource,
   targetName: string,
 ): Promise<
@@ -286,21 +288,17 @@ async function openStaticArtifactImageSource(
       error: string;
     }
 > {
-  if (artifact.artifactKey) {
-    const object = await env.ARTIFACTS_BUCKET.get(artifact.artifactKey);
-
-    if (object?.body) {
-      return { ok: true, body: object.body };
-    }
-
-    logWarn("Discord expression image artifact was missing", {
-      targetName,
-      artifactId: artifact.artifactId,
-      source: artifact.source,
-      artifactKey: artifact.artifactKey,
-      filename: artifact.filename,
-    });
+  const object = await files.open(artifact);
+  if (object) {
+    return { ok: true, body: object.body };
   }
+
+  logWarn("Discord expression image artifact was missing", {
+    targetName,
+    artifactId: artifact.artifactId,
+    source: artifact.source,
+    filename: artifact.filename,
+  });
 
   return {
     ok: false,

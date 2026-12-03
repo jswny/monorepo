@@ -1,5 +1,4 @@
-import type { Workspace } from "@cloudflare/computer";
-import type { ArtifactResolver, ResponseArtifact } from "../artifacts";
+import type { ArtifactFiles } from "../artifacts";
 import type { ConsensusEnv } from "../consensus";
 import type { DiscordMessageHistoryEnv } from "../discord-message-history";
 import type { DiscordMessageToolContext } from "../discord/types";
@@ -11,6 +10,7 @@ import type { SearchEnv } from "../search";
 import type { StickerEnv } from "../stickers";
 import { createArchiveTools } from "./archive";
 import { createArtifactTools } from "./artifacts";
+import type { ArtifactToolOptions } from "./artifacts";
 import { createDiscordMessageHistoryTools } from "./discord-message-history";
 import { createDiscordMessageSearchTools } from "./discord-message-search";
 import { createEmojiTools } from "./emojis";
@@ -31,18 +31,18 @@ export type ToolEnv = SearchEnv &
   EmojiEnv &
   StickerEnv;
 
-export type ToolOptions = {
-  discordRequest?: NicknameRequestContext & DiscordMessageToolContext & EmojiRequestContext;
+export type ToolOptions = ArtifactToolOptions & {
+  discordRequest?: NicknameRequestContext &
+    DiscordMessageToolContext &
+    Pick<EmojiRequestContext, "userPermissions">;
   recentChannelBeforeMessageId?: string;
   discordBotUserId?: string;
   scheduledTasks?: ScheduledTaskController;
   userPrompts?: UserPromptController;
-  workspace?: Workspace["fs"];
-  resolveArtifact?: ArtifactResolver;
-  onArtifactCreated?: (artifact: ResponseArtifact) => void | Promise<void>;
+  files: ArtifactFiles;
 };
 
-export function createDiscordTools(env: ToolEnv, options: ToolOptions = {}) {
+export function createDiscordTools(env: ToolEnv, options: ToolOptions) {
   const discordToolContext = {
     ...(options.discordRequest ?? {}),
     app: {
@@ -54,6 +54,7 @@ export function createDiscordTools(env: ToolEnv, options: ToolOptions = {}) {
   const expressionContext = {
     ...(options.discordRequest ?? {}),
     resolveArtifact: options.resolveArtifact,
+    files: options.files,
   };
 
   return {
@@ -71,7 +72,7 @@ export function createDiscordTools(env: ToolEnv, options: ToolOptions = {}) {
     ...createStickerTools(env, expressionContext),
     ...createScheduledTaskTools(options.scheduledTasks),
     ...createUserPromptTools(options.userPrompts),
-    ...createImageTools(env, options),
-    ...createArtifactTools(env, options.workspace, options),
+    ...createImageTools(env, options.files, options),
+    ...createArtifactTools(options.files, options),
   };
 }

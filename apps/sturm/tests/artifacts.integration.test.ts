@@ -1,247 +1,475 @@
 import { z } from "zod";
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
+import { asSchema } from "ai";
 import type { ToolExecuteFunction, ToolSet } from "ai";
 import { PermissionFlagsBits } from "discord-api-types/v10";
-import { describe, expect, it } from "vite-plus/test";
-import type { DiscordChannelAgent } from "../src/agent";
-import { base64ToBytes, storeResponseArtifact, toStoredResponseArtifact } from "../src/artifacts";
-import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
-import { DiscordDeliveryStore } from "../src/discord/delivery";
-import { createDiscordUserMessage, withAssistantText } from "../src/discord/turn";
-import type { DiscordChatRequest } from "../src/discord/types";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { CompactionEntry, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { describe, expect, it, vi } from "vite-plus/test";
+import type { DiscordChannelAgent } from "../src/agent";
+import { ArtifactFiles, base64ToBytes, bytesToBase64, hashSha256 } from "../src/artifacts";
+import { freezeDiscordRequestAttachments } from "../src/discord/attachment-artifacts";
+import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
+import { getArtifactImagePart } from "../src/discord/current-turn-images";
+import { DiscordDeliveryStore } from "../src/discord/delivery";
+import {
+  createDiscordUserMessage,
+  hydrateStoredResponseArtifacts,
+  storedArtifactSchema,
+} from "../src/discord/turn";
+import type { DiscordChatRequest, DiscordResponseTarget } from "../src/discord/types";
+import { createImageTools } from "../src/tools/images";
 
 const PNG_BYTES = base64ToBytes(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4ICfyH4QZYAwATHAIhVXf2RcAAAAASUVORK5CYII=",
 );
 
-describe("conversation artifacts", () => {
-  it("resolves newly persisted artifacts through existing and reconstructed tools", async () => {
-    // These tests exercise local transforms and stop before any Discord request.
-    expect(env.DISCORD_TOKEN).toBeFalsy();
-
+describe("conversation files", () => {
+  it("attaches frozen originals by ID and copies only on request", async () => {
     const turn = createTurn();
-
-    const agent = await getAgentByName<Env, DiscordChannelAgent>(
-      env.ChatAgent,
-      getDiscordGuildChannelConversationName({
-        guildId: turn.guildId,
-        channelId: turn.channelId,
-      }),
-    );
-
-    const artifactId = await runInDurableObject(agent, async (instance, state) => {
-      const deliveries = new DiscordDeliveryStore(state.storage);
-      await deliveries.create({
-        request: turn,
-        responseTarget: { type: "debug", id: turn.correlationId },
-      });
-
-      const tools = instance["createDiscordPiTools"](turn, undefined);
-
-      await instance.workspace.fs.writeFile("/workspace/reaction.png", PNG_BYTES);
-
-      const exported = await executeTool(tools, "exportWorkspaceFile", {
-        path: "reaction.png",
-      });
-
-      expect(exported).toMatchObject({ success: true, attached: true });
-      const id = String(exported.artifactId);
-      const record = await deliveries.getDelivery(turn.correlationId);
-      expect(record?.type).toBe("chat");
-
-      if (record?.type !== "chat") {
-        throw new Error("Missing chat delivery");
-      }
-      expect(record.artifacts?.[0]).toMatchObject({
-        id,
-        source: "workspace_export",
-      });
-      expect(record.artifacts?.[0]).not.toHaveProperty("base64");
-
-      expect(
-        await executeTool(tools, "createGuildEmojiFromArtifact", {
-          artifactId: id,
-          name: "reaction",
-        }),
-      ).toMatchObject({
-        sourceArtifactId: id,
-        sourceArtifactSource: "workspace_export",
-        processedMimeType: "image/png",
-        width: 128,
-        error: "Discord emoji upload failed: DISCORD_TOKEN is not configured.",
-      });
-
-      // Also cover generated artifacts persisted after the tools were built.
-      const generated = await storeResponseArtifact(env, {
-        source: "image_generation",
-        filename: "generated.png",
-        mimeType: "image/png",
-        bytes: PNG_BYTES,
-        keyPrefix: "tests/generated",
-        metadata: { prompt: "Test reaction image", model: "test-model" },
-      });
-
-      await deliveries.addArtifact(turn.correlationId, generated);
-
-      expect(
-        await executeTool(tools, "createGuildStickerFromArtifact", {
-          artifactId: generated.id,
-          name: "reaction",
-        }),
-      ).toMatchObject({
-        sourceArtifactId: generated.id,
-        sourceArtifactSource: "image_generation",
-        processedMimeType: "image/png",
-        width: 320,
-        error: "Discord sticker upload failed: DISCORD_TOKEN is not configured.",
-      });
-
-      return generated.id;
-    });
-
+    const agent = await getChannelAgent(turn);
     await runInDurableObject(agent, async (instance, state) => {
-      const tools = instance["createDiscordPiTools"](turn, undefined);
-
-      expect(
-        await executeTool(tools, "createGuildEmojiFromArtifact", {
-          artifactId,
-          name: "recovered",
-        }),
-      ).toMatchObject({
-        sourceArtifactId: artifactId,
-        processedMimeType: "image/png",
-        error: "Discord emoji upload failed: DISCORD_TOKEN is not configured.",
-      });
-
-      const unrelatedTurn = {
-        ...turn,
-        correlationId: `${turn.correlationId}-other`,
-      };
-
+      const files = instance["files"];
       const deliveries = new DiscordDeliveryStore(state.storage);
-      await deliveries.create({
-        request: unrelatedTurn,
-        responseTarget: { type: "debug", id: unrelatedTurn.correlationId },
+      const record = await createDelivery(deliveries, turn);
+      const tools = instance["createDiscordPiTools"](turn, undefined);
+      const upload = await freezeDiscordRequestAttachments(files, {
+        ...turn,
+        attachments: [
+          {
+            id: "uploaded",
+            filename: "upload.bin",
+            mimeType: "image/png",
+            sizeBytes: PNG_BYTES.byteLength,
+            url: `data:image/png;base64,${bytesToBase64(PNG_BYTES)}`,
+          },
+        ],
       });
+      const incoming = storedArtifactSchema.parse(upload.artifacts?.[0]);
+      expect(upload.attachments?.[0]).toMatchObject({ artifactId: incoming.id, url: "" });
 
-      const unrelated = await storeResponseArtifact(env, {
-        source: "workspace_export",
-        filename: "unrelated.png",
-        mimeType: "image/png",
-        bytes: PNG_BYTES,
-        keyPrefix: "tests/unrelated",
-        metadata: { workspacePath: "/unrelated.png" },
+      const jpeg = await env.IMAGES.input(new Blob([PNG_BYTES]).stream()).output({
+        format: "image/jpeg",
       });
-
-      await deliveries.addArtifact(unrelatedTurn.correlationId, unrelated);
-
-      for (const id of [unrelated.id, "missing-artifact", unrelated.artifactKey]) {
-        expect(
-          await executeTool(tools, "createGuildEmojiFromArtifact", {
-            artifactId: id,
-            name: "unavailable",
-          }),
-        ).toMatchObject({
-          ok: false,
-          error: expect.stringContaining("not available in the current conversation"),
-        });
-      }
-
-      const otherChannelTools = instance["createDiscordPiTools"](
-        {
-          ...turn,
-          channelId: "other-channel",
+      const bytes = new Uint8Array(await jpeg.response().arrayBuffer());
+      const ai = new Proxy(env.AI, {
+        get(_, property) {
+          return property === "run"
+            ? async () => ({ result: { image: `data:image/jpeg;base64,${bytesToBase64(bytes)}` } })
+            : undefined;
         },
-        undefined,
-      );
-
-      expect(
-        await executeTool(otherChannelTools, "createGuildEmojiFromArtifact", {
-          artifactId,
-          name: "wrong_channel",
-        }),
-      ).toMatchObject({
-        ok: false,
-        error: expect.stringContaining("not available"),
       });
+      const result = await executeTool(createImageTools({ AI: ai }, files), "generateImage", {
+        prompt: "Test reaction image",
+      });
+      const generated = storedArtifactSchema.parse(result.artifact);
+      expect(result).toMatchObject({ success: true });
+      expect(await getArtifactImagePart(generated, turn, { files })).toMatchObject({
+        type: "image",
+        mimeType: "image/jpeg",
+        data: bytesToBase64(bytes),
+      });
+      expect(await deliveries.getDelivery(turn.correlationId)).not.toHaveProperty("artifacts");
+      expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+
+      const selection = { source: { artifactId: incoming.id }, filename: "renamed.bin" };
+      expect(await executeTool(tools, "attachFile", selection)).toMatchObject({
+        success: true,
+        queued: true,
+      });
+      expect(await executeTool(tools, "attachFile", selection)).toMatchObject({
+        success: true,
+        queued: true,
+      });
+      expect(
+        await executeTool(tools, "attachFile", { ...selection, filename: "second-name.bin" }),
+      ).toMatchObject({ success: true, queued: true });
+      expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
+        artifacts: [
+          {
+            id: incoming.id,
+            artifactKey: incoming.artifactKey,
+            filename: "renamed.bin",
+            mimeType: "image/png",
+          },
+          {
+            id: incoming.id,
+            artifactKey: incoming.artifactKey,
+            filename: "second-name.bin",
+            mimeType: "image/png",
+          },
+        ],
+      });
+      expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+
+      const copy = { artifactId: generated.id, path: "/workspace/working.jpg" };
+      expect(await executeTool(tools, "saveArtifact", copy)).toMatchObject({
+        success: true,
+        path: copy.path,
+      });
+      expect(await executeTool(tools, "saveArtifact", copy)).toMatchObject({ success: false });
+      const copied = await instance.workspace.fs.readFile(copy.path);
+      expect(new Uint8Array(await new Response(copied).arrayBuffer())).toEqual(bytes);
+      await instance.workspace.fs.writeFile(copy.path, "edited");
+      const original = await files.open(generated);
+      expect(original && new Uint8Array(await new Response(original.body).arrayBuffer())).toEqual(
+        bytes,
+      );
+      await deliveries.completeDelivery(record, "delivered");
     });
   });
 
-  it("retains Pi transcript artifacts across compaction and forgets them on reset", async () => {
-    expect(env.DISCORD_TOKEN).toBeFalsy();
-
+  it("sends exact multipart bytes from both sources and retries the same Discord reply", async () => {
     const turn = createTurn();
-
-    const agent = await getAgentByName<Env, DiscordChannelAgent>(
-      env.ChatAgent,
-      getDiscordGuildChannelConversationName({
-        guildId: turn.guildId,
-        channelId: turn.channelId,
-      }),
-    );
+    const agent = await getChannelAgent(turn);
+    const target = {
+      type: "discord",
+      applicationId: "test-app",
+      token: "synthetic-test-token",
+    } as const;
+    const body = new Uint8Array(7 * 1024 * 1024);
+    body.fill(73);
+    body[body.length - 1] = 231;
+    const expectedDigest = await hashSha256(body);
 
     await runInDurableObject(agent, async (instance, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
-      await deliveries.create({
-        request: turn,
-        responseTarget: { type: "debug", id: turn.correlationId },
-      });
-
-      const artifact = await storeResponseArtifact(env, {
-        source: "workspace_export",
-        filename: "earlier.png",
+      const record = await createDelivery(deliveries, turn, target);
+      const tools = instance["createDiscordPiTools"](turn, undefined);
+      const original = await instance["files"].save({
+        source: "image_generation",
+        filename: "picture.bin",
         mimeType: "image/png",
         bytes: PNG_BYTES,
-        keyPrefix: "tests/history",
-        metadata: { workspacePath: "/earlier.png" },
+        metadata: { prompt: "Test fixture", model: "test-model" },
       });
-
-      const user = createDiscordUserMessage({
-        ...turn,
-        correlationId: "earlier-turn",
-        artifacts: [toStoredResponseArtifact(artifact)],
-      });
-      const assistant = withAssistantText(
-        {
-          id: "earlier-assistant",
-          role: "assistant",
-          parts: [],
-        },
-        "Earlier image",
-        [artifact],
-      );
-      await instance["turns"].updateHistory(user);
-      await instance["turns"].updateHistory(assistant);
-
-      const pi = await instance["turns"].harness.pi();
-      await pi.commit(async (tx) => {
-        const kept = await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: "test.recent" });
-        await tx.appendEntry(ROOT_CONVERSATION_ID, {
-          kind: CompactionEntry.kind,
-          head: kept.id,
-          data: { reason: "threshold" },
-          model: [{ role: "user", content: "Compacted earlier context", timestamp: Date.now() }],
-        });
-      }, BACKGROUND_CONTEXT);
+      const schema = asSchema(tools.attachFile.inputSchema);
       expect(
-        (await instance["turns"].history()).some((entry) => entry.kind === "sturm.history"),
-      ).toBe(false);
+        await schema.validate?.({ source: { path: "draft.bin", artifactId: original.id } }),
+      ).toMatchObject({ success: false });
+      expect(await schema.validate?.({ source: {} })).toMatchObject({ success: false });
 
+      const path = "/workspace/draft.bin";
+      await instance.workspace.fs.writeFile(path, body);
+      await expect(
+        executeTool(tools, "attachFile", {
+          source: { artifactId: original.id },
+          filename: "shown.png",
+          description: "Original image",
+        }),
+      ).resolves.toMatchObject({ queued: true });
+      await expect(executeTool(tools, "attachFile", { source: { path } })).resolves.toMatchObject({
+        queued: true,
+      });
+      await instance.workspace.fs.writeFile(path, "edited after attachment was selected");
+      await instance.workspace.fs.rm(path);
+
+      let calls = 0;
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const request = new Request(input, init);
+        expect(request.method).toBe("PATCH");
+        expect(new URL(request.url).pathname).toMatch(
+          /\/webhooks\/test-app\/synthetic-test-token\/messages\/@original$/,
+        );
+        const form = await request.formData();
+        const payload = z.string().parse(form.get("payload_json"));
+        const response: unknown = JSON.parse(payload);
+        expect(response).toMatchObject({
+          content: "Your files are attached.",
+          attachments: [
+            { id: "0", filename: "shown.png", description: "Original image" },
+            { id: "1", filename: "draft.bin" },
+          ],
+        });
+        const picture = form.get("files[0]");
+        const draft = form.get("files[1]");
+        if (!picture || typeof picture === "string" || !draft || typeof draft === "string") {
+          throw new Error("Expected both Discord file parts");
+        }
+        expect(picture).toMatchObject({ name: "shown.png", type: "image/png" });
+        expect(new Uint8Array(await picture.arrayBuffer())).toEqual(PNG_BYTES);
+        expect(draft).toMatchObject({
+          name: "draft.bin",
+          type: "application/octet-stream",
+          size: body.byteLength,
+        });
+        expect(await hashSha256(new Uint8Array(await draft.arrayBuffer()))).toBe(expectedDigest);
+        calls++;
+        return calls === 1
+          ? new Response("try later", { status: 503 })
+          : new Response(null, { status: 204 });
+      });
+      try {
+        await instance["createDiscordDeliveryRunner"]().deliverChatResponse(record, {
+          id: "multipart-reply",
+          role: "assistant",
+          parts: [{ type: "text", text: "Your files are attached." }],
+        });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } finally {
+        fetch.mockRestore();
+      }
+
+      expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
+        status: "delivered",
+      });
+      expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
+    });
+  });
+
+  it("pins workspace bytes through edits and eviction and isolates artifact IDs by channel", async () => {
+    const turn = createTurn();
+    const agent = await getChannelAgent(turn);
+    const artifactId = await runInDurableObject(agent, async (instance, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const record = await createDelivery(deliveries, turn);
       const tools = instance["createDiscordPiTools"](turn, undefined);
-      const input = { artifactId: artifact.id, name: "earlier" };
-      expect(await executeTool(tools, "createGuildEmojiFromArtifact", input)).toMatchObject({
-        processedMimeType: "image/png",
-        error: "Discord emoji upload failed: DISCORD_TOKEN is not configured.",
-      });
+      await instance.workspace.fs.writeFile("/workspace/reaction.png", PNG_BYTES);
+      const first = await executeTool(tools, "attachFile", { source: { path: "reaction.png" } });
+      expect(first).toMatchObject({ success: true, queued: true, artifactId: expect.any(String) });
+      expect(await executeTool(tools, "attachFile", { source: { path: "reaction.png" } })).toEqual(
+        first,
+      );
 
-      await instance["clearMessagesAndStreams"]();
-      expect(await executeTool(tools, "createGuildEmojiFromArtifact", input)).toMatchObject({
-        ok: false,
-        error: expect.stringContaining("not available in the current conversation"),
+      expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
+        artifacts: [{ id: first.artifactId, source: "workspace_export" }],
       });
+      await instance.workspace.fs.writeFile("/workspace/reaction.png", "changed after selection");
+      await deliveries.completeDelivery(record, "delivered");
+      return z.string().parse(first.artifactId);
+    });
+
+    await evictDurableObject(agent);
+    await agent.getDebugDiscordStatus(turn.correlationId);
+    await runInDurableObject(agent, async (instance, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const original = await deliveries.getDelivery(turn.correlationId);
+      if (original?.type !== "chat") {
+        throw new Error("Missing original delivery");
+      }
+      expect(
+        await hydrateStoredResponseArtifacts(instance["files"], original.artifacts),
+      ).toMatchObject([{ id: artifactId, base64: bytesToBase64(PNG_BYTES) }]);
+
+      const next = { ...turn, correlationId: `${turn.correlationId}-follow-up` };
+      const record = await createDelivery(deliveries, next);
+      const tools = instance["createDiscordPiTools"](next, undefined);
+      expect(await executeTool(tools, "attachFile", { source: { artifactId } })).toMatchObject({
+        success: true,
+        queued: true,
+      });
+      const runner = instance["createDiscordDeliveryRunner"]();
+      await runner.deliverChatResponse(record, {
+        id: "attachment-reply",
+        role: "assistant",
+        parts: [{ type: "text", text: "Here it is." }],
+      });
+      const debugResult = await deliveries.getDebugResult(next.correlationId);
+      expect(debugResult).toMatchObject({ artifacts: [{ id: artifactId }] });
+      expect(debugResult?.status === "completed" && debugResult.response).not.toHaveProperty(
+        "attachments",
+      );
+      expect(await runner.waitForDebugQueuedResponse(next.correlationId)).toMatchObject({
+        attachments: [{ filename: "reaction.png", base64: bytesToBase64(PNG_BYTES) }],
+      });
+    });
+
+    const unrelated = createTurn();
+    const otherAgent = await getChannelAgent(unrelated);
+    await runInDurableObject(otherAgent, async (instance, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const record = await createDelivery(deliveries, unrelated);
+      const tools = instance["createDiscordPiTools"](unrelated, undefined);
+      expect(await executeTool(tools, "attachFile", { source: { artifactId } })).toMatchObject({
+        success: false,
+        error: expect.stringContaining("unavailable"),
+      });
+      await deliveries.completeDelivery(record, "delivered");
+    });
+  });
+
+  it("finds artifacts after compaction and reclaims a retired generation after reset", async () => {
+    const turn = createTurn();
+    const agent = await getChannelAgent(turn);
+    const { id, artifactKey, generation } = await runInDurableObject(
+      agent,
+      async (instance, state) => {
+        const files = instance["files"];
+        const deliveries = new DiscordDeliveryStore(state.storage);
+        const record = await createDelivery(deliveries, turn);
+        const artifact = await files.save({
+          source: "image_generation",
+          filename: "earlier.png",
+          mimeType: "image/png",
+          bytes: PNG_BYTES,
+          metadata: { prompt: "An earlier image", model: "test-model" },
+        });
+
+        const legacy = { ...artifact, id: "legacy-image", artifactKey: "tests/legacy.png" };
+        await env.ARTIFACTS_BUCKET.put(legacy.artifactKey, PNG_BYTES);
+        await instance["turns"].updateHistory(
+          createDiscordUserMessage({
+            ...turn,
+            correlationId: "earlier-turn",
+            artifacts: [legacy],
+          }),
+        );
+
+        const pi = await instance["turns"].harness.pi();
+        await pi.commit(async (tx) => {
+          const kept = await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: "test.recent" });
+          await tx.appendEntry(ROOT_CONVERSATION_ID, {
+            kind: CompactionEntry.kind,
+            head: kept.id,
+            data: { reason: "threshold" },
+            model: [{ role: "user", content: "Compacted earlier context", timestamp: Date.now() }],
+          });
+        }, BACKGROUND_CONTEXT);
+
+        expect(
+          (await instance["turns"].history()).some((entry) => entry.kind === "sturm.history"),
+        ).toBe(false);
+        const tools = instance["createDiscordPiTools"](turn, undefined);
+        expect(await executeTool(tools, "listArtifacts", {})).toMatchObject({
+          artifacts: [{ artifactId: artifact.id, filename: "earlier.png" }],
+        });
+        const additional = await Promise.all(
+          Array.from({ length: 22 }, (_, index) =>
+            files.save({
+              source: "browser_screenshot",
+              filename: `shot-${index}.png`,
+              mimeType: "image/png",
+              bytes: PNG_BYTES,
+              metadata: { correlationId: turn.correlationId },
+            }),
+          ),
+        );
+        const page = await files.list();
+        expect(page.artifacts).toHaveLength(20);
+        if (!page.nextCursor) {
+          throw new Error("The artifact catalog did not return a cursor");
+        }
+        const lastPage = await files.list(page.nextCursor);
+        expect(lastPage.artifacts).toHaveLength(3);
+        expect(lastPage.nextCursor).toBeUndefined();
+        expect([...page.artifacts, ...lastPage.artifacts].map((item) => item.id).sort()).toEqual(
+          [artifact, ...additional].map((item) => item.id).sort(),
+        );
+        expect(env.DISCORD_TOKEN).toBeFalsy();
+        for (const artifactId of [artifact.id, legacy.id]) {
+          expect(
+            await executeTool(tools, "createGuildEmojiFromArtifact", {
+              artifactId,
+              name: "earlier",
+            }),
+          ).toMatchObject({
+            sourceArtifactSource: "image_generation",
+            processedMimeType: "image/png",
+            error: "Discord emoji upload failed: DISCORD_TOKEN is not configured.",
+          });
+        }
+        expect(
+          await executeTool(tools, "createGuildEmojiFromArtifact", {
+            artifactId: legacy.artifactKey,
+            name: "unavailable",
+          }),
+        ).toMatchObject({ ok: false, error: expect.stringContaining("not available") });
+        await deliveries.completeDelivery(record, "delivered");
+        return {
+          id: artifact.id,
+          artifactKey: artifact.artifactKey,
+          generation: await files.generation(),
+        };
+      },
+    );
+
+    await agent.runDebugQueuedDiscordReset({
+      correlationId: `${turn.correlationId}-reset`,
+      guildId: turn.guildId,
+      channelId: turn.channelId,
+      userId: turn.userId,
+    });
+    await runInDurableObject(agent, async (instance) => {
+      const files = instance["files"];
+      expect(await files.find(id)).toBeUndefined();
+      expect(await files.open({ artifactKey })).toBeUndefined();
+      const upload = {
+        source: "workspace_export",
+        filename: "same.png",
+        mimeType: "image/png",
+        bytes: PNG_BYTES,
+        metadata: { workspacePath: "/workspace/same.png" },
+      } as const;
+      await expect(files.save(upload, { generation })).rejects.toThrow("channel was reset");
+      const current = await files.save(upload);
+      expect(current.artifactKey).not.toBe(artifactKey);
+      await files.pruneRetired();
+      expect(await env.ARTIFACTS_BUCKET.head(artifactKey)).toBeNull();
+      expect(await env.ARTIFACTS_BUCKET.head(current.artifactKey)).not.toBeNull();
+    });
+  });
+  it("fences an R2 write that finishes after reset and retries a failed deletion", async () => {
+    const turn = createTurn();
+    const agent = await getChannelAgent(turn);
+    await runInDurableObject(agent, async (instance, state) => {
+      const started = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
+      let failDelete = true;
+      const bucket = new Proxy(env.ARTIFACTS_BUCKET, {
+        get(target, property) {
+          switch (property) {
+            case "put":
+              return async (key: string, bytes: Uint8Array, options: R2PutOptions) => {
+                started.resolve(key);
+                await release.promise;
+                return target.put(key, bytes, options);
+              };
+            case "delete":
+              return async (keys: Array<string>) => {
+                if (failDelete) {
+                  failDelete = false;
+                  throw new Error("Injected R2 deletion failure");
+                }
+                await target.delete(keys);
+              };
+            case "list":
+              return target.list.bind(target);
+            default:
+              return undefined;
+          }
+        },
+      });
+      const files = new ArtifactFiles(
+        instance.workspace.fs,
+        bucket,
+        state.storage,
+        state.id.toString(),
+      );
+      const saved = files.save({
+        source: "browser_screenshot",
+        filename: "late.png",
+        mimeType: "image/png",
+        bytes: PNG_BYTES,
+        metadata: { correlationId: turn.correlationId },
+      });
+      const refused = expect(saved).rejects.toThrow("channel was reset");
+      const oldKey = await started.promise;
+      try {
+        await files.retire(7);
+        await files.pruneRetired();
+      } finally {
+        release.resolve();
+      }
+      await refused;
+
+      expect(await files.list()).toMatchObject({ artifacts: [] });
+      expect(await files.open({ artifactKey: oldKey })).toBeUndefined();
+      expect(await env.ARTIFACTS_BUCKET.head(oldKey)).not.toBeNull();
+      await expect(files.pruneRetired()).rejects.toThrow("Injected R2 deletion failure");
+      expect(await env.ARTIFACTS_BUCKET.head(oldKey)).not.toBeNull();
+      await files.pruneRetired();
+      expect(await env.ARTIFACTS_BUCKET.head(oldKey)).toBeNull();
     });
   });
 });
@@ -257,13 +485,33 @@ function createTurn() {
   } satisfies DiscordChatRequest;
 }
 
+async function getChannelAgent(turn: ReturnType<typeof createTurn>) {
+  const agent = await getAgentByName<Env, DiscordChannelAgent>(
+    env.ChatAgent,
+    getDiscordGuildChannelConversationName(turn),
+  );
+  await agent.getDebugDiscordStatus(turn.correlationId);
+  return agent;
+}
+
+async function createDelivery(
+  deliveries: DiscordDeliveryStore,
+  turn: DiscordChatRequest,
+  responseTarget: DiscordResponseTarget = { type: "debug", id: turn.correlationId },
+) {
+  const { record } = await deliveries.create({ request: turn, responseTarget });
+  if (record?.type !== "chat") {
+    throw new Error("Missing chat delivery");
+  }
+  return record;
+}
+
 const toolResult = z.looseObject({ artifactId: z.string().optional() });
 
 async function executeTool(tools: ToolSet, name: string, input: unknown) {
   const execute = tools[name]?.execute as
     | ToolExecuteFunction<unknown, unknown, unknown>
     | undefined;
-
   if (!execute) {
     throw new Error(`Missing tool ${name}`);
   }
@@ -273,9 +521,5 @@ async function executeTool(tools: ToolSet, name: string, input: unknown) {
     messages: [],
     context: undefined,
   });
-
-  expect(result).toBeTypeOf("object");
-  expect(result).not.toBeNull();
-
   return toolResult.parse(result);
 }

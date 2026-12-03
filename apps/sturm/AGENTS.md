@@ -35,8 +35,8 @@
 - Use the native Pi browser tool with Cloudflare Browser Run. Reuse browser state within a turn and clear it before another turn starts. Close the browser on `/reset` so channel users do not inherit a previous user's tabs, cookies, or logins.
 - Record Discord write intent durably before executing. After interruption, report an uncertain outcome when a receipt is missing. Deduplicate the same action within a turn even if the model gives it a fresh tool call ID.
 - Put general behavior in the base prompt, tool-specific guidance in descriptions, and input enforcement in Zod schemas and runtime authorization. Keep outputs compact, with enough detail to tell the model which action took effect. Keep research retrieval separate from web search and surface provider rate limits.
-- Freeze supported uploads in R2 and store lightweight artifact references in durable history. Resolve explicit `artifactId` values from persisted current-turn delivery and retained history at tool execution, including after recovery. Keep R2 keys, raw bytes, and provider metadata inside the storage and delivery boundary.
-- Run supported artifact summaries alongside the reply and wait for them within the reply's time budget. Let the reply proceed when summarization fails. Use artifact exports when the user needs a downloadable workspace file.
+- Keep frozen originals and selected workspace versions in R2. Scope their catalog and object keys to the channel and reset generation. Let Pi record native visual outputs. Queue an existing artifact directly and freeze a workspace file when selected. Use workspace copies for editable files. Reset retires the catalog immediately and retries deletion of the retired R2 objects.
+- Run supported artifact summaries alongside the reply and wait for them within the reply's time budget. Let the reply proceed when summarization fails.
 
 ## Operations and verification
 
