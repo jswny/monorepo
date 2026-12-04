@@ -19,6 +19,7 @@ export const MIN_RECURRING_SCHEDULE_SECONDS = 60 * 60;
 export type ScheduledChannelTaskPayload = {
   kind: "discord_channel_task";
   taskId: string;
+  revision?: string;
   guildId: string;
   channelId: string;
   channel?: DiscordChannelContext;
@@ -29,6 +30,35 @@ export type ScheduledChannelTaskPayload = {
   instruction: string;
   createdAt: string;
 };
+
+// SDK schedules and Discord admissions are separate durable records. Serialize their
+// cutover so a due callback can only admit work for the published revision.
+export class ScheduledTaskRevisions {
+  private change = Promise.resolve();
+
+  constructor(private readonly storage: DurableObjectStorage) {}
+
+  async run<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.change;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.change = promise;
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      resolve();
+    }
+  }
+
+  async isCurrent(task: ScheduledChannelTaskPayload) {
+    const stored = await this.storage.get<string | null>(`scheduled:revision:${task.taskId}`);
+    return stored === task.revision;
+  }
+
+  async publish(taskId: string, revision: string | null) {
+    await this.storage.put(`scheduled:revision:${taskId}`, revision);
+  }
+}
 
 export type ScheduledChannelTaskSchedule = Schedule<ScheduledChannelTaskPayload>;
 
@@ -159,6 +189,7 @@ export function summarizeScheduledChannelTask(
 const scheduledChannelTaskSchema = z.object({
   kind: z.literal("discord_channel_task"),
   taskId: z.string(),
+  revision: z.string().optional(),
   guildId: z.string(),
   channelId: z.string(),
   channel: discordChannelContextSchema.optional(),

@@ -19,6 +19,7 @@ import type {
   ScheduledChannelTaskPayload,
   ScheduledChannelTaskSchedule,
   ScheduledTaskController,
+  ScheduledTaskRevisions,
 } from "./scheduled-tasks";
 
 type ScheduleTimingInput = Omit<ScheduleChannelTaskInput, "instruction">;
@@ -30,6 +31,7 @@ type PreparedScheduleWhen = {
 
 export type ChannelSchedulerHost = {
   agentName: string;
+  revisions: ScheduledTaskRevisions;
   scheduleChannelTask(
     when: Date | string | number,
     payload: ScheduledChannelTaskPayload,
@@ -48,10 +50,11 @@ export function createChannelScheduledTaskController(
   turn: DiscordChatRequest,
 ): ScheduledTaskController {
   return {
-    schedule: (input) => scheduleDiscordChannelTask(host, turn, input),
+    schedule: (input) => host.revisions.run(() => scheduleDiscordChannelTask(host, turn, input)),
     list: () => listDiscordChannelTasks(host, turn),
-    cancel: (scheduleId) => cancelDiscordChannelTask(host, turn, scheduleId),
-    update: (input) => updateDiscordChannelTask(host, turn, input),
+    cancel: (scheduleId) =>
+      host.revisions.run(() => cancelDiscordChannelTask(host, turn, scheduleId)),
+    update: (input) => host.revisions.run(() => updateDiscordChannelTask(host, turn, input)),
   };
 }
 
@@ -87,6 +90,7 @@ async function scheduleDiscordChannelTask(
   try {
     const schedule = await createScheduledChannelTaskSchedule(host, when.value, payload);
 
+    await host.revisions.publish(payload.taskId, payload.revision);
     return createScheduleChannelTaskResult(schedule, payload);
   } catch (error) {
     logError("Scheduled channel task creation failed", error, {
@@ -108,8 +112,15 @@ async function listDiscordChannelTasks(
   turn: DiscordChatRequest,
 ): Promise<ListScheduledChannelTasksResult> {
   try {
-    const summaries = (await host.listSchedules())
-      .map(summarizeScheduledChannelTask)
+    const activeSchedules = await Promise.all(
+      (await host.listSchedules()).map(async (schedule) => {
+        const task = getScheduledChannelTaskPayload(schedule.payload);
+        if (task && (await host.revisions.isCurrent(task))) {
+          return summarizeScheduledChannelTask(schedule);
+        }
+      }),
+    );
+    const summaries = activeSchedules
       .filter((summary) => summary !== undefined)
       .filter((summary) => !turn.channelId || summary.channelId === turn.channelId)
       .sort((left, right) => left.nextRunAt.localeCompare(right.nextRunAt));
@@ -168,11 +179,12 @@ async function cancelDiscordChannelTask(
       };
     }
 
-    return {
-      ok: true,
-      scheduleId: preparedScheduleId,
-      cancelled: await host.cancelSchedule(preparedScheduleId),
-    };
+    const cancelled = await host.revisions.isCurrent(target.payload);
+    if (cancelled) {
+      await host.revisions.publish(target.payload.taskId, null);
+      await removeInactiveSchedule(host, preparedScheduleId);
+    }
+    return { ok: true, scheduleId: preparedScheduleId, cancelled };
   } catch (error) {
     logError("Scheduled channel task cancellation failed", error, {
       agentName: host.agentName,
@@ -225,6 +237,10 @@ async function updateDiscordChannelTask(
       };
     }
 
+    if (!(await host.revisions.isCurrent(target.payload))) {
+      return { ok: true, scheduleId: preparedScheduleId, updated: false };
+    }
+
     const replacement = prepareReplacementScheduledChannelTask(
       turn,
       input,
@@ -253,47 +269,8 @@ async function updateDiscordChannelTask(
       replacement.payload,
     );
 
-    let oldScheduleCancelled: boolean;
-
-    try {
-      oldScheduleCancelled = await host.cancelSchedule(preparedScheduleId);
-    } catch (error) {
-      const newScheduleCancelled = await cancelReplacementSchedule(host, replacementSchedule.id);
-
-      logError("Scheduled channel task replacement cancellation failed", error, {
-        agentName: host.agentName,
-        guildId: turn.guildId,
-        channelId: turn.channelId,
-        scheduleId: preparedScheduleId,
-        newScheduleId: replacementSchedule.id,
-        newScheduleCancelled,
-      });
-
-      return {
-        ok: false,
-        scheduleId: preparedScheduleId,
-        oldScheduleId: preparedScheduleId,
-        oldTaskId: target.payload.taskId,
-        oldScheduleCancelled: false,
-        ...replacementFields,
-        newScheduleCancelled,
-        error: `Original schedule cancellation failed after revised schedule creation: ${getErrorMessage(error)}`,
-      };
-    }
-
-    if (!oldScheduleCancelled) {
-      return {
-        ok: true,
-        scheduleId: preparedScheduleId,
-        updated: true,
-        oldScheduleId: preparedScheduleId,
-        oldTaskId: target.payload.taskId,
-        oldScheduleCancelled: false,
-        ...replacementFields,
-        warning:
-          "Original schedule was no longer available after the revised schedule was created, so the revised schedule was kept.",
-      };
-    }
+    await host.revisions.publish(replacement.payload.taskId, replacement.payload.revision);
+    const oldScheduleCancelled = await removeInactiveSchedule(host, preparedScheduleId);
 
     return {
       ok: true,
@@ -301,7 +278,7 @@ async function updateDiscordChannelTask(
       updated: true,
       oldScheduleId: preparedScheduleId,
       oldTaskId: target.payload.taskId,
-      oldScheduleCancelled: true,
+      oldScheduleCancelled,
       ...replacementFields,
     };
   } catch (error) {
@@ -431,6 +408,7 @@ function createScheduledChannelTaskPayload(turn: DiscordChatRequest, instruction
   return {
     kind: "discord_channel_task",
     taskId: crypto.randomUUID(),
+    revision: crypto.randomUUID(),
     guildId: turn.guildId,
     channelId: turn.channelId,
     channel: turn.channel,
@@ -534,7 +512,7 @@ function prepareReplacementScheduledChannelTask(
 ):
   | {
       ok: true;
-      payload: ScheduledChannelTaskPayload;
+      payload: ScheduledChannelTaskPayload & { revision: string };
       when: PreparedScheduleWhen;
     }
   | { ok: false; error: string } {
@@ -663,11 +641,11 @@ function hasReplacementTimingFields(input: UpdateScheduledChannelTaskInput) {
   );
 }
 
-async function cancelReplacementSchedule(host: ChannelSchedulerHost, scheduleId: string) {
+async function removeInactiveSchedule(host: ChannelSchedulerHost, scheduleId: string) {
   try {
     return await host.cancelSchedule(scheduleId);
   } catch (error) {
-    logError("Scheduled channel task replacement cleanup failed", error, {
+    logError("Inactive channel schedule cleanup failed", error, {
       agentName: host.agentName,
       scheduleId,
     });

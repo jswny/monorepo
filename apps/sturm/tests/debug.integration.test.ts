@@ -77,6 +77,44 @@ describe("debug integration", () => {
     });
   });
 
+  it("fences old scheduled callbacks after publishing a replacement", async () => {
+    const channelId = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${channelId}`);
+    await runInDurableObject(agent, async (instance, state) => {
+      const task = {
+        kind: "discord_channel_task",
+        taskId: crypto.randomUUID(),
+        guildId: "test-guild",
+        channelId,
+        createdAt: new Date().toISOString(),
+        instruction: "Original instruction",
+      } as const;
+      const replacement = {
+        ...task,
+        revision: crypto.randomUUID(),
+        instruction: "New instruction",
+      };
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const time = Math.floor(Date.now() / 1000);
+      await instance["scheduledTaskRevisions"].publish(task.taskId, replacement.revision);
+
+      await instance.runScheduledChannelTask(task, { id: "old", type: "scheduled", time });
+      expect(await deliveries.getDelivery(`scheduled-${task.taskId}-old-${time}`)).toBeUndefined();
+
+      const id = `scheduled-${task.taskId}-replacement-${time}`;
+      await instance.runScheduledChannelTask(replacement, {
+        id: "replacement",
+        type: "scheduled",
+        time,
+      });
+      const admitted = await deliveries.getDelivery(id);
+      expect(admitted).toMatchObject({ type: "chat", status: "pending" });
+      if (admitted) {
+        await deliveries.completeDelivery(admitted, "failed");
+      }
+    });
+  });
+
   it("leaves ambiguous creates uncertain and resumes only unconfirmed response parts", async () => {
     const dispatcher = env.DiscordRest.getByName(crypto.randomUUID());
     await runInDurableObject(dispatcher, async (_, state) => {

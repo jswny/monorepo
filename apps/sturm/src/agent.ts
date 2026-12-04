@@ -81,6 +81,7 @@ import { createSturmPiAI } from "./model";
 import {
   createScheduledChannelTaskUserText,
   getScheduledChannelTaskPayload,
+  ScheduledTaskRevisions,
   SCHEDULED_CHANNEL_TASK_CALLBACK,
 } from "./scheduled-tasks";
 import type { ScheduledChannelTaskSchedule, ScheduledChannelTaskPayload } from "./scheduled-tasks";
@@ -123,6 +124,7 @@ type DiscordComponentContinuationReconciliationResult = {
 
 export class DiscordChannelAgent extends Agent<Env> {
   readonly workspace = new Workspace({ storage: this.ctx.storage });
+  private readonly scheduledTaskRevisions = new ScheduledTaskRevisions(this.ctx.storage);
   private readonly files = new ArtifactFiles(
     this.workspace.fs,
     this.env.ARTIFACTS_BUCKET,
@@ -608,23 +610,31 @@ export class DiscordChannelAgent extends Agent<Env> {
     const correlationId = createScheduledChannelTaskCorrelationId(task, schedule);
 
     try {
-      await this.enqueueDiscordChat({
-        responseTarget: {
-          type: "channel_message",
-          channelId: task.channelId,
-        },
-        request: {
-          correlationId,
-          trigger: "scheduled_channel_task",
-          text: createScheduledChannelTaskUserText(task),
-          guildId: task.guildId,
-          channelId: task.channelId,
-          channel: task.channel,
-          app: task.app,
-          appPermissions: task.appPermissions,
-          userId: task.createdByUserId,
-          user: task.createdByUser,
-        },
+      await this.scheduledTaskRevisions.run(async () => {
+        if (!(await this.scheduledTaskRevisions.isCurrent(task))) {
+          if (schedule) {
+            await this.cancelSchedule(schedule.id);
+          }
+          return;
+        }
+        await this.acceptDiscordChat({
+          responseTarget: {
+            type: "channel_message",
+            channelId: task.channelId,
+          },
+          request: {
+            correlationId,
+            trigger: "scheduled_channel_task",
+            text: createScheduledChannelTaskUserText(task),
+            guildId: task.guildId,
+            channelId: task.channelId,
+            channel: task.channel,
+            app: task.app,
+            appPermissions: task.appPermissions,
+            userId: task.createdByUserId,
+            user: task.createdByUser,
+          },
+        });
       });
     } catch (error) {
       const context = {
@@ -1117,6 +1127,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     return createChannelScheduledTaskController(
       {
         agentName: this.name,
+        revisions: this.scheduledTaskRevisions,
         scheduleChannelTask: (when, payload) =>
           this.schedule(when, SCHEDULED_CHANNEL_TASK_CALLBACK, payload, {
             retry: SCHEDULED_CHANNEL_TASK_RETRY,
