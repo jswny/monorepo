@@ -54,6 +54,8 @@ export default defineConfig({
         plugins: [workers()],
         test: {
           name: "sturm-workers",
+          // The Cloudflare pool inlines cached modules in one message, which can exceed workerd's 32 MiB limit.
+          fsModuleCache: false,
           exclude: [
             ...configDefaults.exclude,
             ...(useRemoteBindings
@@ -77,8 +79,6 @@ export default defineConfig({
               test: {
                 name: "sturm-discord",
                 include: [discordTests],
-                // Run the two Workers pools in separate groups to avoid runner disconnects in CI.
-                sequence: { groupOrder: 1 },
               },
             },
           ]),
