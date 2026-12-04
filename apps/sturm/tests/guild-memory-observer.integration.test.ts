@@ -1,9 +1,16 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vite-plus/test";
+import type { APIMessage } from "discord-api-types/v10";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { getChannelMessages } from "../src/discord/api";
 import { getGuildMemoryObserverName } from "../src/guild-memory-observer";
 import type { GuildMemoryObserverAgent } from "../src/guild-memory-observer";
 import type { GuildMemoryChannelMessageEvidence } from "../src/guild-memory-reflection-evidence-snapshot";
+
+vi.mock("../src/discord/api", async (importOriginal) => {
+  const actual = await importOriginal<{ getChannelMessages: typeof getChannelMessages }>();
+  return { ...actual, getChannelMessages: vi.fn(actual.getChannelMessages) };
+});
 
 type ObserverInternals = {
   reflectNextReadyAmbientChannel(guildId: string): Promise<void>;
@@ -20,6 +27,70 @@ type ObserverInternals = {
 };
 
 describe("guild memory observer", () => {
+  it("resumes an oversized ambient poll and reflects its oldest evidence first", async () => {
+    const guildId = uniqueId("ambient-catchup");
+    const channelId = uniqueId("channel");
+    const observer = await createObserver(guildId);
+    await runInDurableObject(observer, async (instance: GuildMemoryObserverAgent, state) => {
+      seedSource(state, channelId);
+      const transcript = Array.from({ length: 1050 }, (_, index): APIMessage => {
+        const id = 1150 - index;
+        return {
+          id: String(id),
+          content: `Evidence ${id}`,
+          author: {
+            id: "test-user",
+            username: "Test User",
+            avatar: null,
+            global_name: null,
+            discriminator: "0",
+          },
+          channel_id: channelId,
+          edited_timestamp: null,
+          tts: false,
+          mention_everyone: false,
+          mention_roles: [],
+          mentions: [],
+          attachments: [],
+          embeds: [],
+          pinned: false,
+          type: 0,
+          timestamp: new Date(Date.UTC(2025, 0, 1) + id * 1000).toISOString(),
+        };
+      });
+      const read = vi
+        .mocked(getChannelMessages)
+        .mockImplementation(async (_env, _channelId, options) =>
+          transcript
+            .filter((message) =>
+              options.beforeMessageId
+                ? Number(message.id) < Number(options.beforeMessageId)
+                : Number(message.id) > Number(options.afterMessageId),
+            )
+            .slice(0, options.limit),
+        );
+      const reflected: Array<string> = [];
+      observerInternals(instance).reflectChannelEvidence = async ({ evidence }) => {
+        reflected.push(...evidence.map((message) => message.messageId));
+        return { status: "completed", reflection: null };
+      };
+      try {
+        await instance.pollMemorySources();
+        expect(read).toHaveBeenCalledTimes(10);
+        expect((await instance.listSources(guildId))[0]?.cursorMessageId).toBe("100");
+        expect(reflected).toEqual([]);
+
+        await instance.pollMemorySources();
+        expect(read.mock.lastCall?.[2]).toMatchObject({ beforeMessageId: "151" });
+        expect((await instance.listSources(guildId))[0]?.cursorMessageId).toBe("1150");
+        expect(reflected[0]).toBe("101");
+        expect(reflected[1]).toBe("102");
+      } finally {
+        read.mockReset();
+      }
+    });
+  });
+
   it("advances surviving backfill jobs and spooled messages together", async () => {
     const guildId = uniqueId("generation-guild");
     const removedChannelId = uniqueId("removed-channel");

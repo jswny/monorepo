@@ -115,6 +115,38 @@ describe("debug integration", () => {
     });
   });
 
+  it("advances delivery cleanup past active records and retires terminal write receipts", async () => {
+    const agent = env.ChatAgent.getByName(
+      `discord:guild:test-guild:channel:${crypto.randomUUID()}`,
+    );
+    await runInDurableObject(agent, async (_, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      for (let index = 0; index < 100; index++) {
+        await deliveries.create(debugChat(`active-${index}`));
+      }
+      const write = { correlationId: "terminal", name: "scheduleChannelTask", input: {} };
+      const { record } = await deliveries.create(debugChat(write.correlationId));
+      expect(record).toBeDefined();
+      if (!record) {
+        return;
+      }
+      await executeDiscordToolWrite(state.storage, write, async () => ({ output: "scheduled" }));
+      await executeDiscordToolWrite(
+        state.storage,
+        { ...write, correlationId: "terminal:other" },
+        async () => ({ output: "still active" }),
+      );
+      await deliveries.completeDelivery(record, "delivered");
+
+      expect(await deliveries.pruneCompletedDeliveryRecords(-1000)).toBe(0);
+      expect(await deliveries.pruneCompletedDeliveryRecords(-1000)).toBe(1);
+      expect(await deliveries.getDelivery("active-0")).toBeDefined();
+      expect(await deliveries.getDelivery(write.correlationId)).toBeUndefined();
+      const keys = Array.from((await state.storage.list({ prefix: "sturm:pi:write:" })).keys());
+      expect(keys).toEqual([expect.stringContaining("terminal:other:")]);
+    });
+  });
+
   it("leaves ambiguous creates uncertain and resumes only unconfirmed response parts", async () => {
     const dispatcher = env.DiscordRest.getByName(crypto.randomUUID());
     await runInDurableObject(dispatcher, async (_, state) => {

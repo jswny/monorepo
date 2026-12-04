@@ -1,6 +1,7 @@
 import { AttachmentSelectionError } from "../artifacts";
 import type { StoredResponseArtifact } from "../artifacts";
 import { isTimestampBefore, pruneDurableStorageRecords } from "../storage-prune";
+import { pruneDiscordToolWriteReceipts } from "./tool-writes";
 import { MAX_DISCORD_RESPONSE_ARTIFACTS, MAX_DISCORD_RESPONSE_ARTIFACT_BYTES } from "./turn";
 import type {
   DiscordChatAdmissionRequest,
@@ -447,6 +448,8 @@ export class DiscordDeliveryStore {
     return pruneDurableStorageRecords<DiscordDeliveryRecord>(this.storage, {
       prefix: DISCORD_DELIVERY_PREFIX,
       limit: DELIVERY_RECORD_PRUNE_BATCH_SIZE,
+      beforeDelete: (transaction, record) =>
+        pruneDiscordToolWriteReceipts(transaction, record.correlationId),
       shouldPrune: (record) =>
         isTerminalDeliveryStatus(record.status) && isTimestampBefore(record.updatedAt, cutoffMs),
     });

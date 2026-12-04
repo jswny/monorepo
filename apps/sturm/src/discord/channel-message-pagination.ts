@@ -4,51 +4,63 @@ import type { DiscordApiEnv } from "./api";
 
 const DISCORD_MESSAGE_PAGE_SIZE = 100;
 
+export type DiscordPollContinuation = {
+  beforeMessageId: string;
+  newestMessageId: string;
+};
+
 export async function readDiscordMessagesAfterCursor(
   env: DiscordApiEnv,
   channelId: string,
   cursorMessageId: string,
   maxPages: number,
+  continuation: DiscordPollContinuation | undefined,
 ) {
-  const firstPage = await getChannelMessages(env, channelId, {
-    limit: DISCORD_MESSAGE_PAGE_SIZE,
-    afterMessageId: cursorMessageId,
-  });
+  const messages: RESTGetAPIChannelMessagesResult = [];
+  let newestMessageId = continuation?.newestMessageId ?? cursorMessageId;
+  let beforeMessageId = continuation?.beforeMessageId;
 
-  if (firstPage.length < DISCORD_MESSAGE_PAGE_SIZE) {
-    return firstPage;
-  }
+  for (let page = 0; page < maxPages; page++) {
+    const batch = beforeMessageId
+      ? await readDiscordMessagesBeforeCursor(
+          env,
+          channelId,
+          beforeMessageId,
+          DISCORD_MESSAGE_PAGE_SIZE,
+        )
+      : await getChannelMessages(env, channelId, {
+          limit: DISCORD_MESSAGE_PAGE_SIZE,
+          afterMessageId: cursorMessageId,
+        });
 
-  const messages = new Map(firstPage.map((message) => [message.id, message]));
-  let oldestMessageId = getOldestDiscordMessageId(firstPage);
-
-  for (let page = 1; page < maxPages; page++) {
-    const nextPage = await readDiscordMessagesBeforeCursor(
-      env,
-      channelId,
-      oldestMessageId,
-      DISCORD_MESSAGE_PAGE_SIZE,
-    );
-
-    for (const message of nextPage) {
+    for (const message of batch) {
       if (compareDiscordSnowflakes(message.id, cursorMessageId) > 0) {
-        messages.set(message.id, message);
+        messages.push(message);
+        if (compareDiscordSnowflakes(message.id, newestMessageId) > 0) {
+          newestMessageId = message.id;
+        }
       }
     }
 
     if (
-      nextPage.length < DISCORD_MESSAGE_PAGE_SIZE ||
-      nextPage.some((message) => compareDiscordSnowflakes(message.id, cursorMessageId) <= 0)
+      batch.length < DISCORD_MESSAGE_PAGE_SIZE ||
+      batch.some((message) => compareDiscordSnowflakes(message.id, cursorMessageId) <= 0)
     ) {
-      return [...messages.values()];
+      return { messages, newestMessageId, continuation: undefined };
     }
 
-    oldestMessageId = getOldestDiscordMessageId(nextPage);
+    const oldest = getOldestDiscordMessageId(batch);
+    if (beforeMessageId && compareDiscordSnowflakes(oldest, beforeMessageId) >= 0) {
+      throw new Error("Discord channel pagination did not advance.");
+    }
+    beforeMessageId = oldest;
   }
 
-  throw new Error(
-    `Channel backlog exceeded ${maxPages * DISCORD_MESSAGE_PAGE_SIZE} messages; cursor was not advanced.`,
-  );
+  return {
+    messages,
+    newestMessageId,
+    continuation: beforeMessageId ? { beforeMessageId, newestMessageId } : undefined,
+  };
 }
 
 export function readDiscordMessagesBeforeCursor(

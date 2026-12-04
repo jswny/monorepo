@@ -1,7 +1,6 @@
 import { Agent } from "agents";
 import { getChannelMessages } from "./discord/api";
 import {
-  compareDiscordSnowflakes,
   getOldestDiscordMessageId,
   readDiscordMessagesAfterCursor,
   readDiscordMessagesBeforeCursor,
@@ -50,6 +49,8 @@ type ObserverSourceRow = {
   channel_id: string;
   channel_name: string | null;
   cursor_message_id: string;
+  poll_before_message_id: string | null;
+  poll_newest_message_id: string | null;
   backfill_boundary_message_id: string | null;
   enabled_at_utc: string;
   updated_at_utc: string;
@@ -437,6 +438,8 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       UPDATE guild_memory_observer_sources
       SET
         cursor_message_id = ${input.boundarySnowflake},
+        poll_before_message_id = NULL,
+        poll_newest_message_id = NULL,
         backfill_boundary_message_id = ${input.boundarySnowflake},
         updated_at_utc = ${now},
         last_error = NULL
@@ -466,6 +469,8 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         channel_id,
         channel_name,
         cursor_message_id,
+        poll_before_message_id,
+        poll_newest_message_id,
         backfill_boundary_message_id,
         enabled_at_utc,
         updated_at_utc,
@@ -476,7 +481,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     `;
 
     for (const source of sources) {
-      await this.pollSource(metadata.guild_id, source);
+      await this.pollSource(metadata, source);
     }
 
     await this.reflectNextReadyAmbientChannel(metadata.guild_id);
@@ -489,81 +494,92 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     await this.memoryReflections.pruneTerminalRecords(OBSERVER_REFLECTION_RETENTION_MS);
   }
 
-  private async pollSource(guildId: string, source: ObserverSourceRow) {
+  private async pollSource(metadata: ObserverMetadataRow, source: ObserverSourceRow) {
+    const guildId = metadata.guild_id;
     try {
       const fetched = await readDiscordMessagesAfterCursor(
         this.env,
         source.channel_id,
         source.cursor_message_id,
         OBSERVER_MAX_POLL_PAGES,
+        source.poll_before_message_id && source.poll_newest_message_id
+          ? {
+              beforeMessageId: source.poll_before_message_id,
+              newestMessageId: source.poll_newest_message_id,
+            }
+          : undefined,
       );
 
       const currentSource = this.getSource(source.channel_id);
       const currentMetadata = this.getMetadata();
 
-      if (!currentSource || !currentMetadata) {
+      if (
+        !currentSource ||
+        currentMetadata?.generation !== metadata.generation ||
+        currentSource.cursor_message_id !== source.cursor_message_id ||
+        currentSource.poll_before_message_id !== source.poll_before_message_id
+      ) {
         return;
       }
 
-      const freshMessages = fetched
-        .filter(
-          (message) => compareDiscordSnowflakes(message.id, currentSource.cursor_message_id) > 0,
-        )
-        .sort((left, right) => compareDiscordSnowflakes(left.id, right.id));
+      const freshMessages = fetched.messages;
 
       const observedAtUtc = new Date().toISOString();
       let eligibleCount = 0;
       let insertedCount = 0;
 
-      for (const message of freshMessages) {
-        const evidence = createChannelMessageEvidence(
-          message,
-          describeMemoryChannel(currentSource.channel_id, currentSource.channel_name),
-        );
+      const nextCursor = fetched.continuation ? source.cursor_message_id : fetched.newestMessageId;
+      // Evidence and its checkpoint advance together. An interrupted poll can retry the same pages.
+      this.ctx.storage.transactionSync(() => {
+        for (const message of freshMessages) {
+          const evidence = createChannelMessageEvidence(
+            message,
+            describeMemoryChannel(currentSource.channel_id, currentSource.channel_name),
+          );
 
-        if (!evidence) {
-          continue;
+          if (!evidence) {
+            continue;
+          }
+          eligibleCount += 1;
+
+          const insert = this.ctx.storage.sql.exec(
+            `INSERT OR IGNORE INTO guild_memory_observer_messages (
+              message_id,
+              channel_id,
+              channel_name,
+              author_user_id,
+              author_display_name,
+              content,
+              sent_at_utc,
+              observed_at_utc,
+              generation
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            evidence.messageId,
+            evidence.channelId,
+            evidence.channelName ?? null,
+            evidence.authorUserId,
+            evidence.authorDisplayName ?? null,
+            evidence.content,
+            evidence.sentAtUtc,
+            observedAtUtc,
+            currentMetadata.generation,
+          );
+
+          insertedCount += insert.rowsWritten > 0 ? 1 : 0;
         }
-        eligibleCount += 1;
 
-        const insert = this.ctx.storage.sql.exec(
-          `INSERT OR IGNORE INTO guild_memory_observer_messages (
-            message_id,
-            channel_id,
-            channel_name,
-            author_user_id,
-            author_display_name,
-            content,
-            sent_at_utc,
-            observed_at_utc,
-            generation
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          evidence.messageId,
-          evidence.channelId,
-          evidence.channelName ?? null,
-          evidence.authorUserId,
-          evidence.authorDisplayName ?? null,
-          evidence.content,
-          evidence.sentAtUtc,
-          observedAtUtc,
-          currentMetadata.generation,
-        );
-
-        insertedCount += insert.rowsWritten > 0 ? 1 : 0;
-      }
-
-      const newestMessageId = freshMessages.at(-1)?.id;
-      const nextCursor = newestMessageId ?? currentSource.cursor_message_id;
-      void this.sql`
-        UPDATE guild_memory_observer_sources
-        SET
-          cursor_message_id = ${nextCursor},
-          updated_at_utc = ${observedAtUtc},
-          last_polled_at_utc = ${observedAtUtc},
-          last_error = NULL
-        WHERE channel_id = ${source.channel_id}
-      `;
-
+        void this.sql`
+          UPDATE guild_memory_observer_sources
+          SET
+            cursor_message_id = ${nextCursor},
+            poll_before_message_id = ${fetched.continuation?.beforeMessageId ?? null},
+            poll_newest_message_id = ${fetched.continuation?.newestMessageId ?? null},
+            updated_at_utc = ${observedAtUtc},
+            last_polled_at_utc = ${observedAtUtc},
+            last_error = NULL
+          WHERE channel_id = ${source.channel_id}
+        `;
+      });
       if (freshMessages.length > 0) {
         logInfo(
           insertedCount > 0
@@ -573,7 +589,6 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
             agentName: this.name,
             guildId,
             channelId: source.channel_id,
-            fetchedCount: fetched.length,
             freshCount: freshMessages.length,
             eligibleCount,
             insertedCount,
@@ -853,11 +868,13 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         ) AS pending_content_chars,
         MIN(message.sent_at_utc) AS oldest_sent_at_utc
       FROM guild_memory_observer_messages AS message
+      JOIN guild_memory_observer_sources AS source ON source.channel_id = message.channel_id
       LEFT JOIN guild_memory_ambient_retries AS retry
         ON retry.channel_id = message.channel_id
         AND retry.generation = message.generation
       WHERE
-        message.generation = ${generation}
+        source.poll_before_message_id IS NULL
+        AND message.generation = ${generation}
         AND (
           retry.retry_after_utc IS NULL
           OR retry.retry_after_utc <= ${nowUtc}
@@ -1437,6 +1454,8 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         channel_id TEXT PRIMARY KEY,
         channel_name TEXT,
         cursor_message_id TEXT NOT NULL,
+        poll_before_message_id TEXT,
+        poll_newest_message_id TEXT,
         backfill_boundary_message_id TEXT,
         enabled_at_utc TEXT NOT NULL,
         updated_at_utc TEXT NOT NULL,
@@ -1553,6 +1572,14 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       );
     }
 
+    for (const columnName of ["poll_before_message_id", "poll_newest_message_id"]) {
+      if (!sourceColumns.some((column) => column.name === columnName)) {
+        this.ctx.storage.sql.exec(
+          `ALTER TABLE guild_memory_observer_sources ADD COLUMN ${columnName} TEXT`,
+        );
+      }
+    }
+
     const sourcesWithoutBoundary = this.sql<
       Pick<ObserverSourceRow, "channel_id" | "enabled_at_utc" | "cursor_message_id">
     >`
@@ -1605,6 +1632,8 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         channel_id,
         channel_name,
         cursor_message_id,
+        poll_before_message_id,
+        poll_newest_message_id,
         backfill_boundary_message_id,
         enabled_at_utc,
         updated_at_utc,

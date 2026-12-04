@@ -23,7 +23,7 @@ export async function executeDiscordToolWrite(
   const digest = createHash("sha256")
     .update(args ?? "")
     .digest("hex");
-  const key = `sturm:pi:write:${write.correlationId}:${write.name}:${digest}`;
+  const key = `${receiptPrefix(write.correlationId)}${write.name}:${digest}`;
   const previous = storage.kv.get<Partial<DiscordToolWriteReceipt>>(key);
 
   if (previous) {
@@ -46,6 +46,28 @@ export async function executeDiscordToolWrite(
   const receipt = await execute();
   storage.kv.put(key, receipt);
   return toToolResult(receipt.output, receipt.operationFailed);
+}
+
+export async function pruneDiscordToolWriteReceipts(
+  transaction: DurableObjectTransaction,
+  correlationId: string,
+) {
+  const prefix = receiptPrefix(correlationId);
+  const limit = 128;
+  let startAfter: string | undefined;
+  do {
+    const entries = await transaction.list({ prefix, limit, startAfter });
+    const keys = Array.from(entries.keys());
+    const receipts = keys.filter((key) => /^[^:]+:[a-f0-9]{64}$/.test(key.slice(prefix.length)));
+    if (receipts.length > 0) {
+      await transaction.delete(receipts);
+    }
+    startAfter = keys.length === limit ? keys.at(-1) : undefined;
+  } while (startAfter);
+}
+
+function receiptPrefix(correlationId: string) {
+  return `sturm:pi:write:${correlationId}:`;
 }
 
 function toToolResult(output: string, operationFailed?: boolean): ToolExecutionResult {
