@@ -68,6 +68,7 @@ const TURN_ENTRY = "sturm.discord";
 const HISTORY_ENTRY = "sturm.history";
 const MAX_VISUAL_TOOL_BYTES = 1024 * 1024;
 const toolArtifactDetails = z.object({ artifact: storedArtifactSchema });
+const failedToolDetails = z.object({ operationFailed: z.literal(true) });
 const turnEntryData = z.object({ correlationId: z.string() });
 const channelContextReflectionReceipt = defineReflectionReceipt(
   "sturm.channel-context-reflection-receipt",
@@ -122,8 +123,8 @@ type PiTurnHost = {
   browser: Browser;
   definitions: () => ToolSet;
   prepare: (correlationId: string) => Promise<TurnContext | undefined>;
+  progress: (correlationId: string) => Promise<DiscordProgressReporter | undefined>;
   affinity: () => string | undefined;
-  step: (correlationId: string, step: number) => Promise<void>;
   deliver: (correlationId: string) => Promise<void>;
   scheduleArtifactCleanup: () => Promise<void>;
   channelContext: ChannelContextStore;
@@ -249,9 +250,15 @@ export class PiTurns {
             }),
             hook(ToolTask, {
               beforeTool: (call, api, context) =>
-                this.reportBrowserTool(call, api, context, "started"),
-              afterTool: (call, result, api, context) =>
-                this.finishBrowserTool(call, result, api, context),
+                this.reportToolProgress(call, api, context, "started"),
+              afterTool: async (call, result, api, context) => {
+                const replacement = await this.retainBrowserScreenshot(call, result, api, context);
+                const outcome = replacement ?? result;
+                const failed =
+                  outcome.isError || failedToolDetails.safeParse(outcome.details).success;
+                await this.reportToolProgress(call, api, context, failed ? "failed" : "finished");
+                return replacement;
+              },
             }),
             hook(GenerationTask, {
               beforeRequest: async ({ messages }, api, context) => {
@@ -269,7 +276,15 @@ export class PiTurns {
                   throw new Error("Sturm turn is missing its Discord delivery context.");
                 }
                 request = turn.request;
-                await host.step(id, turns);
+                turn.progress?.report({
+                  type: "phase",
+                  phase:
+                    turns >= STURM_MAX_STEPS - 1
+                      ? "final_response"
+                      : turns === 0
+                        ? "initial_request"
+                        : "tool_results",
+                });
                 return { messages: await this.modelMessages(messages, turn) };
               },
               beforeProviderRequest: async ({ model, payload }, api, context) => {
@@ -524,28 +539,34 @@ export class PiTurns {
     this.prepared = undefined;
   }
 
-  private async reportBrowserTool(
+  private async reportToolProgress(
     call: ToolHookCall,
     api: HookApi,
     context: Context,
     status: Extract<DiscordProgressEvent, { type: "tool" }>["status"],
   ): Promise<undefined> {
-    if (call.name !== "browser" || context.abortSignal?.aborted) {
+    if (context.abortSignal?.aborted) {
       return;
     }
-    const live = await api.snapshot(LiveDoc, api.conversationId, context);
-    const first = live?.run?.first;
-    const id = first === undefined ? undefined : readCorrelation(await api.entry(first, context));
-    const turn = id ? await this.prepare(id) : undefined;
-    await turn?.progress?.report({
-      type: "tool",
-      toolName: call.name,
-      toolCallId: call.id,
-      status,
-    });
+    try {
+      const live = await api.snapshot(LiveDoc, api.conversationId, context);
+      const first = live?.run?.first;
+      const id = first === undefined ? undefined : readCorrelation(await api.entry(first, context));
+      const reporter = id ? await this.host.progress(id) : undefined;
+      reporter?.report({
+        type: "tool",
+        toolName: call.name,
+        toolCallId: call.id,
+        status,
+      });
+    } catch (error) {
+      if (!context.abortSignal?.aborted) {
+        logWarn("Could not publish Discord tool progress", { error: getErrorMessage(error) });
+      }
+    }
   }
 
-  private async finishBrowserTool(
+  private async retainBrowserScreenshot(
     call: ToolHookCall,
     result: ToolExecutionResult,
     api: HookApi,
@@ -556,7 +577,7 @@ export class PiTurns {
     }
     const image = result.output?.find((part) => part.type === "image");
     if (!image || result.isError) {
-      return this.reportBrowserTool(call, api, context, result.isError ? "failed" : "finished");
+      return;
     }
     try {
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
@@ -581,7 +602,6 @@ export class PiTurns {
         },
         { signal: context.abortSignal },
       );
-      await this.reportBrowserTool(call, api, context, "finished");
       return {
         ...result,
         details: { artifactId: artifact.id, browser: result.details ?? null },
@@ -595,7 +615,6 @@ export class PiTurns {
       };
     } catch (error) {
       logWarn("Browser screenshot could not be retained", { error: getErrorMessage(error) });
-      await this.reportBrowserTool(call, api, context, "failed");
       return {
         isError: true,
         output: [{ type: "text", text: "The screenshot could not be saved." }],
@@ -682,16 +701,20 @@ export class PiTurns {
       return {
         text: typeof value === "string" ? value : (JSON.stringify(value) ?? ""),
         artifact: name === "generateImage" ? getToolArtifact(output) : undefined,
+        operationFailed: isToolFailureOutput(output),
       };
     };
     if (guardedTools.has(name)) {
       return executeDiscordToolWrite(
         this.host.storage,
         { correlationId: id, name, input },
-        async () => (await executeForModel()).text,
+        async () => {
+          const { text, operationFailed } = await executeForModel();
+          return { output: text, operationFailed };
+        },
       );
     }
-    const { text, artifact } = await executeForModel();
+    const { text, artifact, operationFailed } = await executeForModel();
     const output: NonNullable<ToolExecutionResult["output"]> = [{ type: "text", text }];
     if (artifact) {
       const visual = await getArtifactImagePart(artifact, turn.request, {
@@ -703,12 +726,31 @@ export class PiTurns {
         output.push(visual);
       }
     }
-    return { output, details: artifact ? { artifactId: artifact.id } : undefined };
+    return {
+      output,
+      details: artifact
+        ? { artifactId: artifact.id }
+        : operationFailed
+          ? { operationFailed: true }
+          : undefined,
+    };
   }
 }
 
 function getToolArtifact(details: unknown) {
   return toolArtifactDetails.safeParse(details).data?.artifact;
+}
+
+// Expected operational failures are often returned to the model as data.
+function isToolFailureOutput(output: unknown) {
+  if (!output || typeof output !== "object" || Array.isArray(output)) {
+    return false;
+  }
+  return (
+    ("ok" in output && output.ok === false) ||
+    ("success" in output && output.success === false) ||
+    ("error" in output && typeof output.error === "string" && output.error.trim().length > 0)
+  );
 }
 
 function createWorkspaceToolRegistrations(workspace: Workspace): Array<ToolRegistration> {

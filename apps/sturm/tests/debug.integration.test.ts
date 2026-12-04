@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vite-plus/test";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
+import { Harness } from "@earendil-works/pi-durable";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { DISCORD_CHANNEL_RESETTING, DiscordDeliveryStore } from "../src/discord/delivery";
 import {
   createDiscordDeliveryFiberSnapshot,
@@ -28,6 +30,144 @@ const surface = {
 } as const;
 
 describe("debug integration", () => {
+  it("reports native Pi tool progress without waiting for Discord and drains edits before the reply", async () => {
+    const correlationId = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);
+    const started = Promise.withResolvers<void>();
+    const releaseEdit = Promise.withResolvers<void>();
+    const releaseToolEdit = Promise.withResolvers<void>();
+    const finishModel = Promise.withResolvers<void>();
+    const open = Harness.open;
+    const harness = vi
+      .spyOn(Harness, "open")
+      .mockImplementationOnce((storage, options, context) => {
+        const models = typeof options.models === "function" ? options.models() : options.models;
+        vi.spyOn(models, "streamSimple").mockImplementation((model, { messages }) => {
+          const stream = createAssistantMessageEventStream();
+          const toolResult = messages.find((message) => message.role === "toolResult");
+          void (toolResult ? finishModel.promise : started.promise).then(() => {
+            stream.end({
+              role: "assistant",
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              stopReason: toolResult ? "stop" : "toolUse",
+              content: toolResult
+                ? [{ type: "text", text: "Workspace inspected." }]
+                : [
+                    {
+                      type: "toolCall",
+                      id: "workspace-list",
+                      name: "ls",
+                      arguments: { path: "/workspace" },
+                    },
+                  ],
+              timestamp: Date.now(),
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+            });
+          });
+          return stream;
+        });
+        return open(storage, options, context);
+      });
+    const edits: Array<string> = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.method).toBe("PATCH");
+      expect(new URL(request.url).pathname).toBe(
+        "/api/v10/webhooks/test-app/progress-token/messages/@original",
+      );
+      const payload = z.object({ content: z.string() }).parse(await request.json());
+      edits.push(payload.content);
+      if (edits.length === 1) {
+        started.resolve();
+        await releaseEdit.promise;
+      }
+      if (edits.length === 2) {
+        await releaseToolEdit.promise;
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    try {
+      await runInDurableObject(agent, async (instance, state) => {
+        instance["enqueueGuildMemoryReflection"] = async () => undefined;
+        instance["enqueueChannelContextReflection"] = async () => undefined;
+        await instance.workspace.fs.writeFile("/workspace/private-file.txt", "fixture");
+        const deliveries = new DiscordDeliveryStore(state.storage);
+        const { record } = await deliveries.create({
+          request: {
+            correlationId,
+            guildId: "test-guild",
+            channelId: correlationId,
+            text: "Inspect the workspace",
+          },
+          responseTarget: { type: "discord", applicationId: "test-app", token: "progress-token" },
+        });
+        if (record?.type !== "chat") {
+          throw new Error("Missing Discord progress fixture");
+        }
+        const reporter = await instance["getOrCreateProgressReporter"](correlationId);
+        if (!reporter) {
+          throw new Error("Missing Discord progress reporter");
+        }
+        const report = vi.spyOn(reporter, "report");
+        await instance["submitDiscordChatDelivery"](record);
+        const observed = instance["observePiTurn"](correlationId);
+        try {
+          await expect
+            .poll(() =>
+              report.mock.calls.some(
+                ([event]) => event.type === "tool" && event.status === "finished",
+              ),
+            )
+            .toBe(true);
+          for (const status of ["started", "finished"]) {
+            expect(report).toHaveBeenCalledWith({
+              type: "tool",
+              toolName: "ls",
+              toolCallId: "workspace-list",
+              status,
+            });
+          }
+          expect(edits).toHaveLength(1);
+          releaseEdit.resolve();
+          await expect.poll(() => edits[1], { timeout: 5000 }).toContain("Finished using a tool");
+          finishModel.resolve();
+          await expect
+            .poll(async () => (await instance["turns"].inspect(correlationId))?.status)
+            .toBe("completed");
+          expect(edits).toHaveLength(2);
+        } finally {
+          releaseEdit.resolve();
+          releaseToolEdit.resolve();
+          finishModel.resolve();
+          await observed;
+        }
+        reporter.report({ type: "phase", phase: "final_response" });
+        expect(edits).toEqual([
+          expect.stringMatching(/^Thinking\.\.\./),
+          expect.stringContaining("Finished using a tool"),
+          "Workspace inspected.",
+        ]);
+        expect((await deliveries.getDelivery(correlationId))?.status).toBe("delivered");
+      });
+    } finally {
+      releaseEdit.resolve();
+      releaseToolEdit.resolve();
+      finishModel.resolve();
+      fetch.mockRestore();
+      harness.mockRestore();
+    }
+  });
+
   it("reuses completed Discord writes and refuses to repeat uncertain writes", async () => {
     const id = crypto.randomUUID();
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
@@ -37,9 +177,16 @@ describe("debug integration", () => {
       input: { userId: "synthetic-user", postfix: "fixture" },
     };
     const interrupted = { ...intent, correlationId: `${id}-interrupted` };
+    const rejected = { ...intent, correlationId: `${id}-rejected` };
 
     await runInDurableObject(agent, async (_instance, state) => {
-      await executeDiscordToolWrite(state.storage, intent, async () => "Discord accepted");
+      await executeDiscordToolWrite(state.storage, intent, async () => ({
+        output: "Discord accepted",
+      }));
+      await executeDiscordToolWrite(state.storage, rejected, async () => ({
+        output: "Discord rejected",
+        operationFailed: true,
+      }));
       await expect(
         executeDiscordToolWrite(state.storage, interrupted, async () => {
           throw new Error("Lost Discord response");
@@ -55,6 +202,10 @@ describe("debug integration", () => {
           unexpectedWrite,
         ),
       ).toEqual({ output: [{ type: "text", text: "Discord accepted" }] });
+      expect(await executeDiscordToolWrite(state.storage, rejected, unexpectedWrite)).toEqual({
+        output: [{ type: "text", text: "Discord rejected" }],
+        details: { operationFailed: true },
+      });
       expect(
         await executeDiscordToolWrite(state.storage, interrupted, unexpectedWrite),
       ).toMatchObject({

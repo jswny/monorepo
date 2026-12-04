@@ -45,7 +45,7 @@ describe("conversation files", () => {
       const files = instance["files"];
       const deliveries = new DiscordDeliveryStore(state.storage);
       const record = await createDelivery(deliveries, turn);
-      const tools = instance["createDiscordPiTools"](turn, undefined);
+      const tools = instance["createDiscordPiTools"](turn);
       const upload = await freezeDiscordRequestAttachments(files, {
         ...turn,
         attachments: [
@@ -250,7 +250,7 @@ describe("conversation files", () => {
     await runInDurableObject(agent, async (instance, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const record = await createDelivery(deliveries, turn, target);
-      const tools = instance["createDiscordPiTools"](turn, undefined);
+      const tools = instance["createDiscordPiTools"](turn);
       const original = await instance["files"].save({
         source: "image_generation",
         filename: "picture.bin",
@@ -340,7 +340,7 @@ describe("conversation files", () => {
       async (instance, state) => {
         const deliveries = new DiscordDeliveryStore(state.storage);
         const record = await createDelivery(deliveries, turn);
-        const tools = instance["createDiscordPiTools"](turn, undefined);
+        const tools = instance["createDiscordPiTools"](turn);
         await instance.workspace.fs.writeFile("/workspace/reaction.png", PNG_BYTES);
         const first = await executeTool(tools, "attachFile", {
           source: { path: "reaction.png" },
@@ -412,7 +412,7 @@ describe("conversation files", () => {
 
       const next = { ...turn, correlationId: `${turn.correlationId}-follow-up` };
       const record = await createDelivery(deliveries, next);
-      const tools = instance["createDiscordPiTools"](next, undefined);
+      const tools = instance["createDiscordPiTools"](next);
       expect(
         await executeTool(tools, "attachFile", { source: { artifactId: originalId } }),
       ).toMatchObject({
@@ -440,7 +440,7 @@ describe("conversation files", () => {
     await runInDurableObject(otherAgent, async (instance, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const record = await createDelivery(deliveries, unrelated);
-      const tools = instance["createDiscordPiTools"](unrelated, undefined);
+      const tools = instance["createDiscordPiTools"](unrelated);
       expect(
         await executeTool(tools, "attachFile", { source: { artifactId: originalId } }),
       ).toMatchObject({
@@ -530,7 +530,7 @@ describe("conversation files", () => {
         expect(
           (await instance["turns"].history()).some((entry) => entry.kind === "sturm.history"),
         ).toBe(false);
-        const tools = instance["createDiscordPiTools"](turn, undefined);
+        const tools = instance["createDiscordPiTools"](turn);
         expect(tools).not.toHaveProperty("listArtifacts");
         const additional = await Promise.all(
           Array.from({ length: 102 }, (_, index) =>

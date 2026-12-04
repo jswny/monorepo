@@ -43,7 +43,7 @@ import type { DiscordDeliveryFiberSnapshot } from "./discord/delivery-fiber";
 import { getCurrentBotUser, getGuildRoles } from "./discord/api";
 import { formatLiveDiscordChannelSnapshot } from "./discord/live-channel-snapshot-formatter";
 import { createLiveDiscordChannelSnapshot } from "./discord/live-channel-snapshot";
-import { createDiscordProgressReporter, withProgressTools } from "./discord/progress";
+import { createDiscordProgressReporter } from "./discord/progress";
 import type { DiscordProgressReporter } from "./discord/progress";
 import { createDiscordSourceTurnContext } from "./discord/source-context";
 import {
@@ -151,8 +151,8 @@ export class DiscordChannelAgent extends Agent<Env> {
     browser: this.browser,
     definitions: () => this.createDiscordPiTools({ correlationId: "", text: "" }),
     prepare: (id) => this.preparePiTurn(id),
+    progress: (id) => this.getOrCreateProgressReporter(id),
     affinity: () => this.sessionAffinity,
-    step: (id, step) => this.reportPiStep(id, step),
     deliver: (id) => this.observePiTurn(id),
     scheduleArtifactCleanup: () => this.scheduleArtifactCleanup(),
     channelContext: this.channelContext,
@@ -206,7 +206,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       await this.browser.close();
       await this.discordDeliveries.markRunning(id);
     }
-    await progress?.report({ type: "phase", label: "Reading channel context" });
+    progress?.report({ type: "phase", phase: "channel_context" });
     const [guildMemory, runtime] = await Promise.all([
       turn.guildId ? this.guildMemoryProvider.get() : Promise.resolve(null),
       this.createDiscordTurnRuntimeContext(turn),
@@ -218,24 +218,10 @@ export class DiscordChannelAgent extends Agent<Env> {
       progress,
       tools: this.createDiscordPiTools(
         turn,
-        progress,
         runtime.recentChannelBeforeMessageId,
         runtime.discordBotUserId,
       ),
     };
-  }
-
-  private async reportPiStep(id: string, step: number) {
-    const progress = await this.getOrCreateProgressReporter(id);
-    await progress?.report({
-      type: "phase",
-      label:
-        step >= this.maxSteps - 1
-          ? "Preparing final response"
-          : step === 0
-            ? "Thinking through the request"
-            : "Reviewing tool results",
-    });
   }
 
   private observePiTurn(id: string) {
@@ -977,33 +963,29 @@ export class DiscordChannelAgent extends Agent<Env> {
 
   private createDiscordPiTools(
     turn: DiscordChatRequest | undefined,
-    progress?: DiscordProgressReporter,
     recentChannelBeforeMessageId?: string,
     discordBotUserId?: string,
   ): ToolSet {
-    return withProgressTools(
-      createDiscordTools(this.env, {
-        discordRequest: turn,
-        recentChannelBeforeMessageId,
-        discordBotUserId,
-        files: this.files,
-        resolveArtifact: turn
-          ? (artifactId) => this.resolveDiscordArtifact(turn, artifactId)
-          : undefined,
-        scheduledTasks: turn ? this.createScheduledTaskController(turn) : undefined,
-        userPrompts: turn ? this.createUserPromptController(turn) : undefined,
-        getQueuedAttachments: turn?.correlationId
-          ? async () => {
-              const record = await this.discordDeliveries.getDelivery(turn.correlationId);
-              return record?.type === "chat" ? record.artifacts : undefined;
-            }
-          : undefined,
-        queueAttachment: turn?.correlationId
-          ? (artifact) => this.discordDeliveries.queueAttachment(turn.correlationId, artifact)
-          : undefined,
-      }),
-      progress,
-    );
+    return createDiscordTools(this.env, {
+      discordRequest: turn,
+      recentChannelBeforeMessageId,
+      discordBotUserId,
+      files: this.files,
+      resolveArtifact: turn
+        ? (artifactId) => this.resolveDiscordArtifact(turn, artifactId)
+        : undefined,
+      scheduledTasks: turn ? this.createScheduledTaskController(turn) : undefined,
+      userPrompts: turn ? this.createUserPromptController(turn) : undefined,
+      getQueuedAttachments: turn?.correlationId
+        ? async () => {
+            const record = await this.discordDeliveries.getDelivery(turn.correlationId);
+            return record?.type === "chat" ? record.artifacts : undefined;
+          }
+        : undefined,
+      queueAttachment: turn?.correlationId
+        ? (artifact) => this.discordDeliveries.queueAttachment(turn.correlationId, artifact)
+        : undefined,
+    });
   }
 
   private startArtifactSummaries(turn: DiscordChatRequest) {
@@ -1439,6 +1421,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       maxSteps: this.maxSteps,
       deliveries: this.discordDeliveries,
       componentPrompts: this.componentPrompts,
+      closeProgress: async (id) => (await this.getOrCreateProgressReporter(id))?.close(),
       compactedArtifactIds: async () => (await this.turns.compactedArtifactContext())?.artifactIds,
       updateMessageInHistory: async (message) => {
         await this.turns.updateHistory(message);
@@ -1471,7 +1454,7 @@ export class DiscordChannelAgent extends Agent<Env> {
 
     const record = await this.discordDeliveries.getDelivery(correlationId);
 
-    if (!record || isTerminalDelivery(record)) {
+    if (record?.type !== "chat" || isTerminalDelivery(record)) {
       return undefined;
     }
 
@@ -1485,6 +1468,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       createdAt: record.createdAt,
       correlationId: getDeliveryCorrelationId(record),
       sequence: record.sequence,
+      waitUntil: (work) => this.ctx.waitUntil(work),
     });
 
     if (reporter) {

@@ -1,16 +1,26 @@
-import type { ToolExecutionOptions, ToolSet } from "ai";
-import { editOriginalInteractionResponse } from "./api";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  DISCORD_DEFERRED_RESPONSE_SETTLE_MS,
+  DiscordApiError,
+  editOriginalInteractionProgress,
+} from "./api";
 import type { DiscordResponseTarget, DiscordWebhookResponseTarget } from "./types";
 import { logWarn } from "../logging";
 
-const DISCORD_PROGRESS_INITIAL_SETTLE_MS = 500;
 const DISCORD_PROGRESS_MIN_EDIT_INTERVAL_MS = 1500;
 const DISCORD_PROGRESS_MAX_LINES = 7;
+
+const PHASE_LABELS = {
+  channel_context: "Reading channel context",
+  initial_request: "Thinking through the request",
+  tool_results: "Reviewing tool results",
+  final_response: "Preparing final response",
+};
 
 export type DiscordProgressEvent =
   | {
       type: "phase";
-      label: string;
+      phase: keyof typeof PHASE_LABELS;
     }
   | {
       type: "tool";
@@ -20,13 +30,15 @@ export type DiscordProgressEvent =
     };
 
 export type DiscordProgressReporter = {
-  report(event: DiscordProgressEvent): Promise<void>;
+  report(event: DiscordProgressEvent): void;
+  close(): Promise<void>;
 };
 
 type DiscordProgressOptions = {
   createdAt: string;
   correlationId: string;
   sequence: number;
+  waitUntil(work: Promise<void>): void;
 };
 
 export function createDiscordProgressReporter(
@@ -40,110 +52,74 @@ export function createDiscordProgressReporter(
   return new DiscordInteractionProgressReporter(target, options);
 }
 
-export function withProgressTools(
-  tools: ToolSet,
-  reporter: DiscordProgressReporter | undefined,
-): ToolSet {
-  if (!reporter) {
-    return tools;
-  }
-
-  let fallbackToolCallSequence = 0;
-
-  return Object.fromEntries(
-    Object.entries(tools).map(([name, definition]) => {
-      const execute = definition.execute;
-
-      if (typeof execute !== "function") {
-        return [name, definition];
-      }
-
-      return [
-        name,
-        {
-          ...definition,
-          execute: async (input: unknown, options: ToolExecutionOptions<unknown>) => {
-            const toolCallId = options?.toolCallId ?? `${name}:${fallbackToolCallSequence++}`;
-
-            await reporter.report({
-              type: "tool",
-              toolCallId,
-              toolName: name,
-              status: "started",
-            });
-
-            try {
-              const output: unknown = await execute(input, options);
-
-              await reporter.report({
-                type: "tool",
-                toolCallId,
-                toolName: name,
-                status: isToolFailureOutput(output) ? "failed" : "finished",
-              });
-
-              return output;
-            } catch (error) {
-              await reporter.report({
-                type: "tool",
-                toolCallId,
-                toolName: name,
-                status: "failed",
-              });
-              throw error;
-            }
-          },
-        },
-      ];
-    }),
-  );
-}
-
-// Expected operational failures are often returned to the model as data.
-function isToolFailureOutput(output: unknown) {
-  if (!output || typeof output !== "object" || Array.isArray(output)) {
-    return false;
-  }
-
-  return (
-    ("ok" in output && output.ok === false) ||
-    ("success" in output && output.success === false) ||
-    ("error" in output && typeof output.error === "string" && output.error.trim().length > 0)
-  );
-}
-
 class DiscordInteractionProgressReporter implements DiscordProgressReporter {
-  private readonly startedAt = Date.now();
-  private lastEditAt = 0;
+  private readonly closed = new AbortController();
+  private nextEditAt: number;
   private lines: Array<ProgressLine> = [];
+  private dirty = false;
+  private editing?: Promise<void>;
 
   constructor(
     private readonly target: DiscordWebhookResponseTarget,
     private readonly options: DiscordProgressOptions,
-  ) {}
+  ) {
+    const createdAt = Date.parse(options.createdAt);
+    this.nextEditAt =
+      (Number.isFinite(createdAt) ? createdAt : Date.now()) + DISCORD_DEFERRED_RESPONSE_SETTLE_MS;
+  }
 
-  async report(event: DiscordProgressEvent) {
-    const line = renderProgressEvent(event);
+  report(event: DiscordProgressEvent) {
+    if (!this.closed.signal.aborted && this.upsertLine(renderProgressEvent(event))) {
+      this.dirty = true;
+      this.flushIfNeeded();
+    }
+  }
 
-    if (!this.upsertLine(line)) {
+  async close() {
+    // Cancel the pending cooldown and drain an edit already sent before final delivery.
+    this.closed.abort();
+    await this.editing;
+  }
+
+  private flushIfNeeded() {
+    if (this.editing || !this.dirty || this.closed.signal.aborted) {
       return;
     }
+    this.editing = this.flush().finally(() => {
+      this.editing = undefined;
+      this.flushIfNeeded();
+    });
+    this.options.waitUntil(this.editing);
+  }
 
-    if (!this.shouldEditNow(event)) {
-      return;
-    }
-
-    await this.waitUntilDeferredResponseSettled();
-
-    try {
-      await editOriginalInteractionResponse(this.target, this.render());
-      this.lastEditAt = Date.now();
-    } catch (error) {
-      logWarn("Discord progress response edit failed", {
-        sequence: this.options.sequence,
-        correlationId: this.options.correlationId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+  private async flush() {
+    const { signal } = this.closed;
+    while (this.dirty && !signal.aborted) {
+      const wait = this.nextEditAt - Date.now();
+      if (wait > 0) {
+        // Closing the reporter is the only way this delay can reject.
+        await delay(wait, undefined, { signal }).catch(() => undefined);
+      }
+      if (signal.aborted) {
+        return;
+      }
+      this.dirty = false;
+      let cooldown = DISCORD_PROGRESS_MIN_EDIT_INTERVAL_MS;
+      try {
+        await editOriginalInteractionProgress(this.target, this.render());
+      } catch (error) {
+        if (error instanceof DiscordApiError && error.status === 429) {
+          cooldown = Math.max(cooldown, error.retryAfterMs ?? 0);
+        }
+        logWarn("Discord progress response edit failed", {
+          sequence: this.options.sequence,
+          correlationId: this.options.correlationId,
+          status: error instanceof DiscordApiError ? error.status : undefined,
+          code: error instanceof DiscordApiError ? error.code : undefined,
+          errorName: error instanceof Error ? error.name : undefined,
+        });
+      }
+      this.nextEditAt = Date.now() + cooldown;
     }
   }
 
@@ -167,31 +143,6 @@ class DiscordInteractionProgressReporter implements DiscordProgressReporter {
     this.lines = this.lines.slice(-DISCORD_PROGRESS_MAX_LINES);
 
     return true;
-  }
-
-  private shouldEditNow(event: DiscordProgressEvent) {
-    // A fast failure must not remain hidden behind an earlier started update.
-    if (event.type === "tool" && event.status === "failed") {
-      return true;
-    }
-
-    if (this.lastEditAt === 0) {
-      return true;
-    }
-
-    return Date.now() - this.lastEditAt >= DISCORD_PROGRESS_MIN_EDIT_INTERVAL_MS;
-  }
-
-  private async waitUntilDeferredResponseSettled() {
-    const createdAtMs = Date.parse(this.options.createdAt);
-
-    const baseTime = Number.isFinite(createdAtMs) ? createdAtMs : this.startedAt;
-
-    const waitMs = DISCORD_PROGRESS_INITIAL_SETTLE_MS - (Date.now() - baseTime);
-
-    if (waitMs > 0) {
-      await sleep(waitMs);
-    }
   }
 
   private render() {
@@ -331,7 +282,7 @@ const DEFAULT_TOOL_PROGRESS_COPY: ToolProgressCopy = {
 
 function renderProgressEvent(event: DiscordProgressEvent) {
   if (event.type === "phase") {
-    return { text: event.label };
+    return { text: PHASE_LABELS[event.phase] };
   }
 
   const copy = TOOL_PROGRESS_COPY.get(event.toolName) ?? DEFAULT_TOOL_PROGRESS_COPY;
@@ -340,10 +291,4 @@ function renderProgressEvent(event: DiscordProgressEvent) {
     key: `tool:${event.toolCallId}`,
     text: copy[event.status],
   };
-}
-
-function sleep(ms: number) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }

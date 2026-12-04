@@ -40,6 +40,7 @@ const DISCORD_WEBHOOK_MAX_ATTEMPTS = 3;
 const DISCORD_WEBHOOK_REQUEST_TIMEOUT_MS = 5000;
 const DISCORD_WEBHOOK_RESPONSE_MAX_BYTES = 64 * 1024;
 const DISCORD_WEBHOOK_MAX_RETRY_DELAY_MS = 5000;
+export const DISCORD_DEFERRED_RESPONSE_SETTLE_MS = 500;
 
 export type DiscordApiEnv = Env & {
   DISCORD_TOKEN?: string;
@@ -115,17 +116,34 @@ export async function editOriginalInteractionResponseWithEmbeds(
   });
 }
 
+export async function editOriginalInteractionProgress(
+  target: DiscordWebhookResponseTarget,
+  content: string,
+) {
+  await editOriginalInteractionResponsePayload(target, content, [], [], undefined, {
+    maxAttempts: 1,
+    requestTimeoutMs: 2000,
+  });
+}
+
 async function editOriginalInteractionResponsePayload(
   target: DiscordWebhookResponseTarget,
   content: string,
   attachments: Array<DiscordResponseAttachment>,
   components: Array<APIMessageTopLevelComponent>,
   flags: MessageFlags | undefined,
-  options: { clearLegacyContent?: boolean; embeds?: Array<APIEmbed> },
+  options: {
+    clearLegacyContent?: boolean;
+    embeds?: Array<APIEmbed>;
+    maxAttempts?: number;
+    requestTimeoutMs?: number;
+  },
 ) {
+  const maxAttempts = options.maxAttempts ?? DISCORD_WEBHOOK_MAX_ATTEMPTS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DISCORD_WEBHOOK_REQUEST_TIMEOUT_MS;
   let lastError: Error | undefined;
 
-  for (let attempt = 1; attempt <= DISCORD_WEBHOOK_MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const body = createDiscordResponseBody(content, attachments, components, flags, options);
 
     try {
@@ -135,7 +153,7 @@ async function editOriginalInteractionResponsePayload(
           method: "PATCH",
           headers: body.headers,
           body: body.body,
-          signal: AbortSignal.timeout(DISCORD_WEBHOOK_REQUEST_TIMEOUT_MS),
+          signal: AbortSignal.timeout(requestTimeoutMs),
         },
       );
 
@@ -163,7 +181,7 @@ async function editOriginalInteractionResponsePayload(
 
       if (
         !error.retryable ||
-        attempt === DISCORD_WEBHOOK_MAX_ATTEMPTS ||
+        attempt === maxAttempts ||
         (retryAfterMs !== undefined && retryAfterMs > DISCORD_WEBHOOK_MAX_RETRY_DELAY_MS)
       ) {
         throw error;
@@ -183,7 +201,7 @@ async function editOriginalInteractionResponsePayload(
         }
       }
 
-      if (attempt === DISCORD_WEBHOOK_MAX_ATTEMPTS) {
+      if (attempt === maxAttempts) {
         throw error;
       }
     }

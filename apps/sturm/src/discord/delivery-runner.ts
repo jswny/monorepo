@@ -1,6 +1,7 @@
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import type { UIMessage } from "ai";
 import {
+  DISCORD_DEFERRED_RESPONSE_SETTLE_MS,
   deliverChannelMessage,
   deliverInteractionResponse,
   editOriginalInteractionResponse,
@@ -30,7 +31,6 @@ import { stripModelThinkingTraces } from "../model-output";
 
 const DISCORD_DEBUG_RESPONSE_TIMEOUT_MS = 14 * 60 * 1000;
 const DISCORD_DEBUG_RESPONSE_POLL_MS = 100;
-const DISCORD_DEFERRED_RESPONSE_SETTLE_MS = 500;
 
 const MAX_STEPS_REACHED_RESPONSE =
   "I reached the work limit for this response before I could finish the summary. Some requested work may be incomplete; ask me to continue.";
@@ -41,6 +41,7 @@ export type DiscordDeliveryRunnerOptions = {
   maxSteps: number;
   deliveries: DiscordDeliveryStore;
   componentPrompts: DiscordComponentPromptStore;
+  closeProgress(correlationId: string): Promise<void>;
   compactedArtifactIds(): Promise<ReadonlySet<string> | undefined>;
   updateMessageInHistory(message: UIMessage): Promise<void>;
   resetSession(record: DiscordResetDeliveryRecord): Promise<DiscordChatResponse>;
@@ -66,6 +67,7 @@ export class DiscordDeliveryRunner {
     if (freshRecord.type !== "chat") {
       return;
     }
+    await this.options.closeProgress(correlationId);
 
     const rawText = getRawDiscordMessageText(message);
     const text = getDiscordMessageText(message);
@@ -168,6 +170,7 @@ export class DiscordDeliveryRunner {
     });
 
     try {
+      await this.options.closeProgress(getDeliveryCorrelationId(record));
       await this.deliverFailure(record, error, options);
     } finally {
       await this.options.deliveries.completeDelivery(record, "failed", error);

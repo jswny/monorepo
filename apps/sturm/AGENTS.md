@@ -18,6 +18,7 @@
 - Keep enough durable intent to resume admitted work after eviction or prompt compaction. Preserve active delivery records during cleanup. Submit scheduled turns through the same channel queue and deliver their output as bot-token channel messages.
 - Preserve the originating `correlationId` as the Pi operation ID and through delivery, tools, artifacts, memory, and logs. Keep `discordInteractionId` as Discord protocol metadata and use guild, channel, and user IDs for authorization and durable identity.
 - Reserve the final model step for a user-facing response. On budget exhaustion, preserve completed tool activity and report partial progress so the user can choose whether to continue. Route user-facing and persisted model output through the shared sanitizer and show only coarse, sanitized progress in Discord.
+- Report tool progress through Pi's tool hooks using stable call IDs and fixed labels. Coalesce transient progress edits off the model and tool path. Stop queuing progress and drain the in-flight edit before final Discord delivery.
 - Keep the channel Agent in charge of Discord delivery and guild memory. Use sub-agents only when a task requires retained delegated state, specialist prompts, background work, or isolation.
 
 ## Context and memory
