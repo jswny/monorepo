@@ -88,20 +88,6 @@ function defineReflectionReceipt(kind: string) {
   });
 }
 
-const guardedTools = new Set([
-  "askUserToConfirm",
-  "askUserToSelect",
-  "clearNicknamePostfix",
-  "setNicknamePostfix",
-  "muteGuildMember",
-  "unmuteGuildMember",
-  "createGuildEmojiFromArtifact",
-  "createGuildStickerFromArtifact",
-  "scheduleChannelTask",
-  "updateScheduledChannelTask",
-  "cancelScheduledChannelTask",
-]);
-
 export type SturmSubmission = {
   submissionId: string;
   idempotencyKey: string;
@@ -220,7 +206,10 @@ export class PiTurns {
             name,
             description: typeof definition.description === "string" ? definition.description : name,
             parameters: await asSchema(definition.inputSchema).jsonSchema,
-            replay: "unsafe" as const,
+            replay:
+              definition.metadata?.sturmRecovery === "read"
+                ? ("safe" as const)
+                : ("unsafe" as const),
             executionMode: "sequential" as const,
             execute: (args: unknown, api: ToolExecutionApi, context: Context) =>
               this.runTool(name, args, api, context),
@@ -704,7 +693,7 @@ export class PiTurns {
         operationFailed: isToolFailureOutput(output),
       };
     };
-    if (guardedTools.has(name)) {
+    if (tool.metadata?.sturmRecovery === "receiptedWrite") {
       return executeDiscordToolWrite(
         this.host.storage,
         { correlationId: id, name, input },

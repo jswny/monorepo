@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import { archiveUrl } from "../archive";
 
@@ -15,6 +16,7 @@ type ArchiveUrlToolResponse = z.infer<typeof archiveUrlResponseSchema>;
 export function createArchiveTools() {
   return {
     archiveUrl: tool({
+      metadata: toolRecovery.effect,
       description:
         "Create an archive.today latest URL for a web page. Use when the user asks to archive, preserve, or create an archive link for a URL. By default, strips query parameters to avoid tracking links unless the user explicitly asks to preserve them.",
       inputSchema: z.object({

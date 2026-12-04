@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import {
   AttachmentSelectionError,
@@ -20,6 +21,7 @@ export type ArtifactToolOptions = {
 export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolOptions) {
   return {
     attachFile: tool({
+      metadata: toolRecovery.effect,
       description:
         "Queue a file for the final Discord reply. Use source.artifactId to send a frozen upload, generated image, or screenshot directly. Use source.path to send the current version of a workspace file.",
       inputSchema: z.object({
@@ -81,6 +83,7 @@ export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolO
       },
     }),
     saveArtifact: tool({
+      metadata: toolRecovery.effect,
       description:
         "Copy a frozen artifact into a new editable file under /workspace. Use this to work on the file in the workspace. Use attachFile directly with the artifact ID when sending the original.",
       inputSchema: z.object({ artifactId, path: workspacePath }),

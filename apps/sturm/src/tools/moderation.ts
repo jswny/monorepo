@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import {
   MODERATION_REASON_MAX_CHARS,
@@ -45,6 +46,7 @@ type UnmuteToolResponse = z.infer<typeof unmuteResponseSchema>;
 export function createModerationTools(env: ModerationEnv, context: ModerationRequestContext) {
   return {
     muteGuildMember: tool({
+      metadata: toolRecovery.receiptedWrite,
       description: `Temporarily mute, also called timeout, a Discord guild member. Requires the /c caller to have Discord's Moderate Members permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it. If the user did not specify a duration, choose an appropriate duration from ${MIN_TEMPORARY_MUTE_SECONDS} to ${MAX_TEMPORARY_MUTE_SECONDS} seconds inclusive (${MAX_TEMPORARY_MUTE_DAYS} days) based on the request and reason.`,
       inputSchema: z.object({
         targetUserId: z.string().min(1).describe("Discord user ID to mute"),
@@ -69,6 +71,7 @@ export function createModerationTools(env: ModerationEnv, context: ModerationReq
       }),
     }),
     unmuteGuildMember: tool({
+      metadata: toolRecovery.receiptedWrite,
       description:
         "Remove an active Discord temporary mute, also called a timeout, from a guild member. This only clears Discord's communication timeout; it does not change roles or channel-specific permission overwrites. Requires the /c caller to have Discord's Moderate Members permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
       inputSchema: z.object({

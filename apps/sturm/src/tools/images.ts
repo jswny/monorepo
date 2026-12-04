@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import { generateImage } from "../images";
 import type { ImageEnv } from "../images";
@@ -46,6 +47,7 @@ export function createImageTools(
 ) {
   return {
     generateImage: tool({
+      metadata: toolRecovery.effect,
       description:
         "Generate an image and retain its original as a frozen artifact. Use its artifact ID with attachFile to send it or saveArtifact to make a workspace copy.",
       inputSchema: z.object({

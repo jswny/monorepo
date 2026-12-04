@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import {
   DISCORD_MESSAGE_HISTORY_PAGE_SIZE,
@@ -39,6 +40,7 @@ export function createDiscordMessageHistoryTools(
 ) {
   return {
     readEarlierDiscordMessages: tool({
+      metadata: toolRecovery.read,
       description: `Read a chronological page of up to ${DISCORD_MESSAGE_HISTORY_PAGE_SIZE} messages older than the live Discord channel transcript snapshot. This is limited to the current channel. Results include full formatted content for user and Sturm messages plus message links. On the first call, omit beforeMessageId to start immediately before the oldest message retained in the snapshot; if the snapshot did not provide a cursor, the tool starts from the latest available messages and reports that fallback. A full page may have older messages; if more context is needed, call again with the returned nextBeforeMessageId as beforeMessageId. A partial or empty page means there are no older messages. Stop paging as soon as there is enough context to answer. Use searchDiscordMessages instead when looking for specific content, authors, mentions, attachments, or pinned messages. Cursor IDs are tool-only and must not appear in the final response.`,
       inputSchema: z.object({
         beforeMessageId: z

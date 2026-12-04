@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import {
   GUILD_MEMBER_SEARCH_DEFAULT_LIMIT,
@@ -51,6 +52,7 @@ type GuildMemberSearchToolResponse = z.infer<typeof guildMemberSearchResponseSch
 export function createNicknameTools(env: NicknameEnv, context: NicknameRequestContext) {
   return {
     searchGuildMembers: tool({
+      metadata: toolRecovery.read,
       description:
         "Search for Discord guild members in the current server by username or nickname prefix. Use this to resolve a person's name into a Discord user ID before calling nickname or moderation tools. If there are multiple plausible matches, ask the user which member they meant.",
       inputSchema: z.object({
@@ -73,6 +75,7 @@ export function createNicknameTools(env: NicknameEnv, context: NicknameRequestCo
       }),
     }),
     setNicknamePostfix: tool({
+      metadata: toolRecovery.receiptedWrite,
       description:
         "Set or replace the managed Discord nickname postfix for a guild member. The tool preserves the member's base nickname and replaces any existing managed postfix with the requested postfix; it does not stack multiple postfixes. Requires the /c caller to have Discord's Manage Nicknames permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
       inputSchema: z.object({
@@ -93,6 +96,7 @@ export function createNicknameTools(env: NicknameEnv, context: NicknameRequestCo
       }),
     }),
     clearNicknamePostfix: tool({
+      metadata: toolRecovery.receiptedWrite,
       description:
         "Clear a Discord nickname postfix for a guild member. Requires the /c caller to have Discord's Manage Nicknames permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
       inputSchema: z.object({

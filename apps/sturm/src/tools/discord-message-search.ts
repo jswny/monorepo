@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import {
   DISCORD_MESSAGE_SEARCH_DEFAULT_LIMIT,
@@ -51,6 +52,7 @@ export function createDiscordMessageSearchTools(
 ) {
   return {
     searchDiscordMessages: tool({
+      metadata: toolRecovery.read,
       description:
         "Search Discord messages in the current channel only. Use this when recent channel context is not enough and the user asks about earlier channel discussion. Provide at least one filter: content, authorUserId, mentionsUserId, has, or pinned. Results include full formatted content for user and Sturm messages plus message links. Do not use this to search other channels or the whole guild.",
       inputSchema: z.object({

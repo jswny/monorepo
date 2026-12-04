@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { toolRecovery } from "./recovery";
 import { z } from "zod";
 import {
   STICKER_DESCRIPTION_MAX_CHARS,
@@ -65,6 +66,7 @@ const createStickerInputSchema = z.object({
 export function createStickerTools(env: StickerEnv, context: StickerRequestContext) {
   return {
     createGuildStickerFromArtifact: tool({
+      metadata: toolRecovery.receiptedWrite,
       description:
         "Create a static Discord guild sticker from an image artifact. Use the listed artifactId. Use only when the user provides a sticker name or the request makes one obvious; a normal text follow-up is fine if the later tool call uses the same durable artifactId. The caller must have Discord's Create Guild Expressions permission. The tool resizes without cropping to a 320x320 transparent PNG and uploads it to the current guild. Infer a description and tags when the user does not provide them. After a successful call, treat the sticker as available in the current Discord server. In the final response, mention the sticker by name when useful; do not expose source artifact IDs or internal processing details unless the user explicitly asks for diagnostic details.",
       inputSchema: createStickerInputSchema,
