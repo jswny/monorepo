@@ -8,6 +8,7 @@
 - Keep authority scoped to the initiating user. Any approval, continuation, or cancellation by another user needs explicit authorization in the tool contract and runtime. Resume with the saved source-turn context and let fresh interaction data govern user identity and permissions. Keep raw interaction payloads and tokens out of continuation state.
 - Rely on user permission checks for bot actions and use Discord's response for bot permissions and role hierarchy. Route bot-token calls through [the Discord API wrappers](src/discord/api.ts) and their shared dispatcher so they coordinate rate limits. Interaction-token webhook edits can use their direct path.
 - A reported success should reflect a completed Discord write. Require explicit user-visible pending status for delayed operations. Keep alarms idempotent and cleanup-oriented so an operation reported as failed cannot perform a surprise write later.
+- Retry ambiguous Discord writes only when the endpoint provides deduplication for the entire retry window. Persist response-part receipts and preserve delivered parts if a later part fails.
 - Keep production admin routes behind Cloudflare Access. POSTing to `/api/admin/register-commands` updates every guild the configured bot is in. Use the intended Discord application and obtain approval before registering commands against real guilds.
 
 ## Durable execution

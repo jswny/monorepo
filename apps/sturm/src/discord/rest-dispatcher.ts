@@ -44,6 +44,7 @@ export type DiscordRestRequest = {
   files?: Array<DiscordRestFile>;
   maxWaitMs?: number;
   cache?: DiscordRestCacheMode;
+  retryAmbiguous?: boolean;
 };
 
 export type DiscordRestFormField = {
@@ -194,6 +195,8 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
     }
 
     const maxWaitMs = input.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
+    const retryAmbiguous =
+      job.method === "GET" || job.method === "HEAD" || input.retryAmbiguous === true;
     const deadline = Date.now() + maxWaitMs;
     let attempts = 0;
 
@@ -246,6 +249,14 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
         });
         body = await readResponseTextWithLimit(response, DISCORD_REST_RESPONSE_MAX_BYTES);
       } catch (error) {
+        if (!retryAmbiguous) {
+          return this.finishJob(job, {
+            ok: false,
+            retryable: false,
+            error:
+              "Discord may have accepted the write. The outcome is uncertain. Do not repeat it.",
+          });
+        }
         const retryAfterMs = getDiscordRestNetworkBackoffMs(attempts);
 
         if (!canWaitForDiscordRestRetry(deadline, retryAfterMs) || attempts >= MAX_ATTEMPTS) {
@@ -296,6 +307,15 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
       if (response.status >= 500 && response.status < 600) {
         const retryAfterMs = getDiscordRestNetworkBackoffMs(attempts);
 
+        if (!retryAmbiguous) {
+          return this.finishJob(job, {
+            ok: false,
+            retryable: false,
+            status: response.status,
+            error:
+              "Discord may have accepted the write. The outcome is uncertain. Do not repeat it.",
+          });
+        }
         if (canWaitForDiscordRestRetry(deadline, retryAfterMs) && attempts < MAX_ATTEMPTS) {
           await sleep(retryAfterMs);
           continue;

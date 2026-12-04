@@ -10,6 +10,7 @@ import {
   getDiscordDeliveryFiberName,
 } from "../src/discord/delivery-fiber";
 import { executeDiscordToolWrite } from "../src/discord/tool-writes";
+import { DiscordRestDispatcher } from "../src/discord/rest-dispatcher";
 import { getGuildMemoryObject } from "../src/memory";
 import { createWorkspaceTools } from "../src/tools/workspace";
 
@@ -30,6 +31,51 @@ const surface = {
 } as const;
 
 describe("debug integration", () => {
+  it("leaves ambiguous creates uncertain and resumes only unconfirmed response parts", async () => {
+    const dispatcher = env.DiscordRest.getByName(crypto.randomUUID());
+    await runInDurableObject(dispatcher, async (_, state) => {
+      const rest = new DiscordRestDispatcher(state, { ...env, DISCORD_TOKEN: "synthetic" });
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValueOnce(new TypeError("Lost Discord response"));
+      try {
+        expect(
+          await rest.request({ method: "POST", path: "/guilds/synthetic/emojis" }),
+        ).toMatchObject({
+          ok: false,
+          retryable: false,
+          error: expect.stringContaining("outcome is uncertain"),
+        });
+        expect(fetch).toHaveBeenCalledOnce();
+      } finally {
+        fetch.mockRestore();
+      }
+    });
+
+    const correlationId = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);
+    await runInDurableObject(agent, async (_, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      await deliveries.create({
+        request: { correlationId, text: "Split this reply" },
+        responseTarget: { type: "channel_message", channelId: "test-channel" },
+      });
+      expect(await deliveries.beginResponsePart(correlationId, 0, "create")).toBe(true);
+      await deliveries.completeResponsePart(correlationId, 0);
+      expect(await deliveries.beginResponsePart(correlationId, 0, "create")).toBe(false);
+      expect(await deliveries.beginResponsePart(correlationId, 1, "create")).toBe(true);
+      expect(await deliveries.beginResponsePart(correlationId, 1, "create")).toBe(true);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+      try {
+        await expect(deliveries.beginResponsePart(correlationId, 1, "create")).rejects.toThrow(
+          "outcome is uncertain",
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
   it("reports native Pi tool progress without waiting for Discord and drains edits before the reply", async () => {
     const correlationId = crypto.randomUUID();
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);

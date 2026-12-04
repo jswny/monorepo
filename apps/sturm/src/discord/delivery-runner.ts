@@ -171,7 +171,10 @@ export class DiscordDeliveryRunner {
 
     try {
       await this.options.closeProgress(getDeliveryCorrelationId(record));
-      await this.deliverFailure(record, error, options);
+      const latest = await this.options.deliveries.getDelivery(getDeliveryCorrelationId(record));
+      if (!latest?.responseProgress?.nextPart) {
+        await this.deliverFailure(record, error, options);
+      }
     } finally {
       await this.options.deliveries.completeDelivery(record, "failed", error);
       await this.options.afterFailedDelivery?.(record);
@@ -228,7 +231,17 @@ export class DiscordDeliveryRunner {
       ? createDiscordResponseAttachments(
           await hydrateStoredResponseArtifacts(this.options.files, artifacts),
         )
-      : response.attachments;
+      : (response.attachments ?? []);
+    const correlationId = getDeliveryCorrelationId(record);
+    const options = {
+      idempotencyKey: correlationId,
+      sendPart: async (index: number, kind: "edit" | "create", send: () => Promise<void>) => {
+        if (await this.options.deliveries.beginResponsePart(correlationId, index, kind)) {
+          await send();
+          await this.options.deliveries.completeResponsePart(correlationId, index);
+        }
+      },
+    };
 
     if (record.responseTarget.type === "channel_message") {
       logInfo("Sending Discord channel message", {
@@ -244,9 +257,9 @@ export class DiscordDeliveryRunner {
         record.responseTarget.channelId,
         response.content,
         attachments,
-        response.components,
+        response.components ?? [],
         response.flags,
-        { idempotencyKey: getDeliveryCorrelationId(record) },
+        options,
       );
 
       logInfo("Sent Discord channel message", {
@@ -275,9 +288,9 @@ export class DiscordDeliveryRunner {
       record.type === "chat" ? record.request.channelId : record.channelId,
       response.content,
       attachments,
-      response.components,
+      response.components ?? [],
       response.flags,
-      { idempotencyKey: getDeliveryCorrelationId(record) },
+      options,
     );
 
     logInfo("Delivered Discord interaction response", {

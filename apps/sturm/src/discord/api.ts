@@ -216,18 +216,25 @@ async function editOriginalInteractionResponsePayload(
   throw lastError ?? new Error("Discord original response edit failed.");
 }
 
+type DiscordResponseDeliveryOptions = {
+  idempotencyKey: string;
+  sendPart(index: number, kind: "edit" | "create", send: () => Promise<void>): Promise<void>;
+};
+
 export async function deliverInteractionResponse(
   env: DiscordApiEnv,
   target: DiscordWebhookResponseTarget,
   channelId: string | undefined,
   content: string,
-  attachments: Array<DiscordResponseAttachment> = [],
-  components: Array<APIMessageTopLevelComponent> = [],
-  flags?: MessageFlags,
-  options: { idempotencyKey?: string } = {},
+  attachments: Array<DiscordResponseAttachment>,
+  components: Array<APIMessageTopLevelComponent>,
+  flags: MessageFlags | undefined,
+  options: DiscordResponseDeliveryOptions,
 ) {
   if (components.length > 0) {
-    await editOriginalInteractionResponse(target, content, attachments, components, flags);
+    await options.sendPart(0, "edit", () =>
+      editOriginalInteractionResponse(target, content, attachments, components, flags),
+    );
 
     return 1;
   }
@@ -235,7 +242,9 @@ export async function deliverInteractionResponse(
   const chunks = splitDiscordContent(content);
   const [firstChunk = "", ...followupChunks] = chunks;
 
-  await editOriginalInteractionResponse(target, firstChunk, attachments);
+  await options.sendPart(0, "edit", () =>
+    editOriginalInteractionResponse(target, firstChunk, attachments),
+  );
 
   if (followupChunks.length > 0) {
     if (!channelId) {
@@ -245,15 +254,18 @@ export async function deliverInteractionResponse(
     }
 
     for (let index = 0; index < followupChunks.length; index++) {
-      await createChannelMessage(
-        env,
-        channelId,
-        followupChunks[index],
-        [],
-        [],
-        undefined,
-        await createDiscordMessageNonce(options.idempotencyKey, index + 1),
-      );
+      const part = index + 1;
+      await options.sendPart(part, "create", async () => {
+        await createChannelMessage(
+          env,
+          channelId,
+          followupChunks[index],
+          [],
+          [],
+          undefined,
+          await createDiscordMessageNonce(options.idempotencyKey, part),
+        );
+      });
     }
   }
 
@@ -264,48 +276,24 @@ export async function deliverChannelMessage(
   env: DiscordApiEnv,
   channelId: string,
   content: string,
-  attachments: Array<DiscordResponseAttachment> = [],
-  components: Array<APIMessageTopLevelComponent> = [],
-  flags?: MessageFlags,
-  options: { idempotencyKey?: string } = {},
+  attachments: Array<DiscordResponseAttachment>,
+  components: Array<APIMessageTopLevelComponent>,
+  flags: MessageFlags | undefined,
+  options: DiscordResponseDeliveryOptions,
 ) {
-  if (components.length > 0) {
-    await createChannelMessage(
-      env,
-      channelId,
-      content,
-      attachments,
-      components,
-      flags,
-      await createDiscordMessageNonce(options.idempotencyKey, 0),
-    );
-
-    return 1;
-  }
-
-  const chunks = splitDiscordContent(content);
-  const [firstChunk = "", ...followupChunks] = chunks;
-
-  await createChannelMessage(
-    env,
-    channelId,
-    firstChunk,
-    attachments,
-    [],
-    undefined,
-    await createDiscordMessageNonce(options.idempotencyKey, 0),
-  );
-
-  for (let index = 0; index < followupChunks.length; index++) {
-    await createChannelMessage(
-      env,
-      channelId,
-      followupChunks[index],
-      [],
-      [],
-      undefined,
-      await createDiscordMessageNonce(options.idempotencyKey, index + 1),
-    );
+  const chunks = components.length ? [content] : splitDiscordContent(content);
+  for (const [index, chunk] of chunks.entries()) {
+    await options.sendPart(index, "create", async () => {
+      await createChannelMessage(
+        env,
+        channelId,
+        chunk,
+        index === 0 ? attachments : [],
+        components,
+        flags,
+        await createDiscordMessageNonce(options.idempotencyKey, index),
+      );
+    });
   }
 
   return chunks.length;
@@ -325,6 +313,7 @@ async function createChannelMessage(
   const result = await getDiscordRestDispatcher(env.DiscordRest).request({
     method: "POST",
     path: `/channels/${channelId}/messages`,
+    retryAmbiguous: nonce !== undefined,
     ...request,
   });
 

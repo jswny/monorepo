@@ -17,6 +17,8 @@ type DiscordDeliveryMeta = {
 };
 
 type DiscordDeliveryStatus = "pending" | "running" | "delivered" | "failed";
+type DiscordResponseProgress = { nextPart: number; startedAt?: number };
+const RESPONSE_NONCE_RETRY_WINDOW_MS = 60_000;
 
 export type DiscordDeliveryLifecycleState = "running" | "recovering";
 
@@ -34,6 +36,7 @@ export type DiscordChatDeliveryRecord = {
   request: DiscordChatRequest;
   status: DiscordDeliveryStatus;
   lifecycle?: DiscordDeliveryLifecycle;
+  responseProgress?: DiscordResponseProgress;
   createdAt: string;
   updatedAt: string;
   artifacts?: Array<StoredResponseArtifact>;
@@ -53,6 +56,7 @@ export type DiscordResetDeliveryRecord = {
   user?: DiscordUserIdentitySnapshot;
   status: DiscordDeliveryStatus;
   lifecycle?: DiscordDeliveryLifecycle;
+  responseProgress?: DiscordResponseProgress;
   createdAt: string;
   updatedAt: string;
   error?: string;
@@ -163,6 +167,43 @@ export class DiscordDeliveryStore {
 
   async getDelivery(correlationId: string) {
     return this.storage.get<DiscordDeliveryRecord>(getDiscordDeliveryKey(correlationId));
+  }
+
+  async beginResponsePart(correlationId: string, index: number, kind: "edit" | "create") {
+    return this.storage.transaction(async (txn) => {
+      const key = getDiscordDeliveryKey(correlationId);
+      const record = await txn.get<DiscordDeliveryRecord>(key);
+      if (!record || isTerminalDelivery(record)) {
+        throw new Error("Discord response is closed.");
+      }
+      const { nextPart, startedAt } = record.responseProgress ?? { nextPart: 0 };
+      if (index < nextPart) {
+        return false;
+      }
+      if (index !== nextPart) {
+        throw new Error("Discord response part is out of order.");
+      }
+      if (kind === "create") {
+        if (startedAt !== undefined && Date.now() - startedAt >= RESPONSE_NONCE_RETRY_WINDOW_MS) {
+          throw new Error(
+            "Discord may have accepted this response part. Its outcome is uncertain.",
+          );
+        }
+        if (startedAt === undefined) {
+          await txn.put(key, { ...record, responseProgress: { nextPart, startedAt: Date.now() } });
+        }
+      }
+      return true;
+    });
+  }
+
+  async completeResponsePart(correlationId: string, index: number) {
+    await this.updateDelivery(correlationId, (record) => {
+      if (isTerminalDelivery(record) || (record.responseProgress?.nextPart ?? 0) !== index) {
+        return record;
+      }
+      return { ...record, responseProgress: { nextPart: index + 1 } };
+    });
   }
 
   async listActiveDeliveryRecords(limit = ACTIVE_DELIVERY_LIST_LIMIT) {
