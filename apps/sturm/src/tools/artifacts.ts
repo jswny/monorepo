@@ -1,5 +1,4 @@
-import { tool } from "ai";
-import { toolRecovery } from "./recovery";
+import { defineDiscordTool } from "./definition";
 import { z } from "zod";
 import {
   AttachmentSelectionError,
@@ -20,11 +19,11 @@ export type ArtifactToolOptions = {
 
 export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolOptions) {
   return {
-    attachFile: tool({
-      metadata: toolRecovery.effect,
+    attachFile: defineDiscordTool({
+      recovery: "effect",
       description:
         "Queue a file for the final Discord reply. Use source.artifactId to send a frozen upload, generated image, or screenshot directly. Use source.path to send the current version of a workspace file.",
-      inputSchema: z.object({
+      input: z.object({
         source: z.union([
           z.strictObject({ artifactId: artifactId.describe("ID of a saved artifact.") }),
           z.strictObject({
@@ -38,7 +37,7 @@ export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolO
           .optional()
           .describe("Optional Discord attachment description."),
       }),
-      execute: async ({ source, filename, description }, { abortSignal }) => {
+      execute: async ({ source, filename, description }, abortSignal) => {
         if (!options.queueAttachment) {
           return { success: false, error: "File attachments are unavailable for this turn." };
         }
@@ -82,12 +81,12 @@ export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolO
         }
       },
     }),
-    saveArtifact: tool({
-      metadata: toolRecovery.effect,
+    saveArtifact: defineDiscordTool({
+      recovery: "effect",
       description:
         "Copy a frozen artifact into a new editable file under /workspace. Use this to work on the file in the workspace. Use attachFile directly with the artifact ID when sending the original.",
-      inputSchema: z.object({ artifactId, path: workspacePath }),
-      execute: async ({ artifactId: id, path }, { abortSignal }) => {
+      input: z.object({ artifactId, path: workspacePath }),
+      execute: async ({ artifactId: id, path }, abortSignal) => {
         try {
           const artifact = await options.resolveArtifact?.(id);
           if (!artifact) {

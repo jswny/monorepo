@@ -6,8 +6,6 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { asSchema } from "ai";
-import type { ToolExecuteFunction, ToolSet } from "ai";
 import { PermissionFlagsBits } from "discord-api-types/v10";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -25,12 +23,9 @@ import { freezeDiscordRequestAttachments } from "../src/discord/attachment-artif
 import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
 import { getArtifactImagePart } from "../src/discord/current-turn-images";
 import { DiscordDeliveryStore } from "../src/discord/delivery";
-import {
-  createDiscordUserMessage,
-  hydrateStoredResponseArtifacts,
-  storedArtifactSchema,
-} from "../src/discord/turn";
+import { hydrateStoredResponseArtifacts, storedArtifactSchema } from "../src/discord/turn";
 import type { DiscordChatRequest, DiscordResponseTarget } from "../src/discord/types";
+import type { DiscordTools } from "../src/tools/definition";
 import { createImageTools } from "../src/tools/images";
 
 const PNG_BYTES = base64ToBytes(
@@ -258,11 +253,10 @@ describe("conversation files", () => {
         bytes: PNG_BYTES,
         metadata: { prompt: "Test fixture", model: "test-model" },
       });
-      const schema = asSchema(tools.attachFile.inputSchema);
-      expect(
-        await schema.validate?.({ source: { path: "draft.bin", artifactId: original.id } }),
-      ).toMatchObject({ success: false });
-      expect(await schema.validate?.({ source: {} })).toMatchObject({ success: false });
+      expect(() =>
+        tools.attachFile.prepare({ source: { path: "draft.bin", artifactId: original.id } }),
+      ).toThrow("Invalid tool arguments.");
+      expect(() => tools.attachFile.prepare({ source: {} })).toThrow("Invalid tool arguments.");
 
       const path = "/workspace/draft.bin";
       await instance.workspace.fs.writeFile(path, body);
@@ -316,9 +310,8 @@ describe("conversation files", () => {
       });
       try {
         await instance["createDiscordDeliveryRunner"]().deliverChatResponse(record, {
-          id: "multipart-reply",
-          role: "assistant",
-          parts: [{ type: "text", text: "Your files are attached." }],
+          text: "Your files are attached.",
+          reachedWorkLimit: false,
         });
         expect(fetch).toHaveBeenCalledTimes(2);
       } finally {
@@ -421,9 +414,8 @@ describe("conversation files", () => {
       });
       const runner = instance["createDiscordDeliveryRunner"]();
       await runner.deliverChatResponse(record, {
-        id: "attachment-reply",
-        role: "assistant",
-        parts: [{ type: "text", text: "Here it is." }],
+        text: "Here it is.",
+        reachedWorkLimit: false,
       });
       const debugResult = await deliveries.getDebugResult(next.correlationId);
       expect(debugResult).toMatchObject({ artifacts: [{ id: originalId }] });
@@ -496,17 +488,22 @@ describe("conversation files", () => {
 
         const legacy = { ...artifact, id: "legacy-image", artifactKey: "tests/legacy.png" };
         await env.ARTIFACTS_BUCKET.put(legacy.artifactKey, PNG_BYTES);
-        await instance["turns"].updateHistory(
-          createDiscordUserMessage({
-            ...turn,
-            correlationId: "earlier-turn",
-            artifacts: [discarded, droppedAlias, legacy],
-          }),
-        );
         await deliveries.queueAttachment(turn.correlationId, discarded);
 
-        const pi = await instance["turns"].harness.pi();
+        const { harness } = instance["turns"];
+        await harness.root();
+        const pi = await harness.pi();
         await pi.commit(async (tx) => {
+          await tx.appendEntry(ROOT_CONVERSATION_ID, {
+            kind: "test.earlier-turn",
+            model: [
+              {
+                role: "user",
+                content: `Earlier artifacts ${discarded.id} and ${droppedAlias.id} and ${legacy.id}`,
+                timestamp: Date.now(),
+              },
+            ],
+          });
           const kept = await tx.appendEntry(ROOT_CONVERSATION_ID, {
             kind: "test.recent",
             model: [
@@ -528,7 +525,7 @@ describe("conversation files", () => {
         }, BACKGROUND_CONTEXT);
 
         expect(
-          (await instance["turns"].history()).some((entry) => entry.kind === "sturm.history"),
+          (await instance["turns"].history()).some((entry) => entry.kind === "test.earlier-turn"),
         ).toBe(false);
         const tools = instance["createDiscordPiTools"](turn);
         expect(tools).not.toHaveProperty("listArtifacts");
@@ -576,9 +573,8 @@ describe("conversation files", () => {
         expect(await env.ARTIFACTS_BUCKET.head(discarded.artifactKey)).not.toBeNull();
         const runner = instance["createDiscordDeliveryRunner"]();
         await runner.deliverChatResponse(record, {
-          id: "queued-before-compaction",
-          role: "assistant",
-          parts: [{ type: "text", text: "Here is the queued file." }],
+          text: "Here is the queued file.",
+          reachedWorkLimit: false,
         });
         expect(await runner.waitForDebugQueuedResponse(turn.correlationId)).toMatchObject({
           attachments: [{ filename: discarded.filename, base64: bytesToBase64(PNG_BYTES) }],
@@ -746,18 +742,11 @@ async function createDelivery(
 
 const toolResult = z.looseObject({ artifactId: z.string().optional() });
 
-async function executeTool(tools: ToolSet, name: string, input: unknown) {
-  const execute = tools[name]?.execute as
-    | ToolExecuteFunction<unknown, unknown, unknown>
-    | undefined;
-  if (!execute) {
+async function executeTool(tools: DiscordTools, name: string, input: unknown) {
+  const tool = tools[name];
+  if (!tool) {
     throw new Error(`Missing tool ${name}`);
   }
 
-  const result: unknown = await execute(input, {
-    toolCallId: crypto.randomUUID(),
-    messages: [],
-    context: undefined,
-  });
-  return toolResult.parse(result);
+  return toolResult.parse((await tool.prepare(input).execute()).output);
 }

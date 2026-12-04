@@ -265,9 +265,8 @@ describe("debug integration", () => {
       });
       try {
         const snapshot = createDiscordDeliveryFiberSnapshot(record, {
-          id: "split-answer",
-          role: "assistant",
-          parts: [{ type: "text", text: "A line of reply content.\n".repeat(150) }],
+          text: "A line of reply content.\n".repeat(150),
+          reachedWorkLimit: false,
         });
         await instance["runDiscordResponseDelivery"](snapshot);
         expect(send).toHaveBeenCalledOnce();
@@ -427,6 +426,7 @@ describe("debug integration", () => {
     const releaseEdit = Promise.withResolvers<void>();
     const releaseToolEdit = Promise.withResolvers<void>();
     const finishModel = Promise.withResolvers<void>();
+    const toolOutput: Array<string> = [];
     const open = Harness.open;
     const harness = vi
       .spyOn(Harness, "open")
@@ -445,6 +445,11 @@ describe("debug integration", () => {
         vi.spyOn(models, "streamSimple").mockImplementation((model, { messages }) => {
           const stream = createAssistantMessageEventStream();
           const toolResult = messages.find((message) => message.role === "toolResult");
+          for (const part of toolResult?.content ?? []) {
+            if (part.type === "text") {
+              toolOutput.push(part.text);
+            }
+          }
           void (toolResult ? finishModel.promise : started.promise).then(() => {
             stream.end({
               role: "assistant",
@@ -453,13 +458,17 @@ describe("debug integration", () => {
               model: model.id,
               stopReason: toolResult ? "stop" : "toolUse",
               content: toolResult
-                ? [{ type: "text", text: "Workspace inspected." }]
+                ? [{ type: "text", text: "Schedule created." }]
                 : [
                     {
                       type: "toolCall",
-                      id: "workspace-list",
-                      name: "ls",
-                      arguments: { path: "/workspace" },
+                      id: "schedule-create",
+                      name: "scheduleChannelTask",
+                      arguments: {
+                        mode: "interval",
+                        intervalSeconds: 3600,
+                        instruction: "Check the test schedule",
+                      },
                     },
                   ],
               timestamp: Date.now(),
@@ -500,14 +509,13 @@ describe("debug integration", () => {
       await runInDurableObject(agent, async (instance, state) => {
         instance["enqueueGuildMemoryReflection"] = async () => undefined;
         instance["enqueueChannelContextReflection"] = async () => undefined;
-        await instance.workspace.fs.writeFile("/workspace/private-file.txt", "fixture");
         const deliveries = new DiscordDeliveryStore(state.storage);
         const { record } = await deliveries.create({
           request: {
             correlationId,
             guildId: "test-guild",
             channelId: correlationId,
-            text: "Inspect the workspace",
+            text: "Create the test schedule",
           },
           responseTarget: { type: "discord", applicationId: "test-app", token: "progress-token" },
         });
@@ -532,14 +540,16 @@ describe("debug integration", () => {
           for (const status of ["started", "finished"]) {
             expect(report).toHaveBeenCalledWith({
               type: "tool",
-              toolName: "ls",
-              toolCallId: "workspace-list",
+              toolName: "scheduleChannelTask",
+              toolCallId: "schedule-create",
               status,
             });
           }
           expect(edits).toHaveLength(1);
           releaseEdit.resolve();
-          await expect.poll(() => edits[1], { timeout: 5000 }).toContain("Finished using a tool");
+          await expect
+            .poll(() => edits[1], { timeout: 5000 })
+            .toContain("Scheduled a channel task");
           finishModel.resolve();
           await expect
             .poll(async () => (await instance["turns"].inspect(correlationId))?.status)
@@ -554,9 +564,21 @@ describe("debug integration", () => {
         reporter.report({ type: "phase", phase: "final_response" });
         expect(edits).toEqual([
           expect.stringMatching(/^Thinking\.\.\./),
-          expect.stringContaining("Finished using a tool"),
-          "Workspace inspected.",
+          expect.stringContaining("Scheduled a channel task"),
+          "Schedule created.",
         ]);
+        expect(toolOutput).toEqual([expect.stringContaining("Scheduled task created.")]);
+        const receipts = await state.storage.list({
+          prefix: `sturm:pi:write:${correlationId}:scheduleChannelTask:`,
+        });
+        expect(receipts.size).toBe(1);
+        const schedules = (await instance.listSchedules()).filter(
+          (entry) => entry.callback === "runScheduledChannelTask",
+        );
+        expect(schedules).toHaveLength(1);
+        for (const schedule of schedules) {
+          await instance.cancelSchedule(schedule.id);
+        }
         expect((await deliveries.getDelivery(correlationId))?.status).toBe("delivered");
       });
     } finally {
@@ -773,15 +795,16 @@ describe("debug integration", () => {
       }
 
       const snapshot = createDiscordDeliveryFiberSnapshot(record, {
-        id: "answer",
-        role: "assistant",
-        parts: [{ type: "text", text: "Recovered reply." }],
+        text: "Recovered reply.",
+        reachedWorkLimit: false,
       });
       const name = getDiscordDeliveryFiberName(correlationId);
       const { promise: released, resolve: release } = Promise.withResolvers<void>();
-      instance["runDiscordResponseDelivery"] = async () => {
+      const deliver = instance["runDiscordResponseDelivery"].bind(instance);
+      instance["runDiscordResponseDelivery"] = async (resumed) => {
+        expect(resumed).toEqual(snapshot);
         await released;
-        await deliveries.completeDelivery(record, "delivered");
+        await deliver(resumed);
       };
 
       const recovery = await instance.onFiberRecovered({
@@ -811,6 +834,10 @@ describe("debug integration", () => {
         await waiting;
       }
       expect(await deliveries.getDelivery(correlationId)).toMatchObject({ status: "delivered" });
+      expect(await deliveries.getDebugResult(correlationId)).toMatchObject({
+        status: "completed",
+        response: { content: "Recovered reply." },
+      });
     });
   });
 
@@ -985,9 +1012,8 @@ describe("debug integration", () => {
         };
         turns.inspect = async () => ((await state.storage.get(submissionsKey)) ? submission : null);
         turns.waitForAnswer = async () => ({
-          id: correlationId,
-          role: "assistant",
-          parts: [{ type: "text", text: "Delivered after retry." }],
+          text: "Delivered after retry.",
+          reachedWorkLimit: false,
         });
         const startObserver = instance["startPiDeliveryObserver"].bind(instance);
         instance["startPiDeliveryObserver"] = async (id, key) => {

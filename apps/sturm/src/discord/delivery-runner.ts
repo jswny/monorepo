@@ -1,5 +1,5 @@
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
-import type { UIMessage } from "ai";
+import type { DiscordAnswer } from "./delivery-fiber";
 import {
   DISCORD_DEFERRED_RESPONSE_SETTLE_MS,
   deliverChannelMessage,
@@ -12,11 +12,7 @@ import type { DiscordDeliveryRecord, DiscordResetDeliveryRecord } from "./delive
 import {
   createAssistantHistoryText,
   createDiscordResponseAttachments,
-  getAssistantStepCount,
-  getDiscordMessageText,
-  getRawDiscordMessageText,
   hydrateStoredResponseArtifacts,
-  withAssistantText,
 } from "./turn";
 import { formatDiscordResponseText } from "./format";
 import { renderDiscordResponseTemplate } from "./response-template";
@@ -38,12 +34,11 @@ const MAX_STEPS_REACHED_RESPONSE =
 export type DiscordDeliveryRunnerOptions = {
   env: Env;
   files: ArtifactFiles;
-  maxSteps: number;
   deliveries: DiscordDeliveryStore;
   componentPrompts: DiscordComponentPromptStore;
   closeProgress(correlationId: string): Promise<void>;
   compactedArtifactIds(): Promise<ReadonlySet<string> | undefined>;
-  updateMessageInHistory(message: UIMessage): Promise<void>;
+  updateAssistantHistory(correlationId: string, text: string): Promise<void>;
   resetSession(record: DiscordResetDeliveryRecord): Promise<DiscordChatResponse>;
   afterFailedDelivery?(record: DiscordDeliveryRecord): Promise<void> | void;
   afterReset?(record: DiscordResetDeliveryRecord): Promise<void> | void;
@@ -56,7 +51,7 @@ type DiscordDeliveryFailureOptions = {
 export class DiscordDeliveryRunner {
   constructor(private options: DiscordDeliveryRunnerOptions) {}
 
-  async deliverChatResponse(record: DiscordDeliveryRecord, message: UIMessage) {
+  async deliverChatResponse(record: DiscordDeliveryRecord, answer: DiscordAnswer) {
     if (record.type !== "chat") {
       return;
     }
@@ -69,8 +64,8 @@ export class DiscordDeliveryRunner {
     }
     await this.options.closeProgress(correlationId);
 
-    const rawText = getRawDiscordMessageText(message);
-    const text = getDiscordMessageText(message);
+    const rawText = answer.text.trim();
+    const text = stripModelThinkingTraces(rawText);
 
     const artifacts = freshRecord.artifacts ?? [];
 
@@ -86,9 +81,7 @@ export class DiscordDeliveryRunner {
     }
 
     const reachedMaxStepsWithoutText =
-      text.length === 0 &&
-      artifacts.length === 0 &&
-      getAssistantStepCount(message) >= this.options.maxSteps;
+      text.length === 0 && artifacts.length === 0 && answer.reachedWorkLimit;
 
     const responseText = reachedMaxStepsWithoutText ? MAX_STEPS_REACHED_RESPONSE : text;
 
@@ -108,11 +101,7 @@ export class DiscordDeliveryRunner {
         .filter(Boolean)
         .join("\n\n");
       if (historyText !== rawText) {
-        await this.options.updateMessageInHistory(
-          withAssistantText(message, historyText, historyArtifacts, {
-            preserveToolActivity: reachedMaxStepsWithoutText,
-          }),
-        );
+        await this.options.updateAssistantHistory(correlationId, historyText);
       }
     } catch (error) {
       logError("Discord assistant history update failed", error, {

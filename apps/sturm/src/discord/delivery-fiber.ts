@@ -1,20 +1,26 @@
-import type { UIMessage } from "ai";
 import { z } from "zod";
 import type { DiscordChatDeliveryRecord } from "./delivery";
-import { discordHistoryMessage } from "./turn";
 
+const SNAPSHOT_VERSION = 2;
 const DISCORD_DELIVERY_FIBER_PREFIX = "discord-response-delivery:";
 
 const snapshotBase = z.object({
   kind: z.literal("discord_response_delivery"),
-  version: z.literal(1),
+  version: z.literal(SNAPSHOT_VERSION),
   correlationId: z.string(),
 });
+
+const discordAnswer = z.object({
+  text: z.string(),
+  reachedWorkLimit: z.boolean(),
+});
+
+export type DiscordAnswer = z.infer<typeof discordAnswer>;
 
 const deliverySnapshot = z.discriminatedUnion("action", [
   snapshotBase.extend({
     action: z.literal("chat_response"),
-    message: discordHistoryMessage.extend({ role: z.literal("assistant") }),
+    answer: discordAnswer,
   }),
   snapshotBase.extend({
     action: z.literal("failure"),
@@ -23,20 +29,18 @@ const deliverySnapshot = z.discriminatedUnion("action", [
   }),
 ]);
 
-export type DiscordDeliveryFiberSnapshot =
-  | (z.infer<typeof snapshotBase> & { action: "chat_response"; message: UIMessage })
-  | (z.infer<typeof snapshotBase> & { action: "failure"; error: string; userMessage?: string });
+export type DiscordDeliveryFiberSnapshot = z.infer<typeof deliverySnapshot>;
 
 export function createDiscordDeliveryFiberSnapshot(
   record: DiscordChatDeliveryRecord,
-  message: UIMessage,
+  answer: DiscordAnswer,
 ): DiscordDeliveryFiberSnapshot {
   return {
     kind: "discord_response_delivery",
-    version: 1,
+    version: SNAPSHOT_VERSION,
     correlationId: record.correlationId,
     action: "chat_response",
-    message,
+    answer,
   };
 }
 
@@ -47,7 +51,7 @@ export function createFailedDiscordDeliveryFiberSnapshot(
 ): DiscordDeliveryFiberSnapshot {
   return {
     kind: "discord_response_delivery",
-    version: 1,
+    version: SNAPSHOT_VERSION,
     correlationId: record.correlationId,
     action: "failure",
     error,

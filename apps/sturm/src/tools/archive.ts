@@ -1,5 +1,4 @@
-import { tool } from "ai";
-import { toolRecovery } from "./recovery";
+import { defineDiscordTool } from "./definition";
 import { z } from "zod";
 import { archiveUrl } from "../archive";
 
@@ -15,11 +14,11 @@ type ArchiveUrlToolResponse = z.infer<typeof archiveUrlResponseSchema>;
 
 export function createArchiveTools() {
   return {
-    archiveUrl: tool({
-      metadata: toolRecovery.effect,
+    archiveUrl: defineDiscordTool({
+      recovery: "effect",
       description:
         "Create an archive.today latest URL for a web page. Use when the user asks to archive, preserve, or create an archive link for a URL. By default, strips query parameters to avoid tracking links unless the user explicitly asks to preserve them.",
-      inputSchema: z.object({
+      input: z.object({
         url: z.string().url().describe("The complete URL to archive"),
         preserveQueryParams: z
           .boolean()
@@ -28,12 +27,8 @@ export function createArchiveTools() {
             "Whether to preserve query parameters. Default false unless the user asks to keep query params.",
           ),
       }),
-      outputSchema: archiveUrlResponseSchema,
       execute: async ({ url, preserveQueryParams }) => archiveUrl(url, preserveQueryParams),
-      toModelOutput: ({ output }) => ({
-        type: "text",
-        value: formatArchiveUrlOutput(output),
-      }),
+      format: formatArchiveUrlOutput,
     }),
   };
 }

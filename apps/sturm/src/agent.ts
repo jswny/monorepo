@@ -2,8 +2,7 @@ import { WORKSPACE_ROOT, Workspace } from "@cloudflare/computer";
 import { Agent, isPlatformTransientError } from "agents";
 import type { FiberInspection, FiberRecoveryContext, FiberRecoveryResult } from "agents";
 import { Browser, browserRun } from "agents/browser";
-import { PiTurns, STURM_MAX_STEPS } from "./pi-turns";
-import type { ToolSet } from "ai";
+import { PiTurns } from "./pi-turns";
 import { ArtifactFiles } from "./artifacts";
 import type { StoredResponseArtifact } from "./artifacts";
 import { ChannelContextStore, formatChannelContextForPrompt } from "./channel-context";
@@ -45,11 +44,7 @@ import { createLiveDiscordChannelSnapshot } from "./discord/live-channel-snapsho
 import { createDiscordProgressReporter } from "./discord/progress";
 import type { DiscordProgressReporter } from "./discord/progress";
 import { createDiscordSourceTurnContext } from "./discord/source-context";
-import {
-  clearDiscordSession,
-  createDiscordUserMessage,
-  getDiscordMessageText,
-} from "./discord/turn";
+import { clearDiscordSession } from "./discord/turn";
 import type {
   DiscordChatAdmissionRequest,
   DiscordChatRequest,
@@ -86,6 +81,7 @@ import {
 import type { ScheduledChannelTaskSchedule, ScheduledChannelTaskPayload } from "./scheduled-tasks";
 import { createDiscordSystemPrompt } from "./session-context";
 import { createDiscordTools } from "./tools";
+import type { DiscordTools } from "./tools/definition";
 import type { UserPromptController } from "./tools/user-prompts";
 
 const HOUSEKEEPING_INTERVAL_SECONDS = 24 * 60 * 60;
@@ -131,7 +127,6 @@ export class DiscordChannelAgent extends Agent<Env> {
     this.ctx.id.toString(),
   );
   readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
-  private readonly maxSteps = STURM_MAX_STEPS;
 
   private discordDeliveries = new DiscordDeliveryStore(this.ctx.storage);
   private componentPrompts = new DiscordComponentPromptStore(this.ctx.storage);
@@ -749,8 +744,7 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   private async submitDiscordChatDelivery(record: DiscordChatDeliveryRecord) {
-    const message = createDiscordUserMessage(record.request);
-    await this.turns.submit(record.request, message);
+    await this.turns.submit(record.request);
   }
 
   private async startPiDeliveryObserver(id: string, key = `${PI_DELIVERY_FIBER_PREFIX}${id}`) {
@@ -826,7 +820,7 @@ export class DiscordChannelAgent extends Agent<Env> {
 
     if (!isTerminalDelivery(record)) {
       try {
-        await this.createDiscordDeliveryRunner().deliverChatResponse(record, snapshot.message);
+        await this.createDiscordDeliveryRunner().deliverChatResponse(record, snapshot.answer);
       } catch (error) {
         await this.createDiscordDeliveryRunner().failDelivery(record, getErrorMessage(error));
 
@@ -1019,7 +1013,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     turn: DiscordChatRequest | undefined,
     recentChannelBeforeMessageId?: string,
     discordBotUserId?: string,
-  ): ToolSet {
+  ): DiscordTools {
     return createDiscordTools(this.env, {
       discordRequest: turn,
       recentChannelBeforeMessageId,
@@ -1393,7 +1387,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       return;
     }
 
-    return createGuildMemoryReflectionSnapshot(record.request, getDiscordMessageText(result));
+    return createGuildMemoryReflectionSnapshot(record.request, result.text);
   }
 
   private async enqueueChannelContextReflection(record: DiscordChatDeliveryRecord) {
@@ -1429,7 +1423,7 @@ export class DiscordChannelAgent extends Agent<Env> {
 
     return {
       request: record.request,
-      assistantText: getDiscordMessageText(result),
+      assistantText: result.text,
       recentChannelContext: formatted.text,
       lastProcessedMessageId: formatted.newestVisibleNonSturmMessageId,
     };
@@ -1462,14 +1456,11 @@ export class DiscordChannelAgent extends Agent<Env> {
     return new DiscordDeliveryRunner({
       env: this.env,
       files: this.files,
-      maxSteps: this.maxSteps,
       deliveries: this.discordDeliveries,
       componentPrompts: this.componentPrompts,
       closeProgress: async (id) => (await this.getOrCreateProgressReporter(id))?.close(),
       compactedArtifactIds: async () => (await this.turns.compactedArtifactContext())?.artifactIds,
-      updateMessageInHistory: async (message) => {
-        await this.turns.updateHistory(message);
-      },
+      updateAssistantHistory: (id, text) => this.turns.updateAssistantHistory(id, text),
       resetSession: (reset) =>
         clearDiscordSession({
           getPathLength: async () => (await this.turns.history()).length,

@@ -15,7 +15,7 @@
 ## Durable execution
 
 - Consult Cloudflare's [long-running Agents guidance](https://developers.cloudflare.com/agents/concepts/agentic-patterns/long-running-agents/) for queueing, scheduling, recovery, and multi-step work.
-- Pi Durable owns turn serialization, transcripts, and model recovery. Connect its wake callback to the Agent lifecycle. Keep webhook and debug delivery state in `DiscordDeliveryStore` and use managed fibers for Discord delivery.
+- Pi Durable owns turn serialization, transcripts, and model recovery. Connect its wake callback to the Agent lifecycle. Keep webhook and debug delivery state in `DiscordDeliveryStore` and use managed fibers for Discord delivery. Store only the reply and its delivery metadata in fiber snapshots. Edit model-facing history through Pi’s transcript API.
 - Enqueue channel-context and guild-memory reflection as Pi Durable background tasks after successful Discord delivery. Use the delivery ID and the relevant store's reset epoch as task input. Checkpoint each proposal before applying it through the owning store.
 - Keep enough durable intent to resume admitted work after eviction or prompt compaction. Preserve active delivery records during cleanup. Advance bounded cleanup scans durably and expire write receipts alongside their terminal delivery record.
 - Submit scheduled turns through the channel queue and deliver their output as bot-token channel messages. List and admit work against the same published schedule revision. Fence canceled and replaced revisions before cleaning up their SDK schedules.
@@ -37,7 +37,7 @@
 ## Tools and artifacts
 
 - Use the native Pi browser tool with Cloudflare Browser Run. Reuse browser state within a turn and clear it before another turn starts. Close the browser on `/reset` so channel users do not inherit a previous user's tabs, cookies, or logins.
-- Declare each app tool’s recovery policy with its definition. Allow Pi to replay safe reads. Keep side-effecting tools out of automatic replay and use operation receipts for Discord writes and schedule mutations.
+- Register app tools in Pi’s registry with their recovery policy. Allow Pi to replay safe reads. Keep side-effecting tools out of automatic replay and use operation receipts for Discord writes and schedule mutations.
 - Record Discord write intent durably before executing. After interruption, report an uncertain outcome when a receipt is missing. Deduplicate the same action within a turn even if the model gives it a fresh tool call ID.
 - Put general behavior in the base prompt, tool-specific guidance in descriptions, and input enforcement in Zod schemas and runtime authorization. Keep outputs compact, with enough detail to tell the model which action took effect. Keep research retrieval separate from web search and surface provider rate limits.
 - Keep frozen originals and selected workspace versions in R2. Give each snapshot its own immutable object, scoped with its catalog entry to the channel and reset generation. After an accepted Pi compaction, resolve only references carried in the summary or retained turns. Reclaim unreferenced snapshots after active turns and Discord delivery drain. Let Pi record native visual outputs. Queue an existing artifact directly and freeze a workspace file when selected. Use workspace copies for editable files. Reset retires the catalog immediately and retries deletion of the retired R2 objects.

@@ -31,8 +31,6 @@ import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { Browser } from "agents/browser";
 import { browserTool } from "agents/browser/pi";
 import { PiHarness } from "agents/harness/pi";
-import { asSchema } from "ai";
-import type { ToolSet, UIMessage } from "ai";
 import { z } from "zod";
 import type { ChannelContextStore } from "./channel-context";
 import { createChannelContextReflectionTask } from "./channel-context-reflection";
@@ -49,11 +47,11 @@ import {
 import { getArtifactImagePart, getCurrentTurnImageParts } from "./discord/current-turn-images";
 import type { DiscordProgressEvent, DiscordProgressReporter } from "./discord/progress";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
-import {
-  createDiscordUserMessage,
-  getDiscordMessageText,
-  storedArtifactSchema,
-} from "./discord/turn";
+import { formatDiscordUserMessage } from "./discord/format";
+import { storedArtifactSchema } from "./discord/turn";
+import type { DiscordAnswer } from "./discord/delivery-fiber";
+import { registerDiscordTools } from "./tools/definition";
+import type { DiscordTools } from "./tools/definition";
 import type { DiscordChatRequest } from "./discord/types";
 import { createGuildMemoryReflectionTask } from "./guild-memory-reflection-runner";
 import type { GuildMemoryReflectionTaskInput } from "./guild-memory-reflection-runner";
@@ -71,7 +69,7 @@ import { stripModelThinkingTraces } from "./model-output";
 import { createWorkspaceTools } from "./tools/workspace";
 import { getErrorMessage, logWarn } from "./logging";
 
-export const STURM_MAX_STEPS = 10;
+const STURM_MAX_STEPS = 10;
 const TURN_ENTRY = "sturm.discord";
 const HISTORY_ENTRY = "sturm.history";
 const MAX_VISUAL_TOOL_BYTES = 1024 * 1024;
@@ -107,7 +105,7 @@ export type SturmSubmission = {
 
 type TurnContext = {
   prompt: string;
-  tools: ToolSet;
+  tools: DiscordTools;
   request: DiscordChatRequest;
   progress?: DiscordProgressReporter;
 };
@@ -117,7 +115,7 @@ type PiTurnHost = {
   workspace: Workspace;
   files: ArtifactFiles;
   browser: Browser;
-  definitions: () => ToolSet;
+  definitions: () => DiscordTools;
   prepare: (correlationId: string) => Promise<TurnContext | undefined>;
   loadArtifactSummaryRequest: (correlationId: string) => Promise<DiscordChatRequest | undefined>;
   progress: (correlationId: string) => Promise<DiscordProgressReporter | undefined>;
@@ -213,19 +211,8 @@ export class PiTurns {
             },
           },
         });
-        const tools = await Promise.all(
-          Object.entries(host.definitions()).map(async ([name, definition]) => ({
-            name,
-            description: typeof definition.description === "string" ? definition.description : name,
-            parameters: await asSchema(definition.inputSchema).jsonSchema,
-            replay:
-              definition.metadata?.sturmRecovery === "read"
-                ? ("safe" as const)
-                : ("unsafe" as const),
-            executionMode: "sequential" as const,
-            execute: (args: unknown, api: ToolExecutionApi, context: Context) =>
-              this.runTool(name, args, api, context),
-          })),
+        const tools = registerDiscordTools(host.definitions(), (name, args, api, context) =>
+          this.runTool(name, args, api, context),
         );
         registry.install({
           name: "sturm",
@@ -431,8 +418,8 @@ export class PiTurns {
     };
   }
 
-  async submit(request: DiscordChatRequest, message: UIMessage) {
-    return this.harness.submit(getDiscordMessageText(message), {
+  async submit(request: DiscordChatRequest) {
+    return this.harness.submit(discordUserText(request), {
       operationId: request.correlationId,
       whenBusy: "followUp",
       entry: {
@@ -462,7 +449,10 @@ export class PiTurns {
     };
   }
 
-  async waitForAnswer(id: string, signal?: AbortSignal): Promise<UIMessage | { error: string }> {
+  async waitForAnswer(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<DiscordAnswer | { error: string }> {
     const result = await this.harness.wait(id, { signal });
     const record = await this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG);
     if (result.status !== "done" && result.reason !== "turn_limit") {
@@ -475,15 +465,7 @@ export class PiTurns {
     const reachedWorkLimit =
       result.reason === "turn_limit" ||
       (live?.run?.first === record?.entry && (live?.run?.turns ?? 0) >= STURM_MAX_STEPS - 1);
-    const parts: UIMessage["parts"] = reachedWorkLimit
-      ? Array.from({ length: STURM_MAX_STEPS }, () => ({ type: "step-start" as const }))
-      : [{ type: "text", text }];
-    return {
-      id: record?.answer === undefined ? `sturm-${id}` : `pi-${record.answer}`,
-      role: "assistant",
-      metadata: { correlationId: id },
-      parts,
-    };
+    return { text: reachedWorkLimit ? "" : text.trim(), reachedWorkLimit };
   }
 
   async history() {
@@ -516,42 +498,40 @@ export class PiTurns {
     return Boolean(live?.run || live?.compactions?.length);
   }
 
-  async updateHistory(message: UIMessage) {
-    await this.harness.root();
-    const conversation = await (await this.harness.pi()).conversation(ROOT_CONVERSATION_ID, BG);
+  async updateAssistantHistory(correlationId: string, text: string) {
+    const pi = await this.harness.pi();
+    const submission = await this.storage?.submissionByRequest(
+      ROOT_CONVERSATION_ID,
+      correlationId,
+      BG,
+    );
+    const answerId = submission?.answer;
+    if (answerId === undefined) {
+      return;
+    }
+    const entry = (await this.storage?.entry(ROOT_CONVERSATION_ID, answerId, BG))?.entry;
+    const assistant = entry?.model?.find((item) => item.role === "assistant");
+    if (!entry || !assistant) {
+      return;
+    }
+    const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BG);
     if (!conversation) {
       throw new Error("Pi conversation is unavailable.");
     }
-    const data = toJson(message);
-    const id = z.object({ correlationId: z.string() }).safeParse(message.metadata)
-      .data?.correlationId;
-    const submission = id
-      ? await this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG)
-      : undefined;
-    const entryId = message.role === "assistant" ? submission?.answer : submission?.entry;
-    const entry =
-      entryId === undefined
-        ? undefined
-        : (await this.storage?.entry(ROOT_CONVERSATION_ID, entryId, BG))?.entry;
-    const old = entry?.model?.find((item) => item.role === message.role);
-    const text = getDiscordMessageText(message);
-    const replacement =
-      old?.role === "assistant"
-        ? { ...old, content: [{ type: "text" as const, text }] }
-        : old?.role === "user"
-          ? { ...old, content: text }
-          : undefined;
     await conversation.submit(
       {
         type: "write",
-        requestId: `history:${message.id}`,
+        requestId: `history:assistant:${correlationId}`,
         entry: {
           kind: HISTORY_ENTRY,
-          data,
-          edits:
-            entry && replacement
-              ? [{ target: entry.id, action: "replace", messages: [replacement] }]
-              : undefined,
+          data: { correlationId },
+          edits: [
+            {
+              target: entry.id,
+              action: "replace",
+              messages: [{ ...assistant, content: [{ type: "text", text }] }],
+            },
+          ],
         },
       },
       BG,
@@ -697,43 +677,23 @@ export class PiTurns {
     const id = readCorrelation(entry?.entry);
     const turn = id ? await this.prepare(id) : undefined;
     const tool = turn?.tools[name];
-    const execute = tool?.execute;
-    if (!id || !turn || !tool || !execute) {
+    if (!id || !turn || !tool) {
       throw new Error("Tool is unavailable for this Discord turn.");
     }
 
-    const validated = await asSchema(tool.inputSchema).validate?.(args);
-    if (validated && !validated.success) {
-      throw new Error("Invalid tool arguments.");
-    }
-    const input: unknown = validated?.success ? validated.value : args;
-    abortSignal?.throwIfAborted();
-
+    const call = tool.prepare(args, abortSignal);
     const executeForModel = async () => {
-      abortSignal?.throwIfAborted();
-      const output: unknown = await execute(input, {
-        toolCallId: api.callId,
-        messages: [],
-        abortSignal,
-        context: undefined,
-      });
-      const projected = await tool.toModelOutput?.({ toolCallId: api.callId, input, output });
-      const value =
-        projected?.type === "text"
-          ? projected.value
-          : projected?.type === "json"
-            ? projected.value
-            : output;
+      const { output, text } = await call.execute();
       return {
-        text: typeof value === "string" ? value : (JSON.stringify(value) ?? ""),
+        text,
         artifact: name === "generateImage" ? getToolArtifact(output) : undefined,
         operationFailed: isToolFailureOutput(output),
       };
     };
-    if (tool.metadata?.sturmRecovery === "receiptedWrite") {
+    if (tool.recovery === "receiptedWrite") {
       return executeDiscordToolWrite(
         this.host.storage,
-        { correlationId: id, name, input },
+        { correlationId: id, name, input: call.input },
         async () => {
           const { text, operationFailed } = await executeForModel();
           return { output: text, operationFailed };
@@ -801,7 +761,7 @@ function createArtifactSummaryTask(
           return;
         }
 
-        const message = createDiscordUserMessage(summarized);
+        const text = discordUserText(summarized);
         await runtime.commit(async (tx) => {
           const submission = await tx.submissionByRequest(runtime.conversationId, correlationId);
           const head = await tx.latestHeadMarker(runtime.conversationId);
@@ -815,12 +775,12 @@ function createArtifactSummaryTask(
           if (entry && old) {
             await tx.appendEntry(runtime.conversationId, {
               kind: HISTORY_ENTRY,
-              data: toJson(message),
+              data: { correlationId },
               edits: [
                 {
                   target: entry.id,
                   action: "replace",
-                  messages: [{ ...old, content: getDiscordMessageText(message) }],
+                  messages: [{ ...old, content: text }],
                 },
               ],
             });
@@ -868,8 +828,6 @@ function readCorrelation(entry: EntryRecord | undefined) {
   return result.data?.correlationId;
 }
 
-function toJson(value: unknown) {
-  // UI message metadata may omit properties with undefined values. SQLite stores JSON.
-  const serialized = JSON.stringify(value);
-  return z.json().parse(JSON.parse(serialized));
+function discordUserText(request: DiscordChatRequest) {
+  return stripModelThinkingTraces(formatDiscordUserMessage(request).trim());
 }

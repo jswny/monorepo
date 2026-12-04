@@ -1,5 +1,4 @@
-import { tool } from "ai";
-import { toolRecovery } from "./recovery";
+import { defineDiscordTool } from "./definition";
 import { z } from "zod";
 import { generateImage } from "../images";
 import type { ImageEnv } from "../images";
@@ -46,11 +45,11 @@ export function createImageTools(
   } = {},
 ) {
   return {
-    generateImage: tool({
-      metadata: toolRecovery.effect,
+    generateImage: defineDiscordTool({
+      recovery: "effect",
       description:
         "Generate an image and retain its original as a frozen artifact. Use its artifact ID with attachFile to send it or saveArtifact to make a workspace copy.",
-      inputSchema: z.object({
+      input: z.object({
         prompt: z.string().min(1).describe("Detailed visual prompt for the image generator"),
         aspectRatio: imageAspectRatioSchema
           .optional()
@@ -63,8 +62,7 @@ export function createImageTools(
             `Image resolution tier. Default ${DEFAULT_IMAGE_RESOLUTION}. Use higher values only when the user asks for high resolution or extra detail.`,
           ),
       }),
-      outputSchema: generateImageResponseSchema,
-      execute: async ({ prompt, aspectRatio, resolution }, { abortSignal }) => {
+      execute: async ({ prompt, aspectRatio, resolution }, abortSignal) => {
         const { artifact, response } = await generateImage(
           env,
           files,
@@ -81,10 +79,7 @@ export function createImageTools(
 
         return { ...response, artifact };
       },
-      toModelOutput: ({ output }) => ({
-        type: "text",
-        value: formatGenerateImageOutput(output),
-      }),
+      format: formatGenerateImageOutput,
     }),
   };
 }

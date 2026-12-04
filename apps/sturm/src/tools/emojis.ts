@@ -1,5 +1,4 @@
-import { tool } from "ai";
-import { toolRecovery } from "./recovery";
+import { defineDiscordTool } from "./definition";
 import { z } from "zod";
 import {
   EMOJI_NAME_MAX_CHARS,
@@ -33,11 +32,11 @@ type CreateEmojiToolResponse = z.infer<typeof createEmojiResponseSchema>;
 
 export function createEmojiTools(env: EmojiEnv, context: EmojiRequestContext) {
   return {
-    createGuildEmojiFromArtifact: tool({
-      metadata: toolRecovery.receiptedWrite,
+    createGuildEmojiFromArtifact: defineDiscordTool({
+      recovery: "receiptedWrite",
       description:
         "Create a static Discord guild emoji from an image artifact. Use the listed artifactId. Use only when the user provides an emoji name or the request makes one obvious; a normal text follow-up is fine if the later tool call uses the same durable artifactId. The caller must have Discord's Create Guild Expressions permission. The tool resizes without cropping to a 128x128 transparent PNG, sanitizes the supplied name to Discord's emoji name format, and uploads it to the current guild. After a successful call, treat the emoji as available in the current Discord server. In the final response, mention the emoji by name, shortcode, or mention when useful; do not expose source artifact IDs or internal processing details unless the user explicitly asks for diagnostic details.",
-      inputSchema: z.object({
+      input: z.object({
         artifactId: z.string().min(1).describe("artifactId for an image artifact."),
         name: z
           .string()
@@ -48,16 +47,12 @@ export function createEmojiTools(env: EmojiEnv, context: EmojiRequestContext) {
             `Semantic emoji name from the user request, from ${EMOJI_NAME_MIN_CHARS} to ${EMOJI_INPUT_NAME_MAX_CHARS} characters before sanitization. Spaces are allowed; the final Discord emoji name is sanitized and capped at ${EMOJI_NAME_MAX_CHARS} characters.`,
           ),
       }),
-      outputSchema: createEmojiResponseSchema,
       execute: async (input) =>
         createGuildEmojiFromArtifact(env, context, {
           artifactId: input.artifactId,
           name: input.name,
         }),
-      toModelOutput: ({ output }) => ({
-        type: "text",
-        value: formatCreateEmojiOutput(output),
-      }),
+      format: formatCreateEmojiOutput,
     }),
   };
 }

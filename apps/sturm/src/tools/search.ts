@@ -1,5 +1,4 @@
-import { tool } from "ai";
-import { toolRecovery } from "./recovery";
+import { defineDiscordTool } from "./definition";
 import { z } from "zod";
 import { searchWeb, summarizeUrl } from "../search";
 import type { SearchEnv } from "../search";
@@ -37,11 +36,11 @@ type UrlSummaryToolResponse = z.infer<typeof urlSummaryResponseSchema>;
 
 export function createSearchTools(env: SearchEnv) {
   return {
-    webSearch: tool({
-      metadata: toolRecovery.read,
+    webSearch: defineDiscordTool({
+      recovery: "read",
       description:
         "Search the web for current facts, recent events, external sources, or anything the user asks you to look up. Returns source URLs and relevant page excerpts, not a generated answer. Use the excerpts as evidence and cite the supporting URLs. Use domains only when the user requests specific sources or an authoritative site is needed; provide hostnames or hostname/path prefixes, not full URLs. Keep private Discord context out of the search query unless it is necessary for the user's request.",
-      inputSchema: z.object({
+      input: z.object({
         query: z.string().min(1).describe("A focused web search query"),
         domains: z
           .array(z.string().min(1))
@@ -50,27 +49,19 @@ export function createSearchTools(env: SearchEnv) {
           .optional()
           .describe("Optional hostnames or hostname/path prefixes to search within, up to 3"),
       }),
-      outputSchema: searchResponseSchema,
       execute: async ({ query, domains }) => searchWeb(env, query, domains),
-      toModelOutput: ({ output }) => ({
-        type: "text",
-        value: formatSearchOutput(output),
-      }),
+      format: formatSearchOutput,
     }),
 
-    summarizeUrl: tool({
-      metadata: toolRecovery.effect,
+    summarizeUrl: defineDiscordTool({
+      recovery: "effect",
       description:
         "Summarize the content at a specific URL. Use when the user asks to summarize, explain, or extract the main points from a link.",
-      inputSchema: z.object({
+      input: z.object({
         url: z.string().url().describe("The complete URL to summarize"),
       }),
-      outputSchema: urlSummaryResponseSchema,
       execute: async ({ url }) => summarizeUrl(env, url),
-      toModelOutput: ({ output }) => ({
-        type: "text",
-        value: formatUrlSummaryOutput(output),
-      }),
+      format: formatUrlSummaryOutput,
     }),
   };
 }

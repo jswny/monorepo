@@ -31,7 +31,6 @@
     "@earendil-works/pi-durable": "1.6.1",
     "@earendil-works/pi-schema": "1.6.1",
     "agents": "^0.34.0",
-    "ai": "7.0.48",
     "discord-api-types": "0.38.52",
     "discord-interactions": "4.4.0",
     "liquidjs": "10.28.0",
