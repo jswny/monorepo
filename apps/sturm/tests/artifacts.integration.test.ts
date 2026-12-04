@@ -48,6 +48,7 @@ describe("conversation files", () => {
       });
       const incoming = storedArtifactSchema.parse(upload.artifacts?.[0]);
       expect(upload.attachments?.[0]).toMatchObject({ artifactId: incoming.id, url: "" });
+      expect(await freezeDiscordRequestAttachments(files, upload)).toEqual(upload);
 
       const jpeg = await env.IMAGES.input(new Blob([PNG_BYTES]).stream()).output({
         format: "image/jpeg",
@@ -414,7 +415,7 @@ describe("conversation files", () => {
         await state.storage.put(`artifacts:catalog:${generation}:${hashSnapshot.id}`, hashSnapshot);
 
         expect(env.DISCORD_TOKEN).toBeFalsy();
-        for (const artifactId of [artifact.id, hashSnapshot.id, legacy.id]) {
+        for (const artifactId of [artifact.id, hashSnapshot.id]) {
           expect(
             await executeTool(tools, "createGuildEmojiFromArtifact", {
               artifactId,
@@ -426,12 +427,15 @@ describe("conversation files", () => {
             error: "Discord emoji upload failed: DISCORD_TOKEN is not configured.",
           });
         }
-        expect(
-          await executeTool(tools, "createGuildEmojiFromArtifact", {
-            artifactId: legacy.artifactKey,
-            name: "unavailable",
-          }),
-        ).toMatchObject({ ok: false, error: expect.stringContaining("not available") });
+        for (const artifactId of [legacy.id, legacy.artifactKey]) {
+          expect(
+            await executeTool(tools, "createGuildEmojiFromArtifact", {
+              artifactId,
+              name: "unavailable",
+            }),
+          ).toMatchObject({ ok: false, error: expect.stringContaining("not available") });
+        }
+        expect(await files.open(legacy)).toBeUndefined();
         await deliveries.completeDelivery(record, "delivered");
         return {
           id: artifact.id,

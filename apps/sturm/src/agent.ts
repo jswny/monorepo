@@ -1047,8 +1047,6 @@ export class DiscordChannelAgent extends Agent<Env> {
     turn: DiscordChatRequest,
     artifactId: string,
   ): Promise<StoredResponseArtifact | undefined> {
-    // Read the delivery on every call so tools can consume artifacts persisted
-    // earlier in this turn, including after Pi reconstructs tools on recovery.
     const record = await this.discordDeliveries.getDelivery(turn.correlationId);
 
     if (
@@ -1059,25 +1057,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       return undefined;
     }
 
-    const artifact = await this.files.find(artifactId);
-    if (artifact) {
-      return artifact;
-    }
-
-    // The catalog owns new artifacts. Read deployed records from before it existed.
-    const matchesLegacy = (item: StoredResponseArtifact) =>
-      item.id === artifactId && this.files.isLegacy(item);
-    const currentArtifact =
-      record.artifacts?.find(matchesLegacy) ?? record.request.artifacts?.find(matchesLegacy);
-    if (currentArtifact) {
-      return currentArtifact;
-    }
-    for await (const item of this.turns.recordedArtifacts(turn)) {
-      if (matchesLegacy(item)) {
-        return item;
-      }
-    }
-    return undefined;
+    return this.files.find(artifactId);
   }
 
   private createScheduledTaskController(turn: DiscordChatRequest) {

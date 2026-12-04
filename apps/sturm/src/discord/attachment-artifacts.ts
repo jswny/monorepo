@@ -1,4 +1,3 @@
-import { sanitizeArtifactFilename } from "../artifacts";
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import { readResponseBytesWithLimit, readResponseTextWithLimit } from "../http";
 import { getErrorMessage, logWarn } from "../logging";
@@ -44,15 +43,8 @@ async function freezeDiscordRequestAttachment(
   attachment: DiscordRequestAttachment;
   artifact?: StoredResponseArtifact<"discord_attachment">;
 }> {
-  if (attachment.artifactKey && attachment.sha256) {
-    const artifactId =
-      attachment.artifactId ?? createDiscordAttachmentArtifactId(request, attachment);
-    const updatedAttachment = { ...attachment, artifactId };
-
-    return {
-      attachment: updatedAttachment,
-      artifact: createStoredDiscordAttachmentArtifact(request, updatedAttachment),
-    };
+  if (attachment.artifactId) {
+    return { attachment };
   }
 
   if (attachment.sizeBytes > DISCORD_ATTACHMENT_MAX_BYTES) {
@@ -96,8 +88,6 @@ async function freezeDiscordRequestAttachment(
       return { attachment };
     }
 
-    const storedAt = new Date().toISOString();
-
     const mimeType =
       normalizeMimeType(fetched.mimeType) ??
       normalizeMimeType(attachment.mimeType) ??
@@ -127,8 +117,6 @@ async function freezeDiscordRequestAttachment(
         ...attachment,
         artifactId: artifact.id,
         url: sourceUrl,
-        sha256: artifact.sha256,
-        storedAt,
         mimeType: artifact.mimeType,
         sizeBytes: artifact.sizeBytes,
       },
@@ -145,43 +133,6 @@ async function freezeDiscordRequestAttachment(
 
     return { attachment };
   }
-}
-
-function createDiscordAttachmentArtifactId(
-  request: DiscordChatRequest,
-  attachment: DiscordRequestAttachment,
-) {
-  return `turn:${request.correlationId}:attachment:${attachment.id}`;
-}
-
-function createStoredDiscordAttachmentArtifact(
-  request: DiscordChatRequest,
-  attachment: DiscordRequestAttachment,
-): StoredResponseArtifact<"discord_attachment"> | undefined {
-  if (!attachment.artifactId || !attachment.artifactKey || !attachment.sha256) {
-    return undefined;
-  }
-
-  return {
-    id: attachment.artifactId,
-    source: "discord_attachment",
-    filename: sanitizeArtifactFilename(attachment.filename, "attachment.bin"),
-    mimeType: normalizeMimeType(attachment.mimeType) ?? "application/octet-stream",
-    artifactKey: attachment.artifactKey,
-    sizeBytes: attachment.sizeBytes,
-    sha256: attachment.sha256,
-    description: `Discord attachment from turn ${request.correlationId}: ${attachment.filename}`,
-    metadata: {
-      guildId: request.guildId,
-      channelId: request.channelId,
-      correlationId: request.correlationId,
-      discordInteractionId: request.discordInteractionId,
-      discordAttachmentId: attachment.id,
-      sourceUrl: attachment.url,
-      width: attachment.width,
-      height: attachment.height,
-    },
-  };
 }
 
 async function fetchAttachmentBytes(attachment: DiscordRequestAttachment): Promise<

@@ -53,7 +53,7 @@ type StoredResponseArtifactBase = {
   mimeType: string;
   artifactKey: string;
   sha256: string;
-  sizeBytes?: number;
+  sizeBytes: number;
   description?: string;
   visualSummary?: string;
 };
@@ -105,7 +105,7 @@ export class ArtifactFiles {
   save<Input extends StoreArtifactInput>(
     input: Input,
     options?: { generation?: number; signal?: AbortSignal },
-  ): Promise<StoredResponseArtifact<Input["source"]> & { sizeBytes: number }>;
+  ): Promise<StoredResponseArtifact<Input["source"]>>;
   async save(
     input: StoreArtifactInput,
     options: { generation?: number; signal?: AbortSignal } = {},
@@ -229,10 +229,6 @@ export class ArtifactFiles {
     return (await this.storage.list({ prefix: RETIRED_PREFIX, limit: 1 })).size > 0;
   }
 
-  isLegacy(artifact: StoredResponseArtifact) {
-    return !artifact.artifactKey.startsWith(MANAGED_OBJECTS);
-  }
-
   async snapshot(
     inputPath: string,
     { signal, queued }: { signal?: AbortSignal; queued?: ReadonlyArray<StoredResponseArtifact> },
@@ -321,7 +317,7 @@ export class ArtifactFiles {
     if (!(await this.canRead(artifact.artifactKey))) {
       return undefined;
     }
-    return artifact.sizeBytes ?? (await this.bucket.head(artifact.artifactKey))?.size;
+    return artifact.sizeBytes;
   }
 
   async open(
@@ -337,9 +333,7 @@ export class ArtifactFiles {
   }
 
   private async canRead(key: string) {
-    return (
-      !key.startsWith(MANAGED_OBJECTS) || key.startsWith(this.objectPrefix(await this.generation()))
-    );
+    return key.startsWith(this.objectPrefix(await this.generation()));
   }
 
   private objectPrefix(generation: number) {

@@ -83,7 +83,7 @@ export function formatDiscordResponseText(text: string, artifacts: Array<StoredR
 }
 
 function formatUnstoredDiscordAttachments(request: DiscordChatRequest) {
-  const attachments = request.attachments?.filter((attachment) => !attachment.artifactKey);
+  const attachments = request.attachments?.filter((attachment) => !attachment.artifactId);
 
   if (!attachments?.length) {
     return "";

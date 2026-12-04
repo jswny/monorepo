@@ -108,7 +108,7 @@ function formatDiscordArtifactContext(artifacts: DiscordChatRequest["artifacts"]
 }
 
 function formatUnstoredDiscordAttachmentContext(attachments: DiscordChatRequest["attachments"]) {
-  const unstored = attachments?.filter((attachment) => !attachment.artifactKey);
+  const unstored = attachments?.filter((attachment) => !attachment.artifactId);
 
   if (!unstored?.length) {
     return "";

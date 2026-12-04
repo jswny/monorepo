@@ -12,12 +12,10 @@ import {
   hook,
   hookTask,
   LiveDoc,
-  ResetEntry,
   ROOT_CONVERSATION_ID,
   ToolTask,
 } from "@earendil-works/pi-durable";
 import type {
-  Cursor,
   EntryRecord,
   HookApi,
   Task,
@@ -45,13 +43,7 @@ import type { ArtifactFiles } from "./artifacts";
 import { getArtifactImagePart, getCurrentTurnImageParts } from "./discord/current-turn-images";
 import type { DiscordProgressEvent, DiscordProgressReporter } from "./discord/progress";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
-import {
-  discordHistoryMessage,
-  getDiscordArtifactsFromAssistantMessage,
-  getDiscordMessageText,
-  getDiscordTurnFromUserMessage,
-  storedArtifactSchema,
-} from "./discord/turn";
+import { getDiscordMessageText, storedArtifactSchema } from "./discord/turn";
 import type { DiscordChatRequest } from "./discord/types";
 import { createGuildMemoryReflectionTask } from "./guild-memory-reflection-runner";
 import type { GuildMemoryReflectionTaskInput } from "./guild-memory-reflection-runner";
@@ -74,7 +66,7 @@ const TURN_ENTRY = "sturm.discord";
 const HISTORY_ENTRY = "sturm.history";
 const MAX_VISUAL_TOOL_BYTES = 1024 * 1024;
 const toolArtifactDetails = z.object({ artifact: storedArtifactSchema });
-const turnEntryData = z.object({ correlationId: z.string(), message: z.unknown().optional() });
+const turnEntryData = z.object({ correlationId: z.string() });
 const channelContextReflectionReceipt = defineReflectionReceipt(
   "sturm.channel-context-reflection-receipt",
 );
@@ -392,10 +384,7 @@ export class PiTurns {
       whenBusy: "followUp",
       entry: {
         kind: TURN_ENTRY,
-        data: toJson({
-          correlationId: request.correlationId,
-          message: request.artifacts?.length ? message : undefined,
-        }),
+        data: { correlationId: request.correlationId },
       },
     });
   }
@@ -446,46 +435,6 @@ export class PiTurns {
 
   async history() {
     return this.harness.messages();
-  }
-
-  async *recordedArtifacts(turn: DiscordChatRequest) {
-    const conversation = await (await this.harness.pi()).conversation(ROOT_CONVERSATION_ID, BG);
-    if (!conversation) {
-      return;
-    }
-    let cursor: Cursor | undefined;
-    do {
-      // Compaction reduces the active prompt. Artifact lookup follows the stored
-      // transcript up to the last explicit reset.
-      const { items, next } = await conversation.entries({}, 32, cursor, BG);
-      for (const entry of items) {
-        if (ResetEntry.is(entry)) {
-          return;
-        }
-        const data =
-          entry.kind === HISTORY_ENTRY
-            ? entry.data
-            : entry.kind === TURN_ENTRY
-              ? turnEntryData.safeParse(entry.data).data?.message
-              : undefined;
-        const message = discordHistoryMessage.safeParse(data).data;
-        if (!message) {
-          continue;
-        }
-        const sourceTurn = getDiscordTurnFromUserMessage(message);
-        if (
-          sourceTurn &&
-          (sourceTurn.guildId !== turn.guildId || sourceTurn.channelId !== turn.channelId)
-        ) {
-          continue;
-        }
-        yield* (
-          (sourceTurn ? sourceTurn.artifacts : getDiscordArtifactsFromAssistantMessage(message)) ??
-          []
-        );
-      }
-      cursor = next;
-    } while (cursor);
   }
 
   async updateHistory(message: UIMessage) {

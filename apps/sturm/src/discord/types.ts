@@ -128,9 +128,6 @@ export type DiscordAppContext = {
 export type DiscordRequestAttachment = {
   id: string;
   artifactId?: string;
-  artifactKey?: string;
-  sha256?: string;
-  storedAt?: string;
   filename: string;
   mimeType?: string;
   sizeBytes: number;

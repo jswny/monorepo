@@ -292,8 +292,8 @@ export class DiscordDeliveryStore {
       if (attachments.length >= MAX_DISCORD_RESPONSE_ARTIFACTS) {
         throw new AttachmentSelectionError("This reply has reached its attachment count limit.");
       }
-      const size = attachments.reduce((sum, selected) => sum + (selected.sizeBytes ?? 0), 0);
-      if (size + (artifact.sizeBytes ?? 0) > MAX_DISCORD_RESPONSE_ARTIFACT_BYTES) {
+      const size = attachments.reduce((sum, selected) => sum + selected.sizeBytes, 0);
+      if (size + artifact.sizeBytes > MAX_DISCORD_RESPONSE_ARTIFACT_BYTES) {
         throw new AttachmentSelectionError(
           "This reply would exceed its total attachment size limit.",
         );

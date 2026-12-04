@@ -42,7 +42,6 @@ const userMessageMetadata = z.object({
   user: z.unknown().optional(),
   userPermissions: z.unknown().optional(),
 });
-const assistantMessageMetadata = userMessageMetadata.pick({ source: true, artifacts: true });
 
 export type DiscordSessionMemory = {
   getPathLength(): Promise<number>;
@@ -209,23 +208,6 @@ export function getAssistantStepCount(message: UIMessage) {
   return message.parts.filter((part) => part.type === "step-start").length;
 }
 
-export function getDiscordArtifactsFromAssistantMessage(
-  message: UIMessage,
-): Array<StoredResponseArtifact> | undefined {
-  if (message.role !== "assistant") {
-    return undefined;
-  }
-
-  const parsed = assistantMessageMetadata.safeParse(message.metadata);
-  const metadata = parsed.data;
-
-  if (metadata?.source !== "discord") {
-    return undefined;
-  }
-
-  return getStoredArtifactMetadata(metadata.artifacts);
-}
-
 export function withAssistantText(
   message: UIMessage,
   text: string,
@@ -344,7 +326,7 @@ const artifactFields = {
   mimeType: z.string(),
   artifactKey: z.string(),
   sha256: z.string(),
-  sizeBytes: z.number().nonnegative().optional(),
+  sizeBytes: z.number().nonnegative(),
   description: z.string().optional(),
   visualSummary: z.string().optional(),
 };
