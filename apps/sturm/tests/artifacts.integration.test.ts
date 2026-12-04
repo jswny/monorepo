@@ -1,11 +1,23 @@
 import { z } from "zod";
-import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+import {
+  env,
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { asSchema } from "ai";
 import type { ToolExecuteFunction, ToolSet } from "ai";
 import { PermissionFlagsBits } from "discord-api-types/v10";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { CompactionEntry, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import {
+  CompactionEntry,
+  CompactionTask,
+  Harness,
+  hook,
+  ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-durable";
+import type { Registry, RegistryReader } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { DiscordChannelAgent } from "../src/agent";
 import { ArtifactFiles, base64ToBytes, bytesToBase64, hashSha256 } from "../src/artifacts";
@@ -119,6 +131,107 @@ describe("conversation files", () => {
       );
       await deliveries.completeDelivery(record, "delivered");
     });
+  });
+
+  it("automatically sweeps an accepted compaction and retries an R2 failure after eviction", async () => {
+    const turn = createTurn();
+    const open = Harness.open;
+    const summary = vi
+      .spyOn(Harness, "open")
+      .mockImplementationOnce((storage, options, context) => {
+        const registry = options.registry;
+        if (!isMutableRegistry(registry)) {
+          throw new Error("Expected Sturm's mutable Pi registry");
+        }
+        registry.install({
+          name: "test-compaction-summary",
+          hooks: [
+            hook(CompactionTask, {
+              beforeCompact: () => ({ kind: "summary", summary: "Earlier conversation." }),
+            }),
+          ],
+        });
+        return open(storage, options, context);
+      });
+    const clock = vi.spyOn(Date, "now");
+    try {
+      const agent = await getChannelAgent(turn);
+      let deleteAttempts = 0;
+      const { dropped, retained, alarmTime } = await runInDurableObject(agent, async (instance) => {
+        const files = instance["files"];
+        const input = {
+          source: "browser_screenshot",
+          filename: "screenshot.png",
+          bytes: PNG_BYTES,
+          mimeType: "image/png",
+          metadata: { correlationId: turn.correlationId },
+        } as const;
+        const dropped = await files.save(input);
+        const retained = await files.save(input);
+        await instance["turns"].harness.root();
+        const pi = await instance["turns"].harness.pi();
+        const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+        if (!conversation) {
+          throw new Error("Missing root conversation");
+        }
+        await conversation.configure({ compaction: { keepRecentTokens: 1 } }, BACKGROUND_CONTEXT);
+        await pi.commit(async (tx) => {
+          for (const item of [dropped, retained]) {
+            await tx.appendEntry(ROOT_CONVERSATION_ID, {
+              kind: "test.screenshot",
+              model: [{ role: "user", content: `Screenshot ${item.id}`, timestamp: Date.now() }],
+            });
+          }
+        }, BACKGROUND_CONTEXT);
+
+        const task = await conversation.compact(undefined, BACKGROUND_CONTEXT);
+        const { outcome } = (await pi.waitForTask(task, BACKGROUND_CONTEXT)).state;
+        if (outcome.status !== "completed" || outcome.result.submissionId === undefined) {
+          throw new Error("Manual compaction did not submit its summary");
+        }
+        const submission = await pi.submission(outcome.result.submissionId, BACKGROUND_CONTEXT);
+        expect(await submission?.wait(BACKGROUND_CONTEXT)).toMatchObject({ status: "done" });
+        expect((await conversation.context(BACKGROUND_CONTEXT)).head?.kind).toBe(
+          CompactionEntry.kind,
+        );
+
+        files["bucket"] = new Proxy(files["bucket"], {
+          get(_target, property) {
+            if (property === "delete") {
+              return async () => {
+                deleteAttempts++;
+                throw new Error("Injected R2 deletion failure after compaction");
+              };
+            }
+          },
+        });
+        return { dropped, retained, alarmTime: await getArtifactCleanupTime(instance) };
+      });
+      expect(summary).toHaveBeenCalledOnce();
+      expect(await env.ARTIFACTS_BUCKET.head(dropped.artifactKey)).not.toBeNull();
+      clock.mockReturnValue(alarmTime);
+      expect(await runDurableObjectAlarm(agent)).toBe(true);
+      expect(deleteAttempts).toBe(1);
+      expect(await env.ARTIFACTS_BUCKET.head(dropped.artifactKey)).not.toBeNull();
+      const retryTime = await runInDurableObject(agent, getArtifactCleanupTime);
+      expect(retryTime).toBeGreaterThan(alarmTime);
+
+      await evictDurableObject(agent);
+      clock.mockReturnValue(retryTime);
+      expect(await runDurableObjectAlarm(agent)).toBe(true);
+      expect(await env.ARTIFACTS_BUCKET.head(dropped.artifactKey)).toBeNull();
+      expect(await env.ARTIFACTS_BUCKET.head(retained.artifactKey)).not.toBeNull();
+      await runInDurableObject(agent, async (instance) => {
+        expect(await instance["files"].find(dropped.id)).toBeUndefined();
+        expect(await instance["files"].find(retained.id)).toEqual(retained);
+        expect(await instance.listSchedules({ type: "scheduled" })).not.toContainEqual(
+          expect.objectContaining({ callback: "cleanupRetiredArtifacts" }),
+        );
+      });
+    } finally {
+      clock.mockRestore();
+      summary.mockRestore();
+    }
   });
 
   it("sends exact multipart bytes from both sources and retries the same Discord reply", async () => {
@@ -589,6 +702,25 @@ function createTurn() {
     userPermissions: PermissionFlagsBits.CreateGuildExpressions.toString(),
     text: "Create a reaction image",
   } satisfies DiscordChatRequest;
+}
+
+async function getArtifactCleanupTime(instance: DiscordChannelAgent) {
+  const cleanup = (await instance.listSchedules({ type: "scheduled" })).find(
+    (schedule) => schedule.callback === "cleanupRetiredArtifacts",
+  );
+  if (!cleanup) {
+    throw new Error("Artifact cleanup alarm missing");
+  }
+  return cleanup.time * 1000;
+}
+
+function isMutableRegistry(registry: RegistryReader): registry is Registry {
+  return (
+    "install" in registry &&
+    typeof registry.install === "function" &&
+    "uninstall" in registry &&
+    typeof registry.uninstall === "function"
+  );
 }
 
 async function getChannelAgent(turn: ReturnType<typeof createTurn>) {
