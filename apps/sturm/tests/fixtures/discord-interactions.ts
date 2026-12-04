@@ -1,3 +1,5 @@
+export const DISCORD_FIXTURE_BOT_TOKEN = "test-bot-token";
+
 // RFC 8032 test vector 1. This key pair is public fixture data.
 export const DISCORD_FIXTURE_PUBLIC_KEY =
   "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";

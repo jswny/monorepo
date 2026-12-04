@@ -15,15 +15,32 @@ export const InteractionResponseType = {
   Pong: 1,
   ChannelMessageWithSource: 4,
   DeferredChannelMessageWithSource: 5,
+  UpdateMessage: 7,
 } as const;
 
 export const InteractionType = {
   Ping: 1,
   ApplicationCommand: 2,
+  MessageComponent: 3,
 } as const;
 
 export const MessageFlags = {
   Ephemeral: 64,
+  IsComponentsV2: 32_768,
+} as const;
+
+export const ComponentType = {
+  ActionRow: 1,
+  Button: 2,
+  StringSelect: 3,
+  TextDisplay: 10,
+} as const;
+
+export const ButtonStyle = {
+  Primary: 1,
+  Secondary: 2,
+  Success: 3,
+  Danger: 4,
 } as const;
 
 export const ChannelType = {
