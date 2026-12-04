@@ -1,6 +1,7 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vite-plus";
+import { DISCORD_FIXTURE_PUBLIC_KEY } from "./tests/fixtures/discord-interactions";
 
 const runDebugAiIntegration = process.env.STURM_RUN_DEBUG_AI_INTEGRATION === "true";
 const runPromptReplay = process.env.STURM_RUN_PROMPT_REPLAY === "true";
@@ -28,7 +29,7 @@ export default defineConfig({
         bindings: {
           // The default and opt-in suites simulate Discord and use no provider API keys.
           DISCORD_APPLICATION_ID: "",
-          DISCORD_PUBLIC_KEY: "",
+          DISCORD_PUBLIC_KEY: DISCORD_FIXTURE_PUBLIC_KEY,
           DISCORD_TOKEN: "",
           EXA_API_KEY: "",
           CONSENSUS_API_KEY: "",
