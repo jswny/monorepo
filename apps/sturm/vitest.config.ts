@@ -74,7 +74,12 @@ export default defineConfig({
               extends: true as const,
               // Only the signed Discord tests intercept every outbound request.
               plugins: [workers(DISCORD_FIXTURE_BOT_TOKEN)],
-              test: { name: "sturm-discord", include: [discordTests] },
+              test: {
+                name: "sturm-discord",
+                include: [discordTests],
+                // Run the two Workers pools in separate groups to avoid runner disconnects in CI.
+                sequence: { groupOrder: 1 },
+              },
             },
           ]),
     ],
