@@ -75,13 +75,16 @@ it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", 
     return ai;
   });
 
-  const edits: Array<unknown> = [];
+  const edits: Array<{ contentType: string | null; body: unknown }> = [];
   const unexpectedRequests: Array<string> = [];
   network.use(
     http.patch(
       `https://discord.com/api/v10/webhooks/${applicationId}/${token}/messages/@original`,
       async ({ request }) => {
-        edits.push(await request.json());
+        edits.push({
+          contentType: request.headers.get("content-type"),
+          body: await request.json(),
+        });
         return new HttpResponse(null, { status: 204 });
       },
     ),
@@ -141,6 +144,11 @@ it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", 
   expect(receivedPrompts).toEqual([
     expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(prompt) })]),
   ]);
-  expect(edits).toEqual([expect.objectContaining({ content: reply })]);
+  expect(edits).toEqual([
+    {
+      contentType: "application/json",
+      body: expect.objectContaining({ content: reply, allowed_mentions: { parse: [] } }),
+    },
+  ]);
   expect(unexpectedRequests).toEqual([]);
 });
