@@ -42,10 +42,18 @@ import type {
 } from "./channel-context-reflection";
 import { base64ToBytes } from "./artifacts";
 import type { ArtifactFiles } from "./artifacts";
+import {
+  needsDiscordArtifactSummary,
+  summarizeDiscordArtifacts,
+} from "./discord/artifact-summaries";
 import { getArtifactImagePart, getCurrentTurnImageParts } from "./discord/current-turn-images";
 import type { DiscordProgressEvent, DiscordProgressReporter } from "./discord/progress";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
-import { getDiscordMessageText, storedArtifactSchema } from "./discord/turn";
+import {
+  createDiscordUserMessage,
+  getDiscordMessageText,
+  storedArtifactSchema,
+} from "./discord/turn";
 import type { DiscordChatRequest } from "./discord/types";
 import { createGuildMemoryReflectionTask } from "./guild-memory-reflection-runner";
 import type { GuildMemoryReflectionTaskInput } from "./guild-memory-reflection-runner";
@@ -70,14 +78,16 @@ const MAX_VISUAL_TOOL_BYTES = 1024 * 1024;
 const toolArtifactDetails = z.object({ artifact: storedArtifactSchema });
 const failedToolDetails = z.object({ operationFailed: z.literal(true) });
 const turnEntryData = z.object({ correlationId: z.string() });
-const channelContextReflectionReceipt = defineReflectionReceipt(
+const channelContextReflectionReceipt = defineBackgroundTaskReceipt(
   "sturm.channel-context-reflection-receipt",
 );
-const guildMemoryReflectionReceipt = defineReflectionReceipt(
+const guildMemoryReflectionReceipt = defineBackgroundTaskReceipt(
   "sturm.guild-memory-reflection-receipt",
 );
 
-function defineReflectionReceipt(kind: string) {
+const artifactSummaryReceipt = defineBackgroundTaskReceipt("sturm.artifact-summary-receipt");
+
+function defineBackgroundTaskReceipt(kind: string) {
   return defineDocFamily<{ taskId: TaskId | null }, null>({
     kind,
     version: 1,
@@ -109,6 +119,7 @@ type PiTurnHost = {
   browser: Browser;
   definitions: () => ToolSet;
   prepare: (correlationId: string) => Promise<TurnContext | undefined>;
+  loadArtifactSummaryRequest: (correlationId: string) => Promise<DiscordChatRequest | undefined>;
   progress: (correlationId: string) => Promise<DiscordProgressReporter | undefined>;
   affinity: () => string | undefined;
   deliver: (correlationId: string) => Promise<void>;
@@ -141,6 +152,7 @@ export class PiTurns {
       loadSnapshot: host.loadChannelContextReflectionSnapshot,
       affinity: host.affinity,
     });
+    const artifactSummary = createArtifactSummaryTask(host, ai, chatModelId);
     this.harness = new PiHarness({
       defaults: {
         model: { provider: "cloudflare", id: chatModelId },
@@ -226,7 +238,12 @@ export class PiTurns {
               timeoutMs: BROWSER_EXECUTION_TIMEOUT_MS,
             }),
           ],
-          tasks: [deliver, this.channelContextReflection, this.guildMemoryReflection],
+          tasks: [
+            deliver,
+            artifactSummary,
+            this.channelContextReflection,
+            this.guildMemoryReflection,
+          ],
           hooks: [
             hook(CompactionTask, {
               beforeCompact: async () => {
@@ -263,6 +280,18 @@ export class PiTurns {
                 const turn = await this.prepare(id);
                 if (!turn) {
                   throw new Error("Sturm turn is missing its Discord delivery context.");
+                }
+                if (turns === 0 && needsDiscordArtifactSummary(turn.request)) {
+                  try {
+                    await this.enqueueBackgroundTask(artifactSummaryReceipt, artifactSummary, {
+                      correlationId: id,
+                    });
+                  } catch (error) {
+                    logWarn("Discord image summary could not be queued", {
+                      correlationId: id,
+                      error: getErrorMessage(error),
+                    });
+                  }
                 }
                 request = turn.request;
                 turn.progress?.report({
@@ -335,7 +364,7 @@ export class PiTurns {
   }
 
   enqueueChannelContextReflection(input: ChannelContextReflectionInput) {
-    return this.enqueueReflection(
+    return this.enqueueBackgroundTask(
       channelContextReflectionReceipt,
       this.channelContextReflection,
       input,
@@ -343,7 +372,11 @@ export class PiTurns {
   }
 
   enqueueGuildMemoryReflection(input: GuildMemoryReflectionTaskInput) {
-    return this.enqueueReflection(guildMemoryReflectionReceipt, this.guildMemoryReflection, input);
+    return this.enqueueBackgroundTask(
+      guildMemoryReflectionReceipt,
+      this.guildMemoryReflection,
+      input,
+    );
   }
 
   inspectChannelContextReflection(correlationId: string) {
@@ -354,11 +387,15 @@ export class PiTurns {
     return this.inspectReflection(guildMemoryReflectionReceipt, correlationId);
   }
 
-  private async enqueueReflection<
+  private async enqueueBackgroundTask<
     I extends { correlationId: string },
     S extends { phase: string },
     H extends object,
-  >(receiptToken: ReturnType<typeof defineReflectionReceipt>, task: Task<I, S, null, H>, input: I) {
+  >(
+    receiptToken: ReturnType<typeof defineBackgroundTaskReceipt>,
+    task: Task<I, S, null, H>,
+    input: I,
+  ) {
     const pi = await this.harness.pi();
     await pi.commit(async (tx) => {
       const receipt = await tx.doc(receiptToken, input.correlationId, null);
@@ -373,7 +410,7 @@ export class PiTurns {
   }
 
   private async inspectReflection(
-    receiptToken: ReturnType<typeof defineReflectionReceipt>,
+    receiptToken: ReturnType<typeof defineBackgroundTaskReceipt>,
     correlationId: string,
   ) {
     const pi = await this.harness.pi();
@@ -731,6 +768,70 @@ function getToolArtifact(details: unknown) {
 }
 
 // Expected operational failures are often returned to the model as data.
+function createArtifactSummaryTask(
+  host: PiTurnHost,
+  ai: ReturnType<typeof createSturmPiAI>,
+  modelId: string,
+) {
+  const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+  return defineTask<{ correlationId: string }, { phase: "summarize" }, null>({
+    name: "sturm.artifact-summary",
+    version: 1,
+    initial: () => ({ phase: "summarize" }),
+    abort: (_task, runtime, context) =>
+      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+    phases: {
+      summarize: async (task, runtime, context) => {
+        const { correlationId } = task.input;
+        const request = await host.loadArtifactSummaryRequest(correlationId);
+        const summarized = request
+          ? await summarizeDiscordArtifacts(
+              { ai, model: ai(modelId), sessionAffinity: host.affinity(), signal: runtime.signal },
+              host.files,
+              request,
+              async (id, summarize) => {
+                const prior = await runtime.memo<string | null>(id, context);
+                return prior === undefined ? runtime.memo(id, await summarize(), context) : prior;
+              },
+            )
+          : undefined;
+
+        if (!summarized || !(await host.loadArtifactSummaryRequest(correlationId))) {
+          await runtime.commit(() => completed, context);
+          return;
+        }
+
+        const message = createDiscordUserMessage(summarized);
+        await runtime.commit(async (tx) => {
+          const submission = await tx.submissionByRequest(runtime.conversationId, correlationId);
+          const head = await tx.latestHeadMarker(runtime.conversationId);
+          const id = submission?.entry;
+          if (id === undefined || (head && id < head.head)) {
+            return completed;
+          }
+
+          const entry = await tx.entry(id);
+          const old = entry?.model?.find((item) => item.role === "user");
+          if (entry && old) {
+            await tx.appendEntry(runtime.conversationId, {
+              kind: HISTORY_ENTRY,
+              data: toJson(message),
+              edits: [
+                {
+                  target: entry.id,
+                  action: "replace",
+                  messages: [{ ...old, content: getDiscordMessageText(message) }],
+                },
+              ],
+            });
+          }
+          return completed;
+        }, context);
+      },
+    },
+  });
+}
+
 function isToolFailureOutput(output: unknown) {
   if (!output || typeof output !== "object" || Array.isArray(output)) {
     return false;

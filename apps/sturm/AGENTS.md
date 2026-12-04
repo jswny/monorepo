@@ -40,7 +40,7 @@
 - Record Discord write intent durably before executing. After interruption, report an uncertain outcome when a receipt is missing. Deduplicate the same action within a turn even if the model gives it a fresh tool call ID.
 - Put general behavior in the base prompt, tool-specific guidance in descriptions, and input enforcement in Zod schemas and runtime authorization. Keep outputs compact, with enough detail to tell the model which action took effect. Keep research retrieval separate from web search and surface provider rate limits.
 - Keep frozen originals and selected workspace versions in R2. Give each snapshot its own immutable object, scoped with its catalog entry to the channel and reset generation. After an accepted Pi compaction, resolve only references carried in the summary or retained turns. Reclaim unreferenced snapshots after active turns and Discord delivery drain. Let Pi record native visual outputs. Queue an existing artifact directly and freeze a workspace file when selected. Use workspace copies for editable files. Reset retires the catalog immediately and retries deletion of the retired R2 objects.
-- Run supported artifact summaries alongside the reply and wait for them within the reply's time budget. Let the reply proceed when summarization fails.
+- Run supported attachment summaries as optional Pi background work. Enrich retained transcript entries with completed summaries and let Discord delivery proceed independently.
 
 ## Operations and verification
 

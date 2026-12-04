@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { Harness } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -11,8 +12,14 @@ import {
 } from "../src/discord/delivery-fiber";
 import { executeDiscordToolWrite } from "../src/discord/tool-writes";
 import { DiscordRestDispatcher } from "../src/discord/rest-dispatcher";
+import { createSturmPiAI } from "../src/model";
 import { getGuildMemoryObject } from "../src/memory";
 import { createWorkspaceTools } from "../src/tools/workspace";
+
+vi.mock("../src/model", async (importOriginal) => {
+  const actual = await importOriginal<{ createSturmPiAI: typeof createSturmPiAI }>();
+  return { ...actual, createSturmPiAI: vi.fn(actual.createSturmPiAI) };
+});
 
 type WorkerFetch = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
@@ -190,6 +197,108 @@ describe("debug integration", () => {
         clock.mockRestore();
       }
     });
+  });
+
+  it("delivers the reply while Pi summarizes an attachment and then enriches the transcript", async () => {
+    const correlationId = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);
+    const releaseSummary = Promise.withResolvers<void>();
+    const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>(
+      "../src/model",
+    );
+    const summary = "The attachment shows a single blue square.";
+    const response = {
+      role: "assistant",
+      api: "openai-responses",
+      provider: "cloudflare",
+      model: "test",
+      timestamp: Date.now(),
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    } as const;
+    const completeSummary = vi.fn(async () => {
+      await releaseSummary.promise;
+      return {
+        ...response,
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "toolCall",
+            id: "summary",
+            name: "summarizeImage",
+            arguments: { summary },
+          },
+        ],
+      } satisfies AssistantMessage;
+    });
+    vi.mocked(createSturmPiAI).mockImplementationOnce((bindings) => {
+      const ai = actual.createSturmPiAI(bindings);
+      vi.spyOn(ai, "completeSimple").mockImplementation(completeSummary);
+      return ai;
+    });
+    const open = Harness.open;
+    const harness = vi
+      .spyOn(Harness, "open")
+      .mockImplementationOnce((storage, options, context) => {
+        const models = typeof options.models === "function" ? options.models() : options.models;
+        vi.spyOn(models, "streamSimple").mockImplementation(() => {
+          const stream = createAssistantMessageEventStream();
+          stream.end({
+            ...response,
+            stopReason: "stop",
+            content: [{ type: "text", text: "I see the image." }],
+          });
+          return stream;
+        });
+        return open(storage, options, context);
+      });
+
+    try {
+      await runInDurableObject(agent, async (instance, state) => {
+        const artifact = await instance["files"].save({
+          source: "discord_attachment",
+          filename: "square.png",
+          mimeType: "image/png",
+          bytes: Uint8Array.of(1, 2, 3),
+          metadata: {
+            correlationId,
+            discordAttachmentId: "synthetic-attachment",
+            sourceUrl: "https://example.invalid/square.png",
+          },
+        });
+        const input = debugChat(correlationId);
+        const deliveries = new DiscordDeliveryStore(state.storage);
+        const { record } = await deliveries.create({
+          ...input,
+          request: { ...input.request, artifacts: [artifact] },
+        });
+        if (record?.type !== "chat") {
+          throw new Error("Missing attachment summary fixture");
+        }
+        await instance["submitDiscordChatDelivery"](record);
+        try {
+          await expect.poll(() => completeSummary.mock.calls.length).toBe(1);
+          await expect
+            .poll(async () => (await deliveries.getDelivery(correlationId))?.status)
+            .toBe("delivered");
+          const history = () => instance["turns"].history();
+          expect(JSON.stringify(await history())).not.toContain(summary);
+          releaseSummary.resolve();
+          await expect.poll(async () => JSON.stringify(await history())).toContain(summary);
+          expect(completeSummary).toHaveBeenCalledOnce();
+        } finally {
+          releaseSummary.resolve();
+        }
+      });
+    } finally {
+      harness.mockRestore();
+    }
   });
 
   it("reports native Pi tool progress without waiting for Discord and drains edits before the reply", async () => {

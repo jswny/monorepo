@@ -1,6 +1,4 @@
-import { createOpenAI } from "@ai-sdk/openai";
 import { createAI } from "agents/models/pi-ai";
-import { createGatewayProvider } from "workers-ai-provider/gateway";
 
 export const IMAGE_GENERATION_MODEL = "google/nano-banana-2";
 export const IMAGE_GENERATION_TIMEOUT_MS = 180_000;
@@ -55,50 +53,12 @@ type ChatAiGatewayMetadata = Record<string, string>;
 
 export const COMPACTION_TOKEN_THRESHOLD = 200_000;
 export const COMPACTION_TAIL_TOKEN_BUDGET = 64_000;
-type OpenAIProviderOptions = {
-  readonly openai: {
-    readonly reasoningEffort: "low" | "medium";
-    readonly textVerbosity: "low";
-    readonly store: false;
-  };
-};
-
-export const ARTIFACT_SUMMARY_PROVIDER_OPTIONS = {
-  openai: {
-    reasoningEffort: "low",
-    textVerbosity: "low",
-    store: false,
-  },
-} as const satisfies OpenAIProviderOptions;
-
-export type ModelProviderOptions = OpenAIProviderOptions;
-
 export function createSturmPiAI(env: Pick<Env, "AI">) {
   return createAI({
     binding: env.AI,
     id: CHAT_AI_GATEWAY_ID,
     requestTimeoutMs: REPLY_CHAT_BASE_TIMEOUT_MS,
   });
-}
-
-export function createChatModel(
-  env: Pick<Env, "AI" | "STURM_CHAT_MODEL">,
-  flow: ChatAiGatewayFlow,
-  correlation: ChatAiGatewayCorrelation = {},
-  sessionAffinity?: string,
-) {
-  const openai = createGatewayProvider(createOpenAI, {
-    binding: env.AI,
-    gateway: CHAT_AI_GATEWAY_ID,
-    byok: false,
-    extraHeaders: definedHeaders({
-      "cf-aig-metadata": JSON.stringify(createChatAiGatewayMetadata(flow, correlation)),
-      "cf-aig-request-timeout": String(REPLY_CHAT_BASE_TIMEOUT_MS),
-      "x-session-affinity": sessionAffinity,
-    }),
-  });
-
-  return openai.responses(env.STURM_CHAT_MODEL.id);
 }
 
 export function createChatAiGatewayMetadata(

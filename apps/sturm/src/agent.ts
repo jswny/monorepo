@@ -15,7 +15,6 @@ import type {
   DiscordComponentPromptInteractionInput,
   StoredComponentPrompt,
 } from "./discord/component-prompts";
-import { summarizeDiscordArtifacts } from "./discord/artifact-summaries";
 import { formatDiscordRuntimeContext } from "./discord/context";
 import { getGuildIdFromDiscordConversationName } from "./discord/conversation";
 import {
@@ -139,7 +138,6 @@ export class DiscordChannelAgent extends Agent<Env> {
   private memoryReflections = new GuildMemoryReflectionStore(this.ctx.storage);
   private channelContext = new ChannelContextStore(this.ctx.storage);
   private progressReporters = new Map<string, DiscordProgressReporter>();
-  private artifactSummaryPromises = new Map<string, Promise<DiscordChatRequest | undefined>>();
   private turnDeliveries = new Map<string, Promise<void>>();
   private nextDiscordAdmission = Promise.resolve();
   private readonly guildMemoryProvider = new GuildMemoryProvider(this.env.GuildMemory, () =>
@@ -153,6 +151,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     browser: this.browser,
     definitions: () => this.createDiscordPiTools({ correlationId: "", text: "" }),
     prepare: (id) => this.preparePiTurn(id),
+    loadArtifactSummaryRequest: (id) => this.loadArtifactSummaryRequest(id),
     progress: (id) => this.getOrCreateProgressReporter(id),
     affinity: () => this.sessionAffinity,
     deliver: (id) => this.observePiTurn(id),
@@ -225,7 +224,6 @@ export class DiscordChannelAgent extends Agent<Env> {
       turn.guildId ? this.guildMemoryProvider.get() : Promise.resolve(null),
       this.createDiscordTurnRuntimeContext(turn),
     ]);
-    this.startArtifactSummaries(turn);
     return {
       prompt: createDiscordSystemPrompt(guildMemory ?? "", runtime.text),
       request: turn,
@@ -254,20 +252,18 @@ export class DiscordChannelAgent extends Agent<Env> {
       return;
     }
     const result = await this.turns.waitForAnswer(id);
-    const updated = await this.applyArtifactSummaries(record);
     const snapshot =
       "error" in result
         ? createFailedDiscordDeliveryFiberSnapshot(
-            updated,
+            record,
             result.error,
             CHAT_RECOVERY_TERMINAL_MESSAGE,
           )
-        : createDiscordDeliveryFiberSnapshot(updated, result);
+        : createDiscordDeliveryFiberSnapshot(record, result);
     try {
-      await this.startDiscordResponseDelivery(updated, snapshot);
+      await this.startDiscordResponseDelivery(record, snapshot);
     } finally {
       this.progressReporters.delete(id);
-      this.artifactSummaryPromises.delete(id);
     }
   }
 
@@ -1046,60 +1042,18 @@ export class DiscordChannelAgent extends Agent<Env> {
     });
   }
 
-  private startArtifactSummaries(turn: DiscordChatRequest) {
-    if (this.artifactSummaryPromises.has(turn.correlationId)) {
-      return;
+  private async loadArtifactSummaryRequest(correlationId: string) {
+    const [record, reset] = await Promise.all([
+      this.discordDeliveries.getDelivery(correlationId),
+      this.discordDeliveries.getResetState(),
+    ]);
+    if (
+      record?.type === "chat" &&
+      !reset.activeResetId &&
+      record.sequence >= (reset.resetSequence ?? 0)
+    ) {
+      return record.request;
     }
-
-    const summaryPromise = (async () => {
-      const record = await this.discordDeliveries.getDelivery(turn.correlationId);
-
-      if (record?.type !== "chat") {
-        return undefined;
-      }
-      const request = record.request;
-
-      const summarizedRequest = await summarizeDiscordArtifacts(
-        this.env,
-        this.files,
-        request,
-        this.sessionAffinity,
-      );
-
-      return summarizedRequest === request ? undefined : summarizedRequest;
-    })().catch((error: unknown) => {
-      logWarn("Discord artifact summaries failed", {
-        agentName: this.name,
-        correlationId: turn.correlationId,
-        discordInteractionId: turn.discordInteractionId,
-        error: getErrorMessage(error),
-      });
-
-      return undefined;
-    });
-
-    this.artifactSummaryPromises.set(turn.correlationId, summaryPromise);
-  }
-
-  private async applyArtifactSummaries(record: Extract<DiscordDeliveryRecord, { type: "chat" }>) {
-    const summaryPromise = this.artifactSummaryPromises.get(record.correlationId);
-
-    if (!summaryPromise) {
-      return record;
-    }
-
-    this.artifactSummaryPromises.delete(record.correlationId);
-    const request = await summaryPromise;
-
-    if (!request) {
-      return record;
-    }
-
-    const nextRecord = { ...record, request };
-    await this.turns.updateHistory(createDiscordUserMessage(request));
-    await this.discordDeliveries.updateChatRequest(record.correlationId, request);
-
-    return nextRecord;
   }
 
   private async resolveDiscordArtifact(
