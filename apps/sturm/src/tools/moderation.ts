@@ -1,5 +1,5 @@
 import { defineDiscordTool } from "./definition";
-import { z } from "zod";
+import { Schema } from "effect";
 import {
   MODERATION_REASON_MAX_CHARS,
   MODERATION_REASON_MIN_CHARS,
@@ -15,53 +15,52 @@ const TEMPORARY_MUTE_DURATION_DESCRIPTION = `Temporary mute duration in seconds,
 const MODERATION_REASON_DESCRIPTION = `Short justification, from ${MODERATION_REASON_MIN_CHARS} to ${MODERATION_REASON_MAX_CHARS} characters`;
 
 const moderationResponseFields = {
-  ok: z.boolean(),
-  guildId: z.string().optional(),
-  callerUserId: z.string().optional(),
-  targetUserId: z.string().optional(),
-  targetDisplayName: z.string().optional(),
-  reason: z.string().optional(),
-  error: z.string().optional(),
+  ok: Schema.Boolean,
+  guildId: Schema.optionalKey(Schema.String),
+  callerUserId: Schema.optionalKey(Schema.String),
+  targetUserId: Schema.optionalKey(Schema.String),
+  targetDisplayName: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
 };
 
-const muteResponseSchema = z.object({
+const muteResponseSchema = Schema.Struct({
   ...moderationResponseFields,
-  ok: moderationResponseFields.ok.describe("Whether the temporary mute succeeded"),
-  action: z.literal("muted"),
-  durationSeconds: z.number().int().optional(),
-  communicationDisabledUntil: z.string().optional(),
+  ok: moderationResponseFields.ok.annotate({ description: "Whether the temporary mute succeeded" }),
+  action: Schema.Literal("muted"),
+  durationSeconds: Schema.optionalKey(Schema.Int),
+  communicationDisabledUntil: Schema.optionalKey(Schema.String),
 });
 
-const unmuteResponseSchema = z.object({
+const unmuteResponseSchema = Schema.Struct({
   ...moderationResponseFields,
-  ok: moderationResponseFields.ok.describe("Whether the unmute succeeded"),
-  action: z.literal("unmuted"),
+  ok: moderationResponseFields.ok.annotate({ description: "Whether the unmute succeeded" }),
+  action: Schema.Literal("unmuted"),
 });
 
-type MuteToolResponse = z.infer<typeof muteResponseSchema>;
+type MuteToolResponse = typeof muteResponseSchema.Type;
 
-type UnmuteToolResponse = z.infer<typeof unmuteResponseSchema>;
+type UnmuteToolResponse = typeof unmuteResponseSchema.Type;
 
 export function createModerationTools(env: ModerationEnv, context: ModerationRequestContext) {
   return {
     muteGuildMember: defineDiscordTool({
       recovery: "receiptedWrite",
       description: `Temporarily mute, also called timeout, a Discord guild member. Requires the /c caller to have Discord's Moderate Members permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it. If the user did not specify a duration, choose an appropriate duration from ${MIN_TEMPORARY_MUTE_SECONDS} to ${MAX_TEMPORARY_MUTE_SECONDS} seconds inclusive (${MAX_TEMPORARY_MUTE_DAYS} days) based on the request and reason.`,
-      input: z.object({
-        targetUserId: z.string().min(1).describe("Discord user ID to mute"),
-        durationSeconds: z
-          .number()
-          .int()
-          .min(MIN_TEMPORARY_MUTE_SECONDS)
-          .max(MAX_TEMPORARY_MUTE_SECONDS)
-          .describe(TEMPORARY_MUTE_DURATION_DESCRIPTION),
-        reason: z
-          .string()
-          .min(MODERATION_REASON_MIN_CHARS)
-          .max(MODERATION_REASON_MAX_CHARS)
-          .describe(MODERATION_REASON_DESCRIPTION),
+      input: Schema.Struct({
+        targetUserId: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description: "Discord user ID to mute",
+        }),
+        durationSeconds: Schema.Int.check(
+          Schema.isGreaterThanOrEqualTo(MIN_TEMPORARY_MUTE_SECONDS),
+          Schema.isLessThanOrEqualTo(MAX_TEMPORARY_MUTE_SECONDS),
+        ).annotate({ description: TEMPORARY_MUTE_DURATION_DESCRIPTION }),
+        reason: Schema.String.check(
+          Schema.isMinLength(MODERATION_REASON_MIN_CHARS),
+          Schema.isMaxLength(MODERATION_REASON_MAX_CHARS),
+        ).annotate({ description: MODERATION_REASON_DESCRIPTION }),
       }),
-      execute: async ({ targetUserId, durationSeconds, reason }) =>
+      execute: ({ targetUserId, durationSeconds, reason }) =>
         muteGuildMember(env, context, targetUserId, durationSeconds, reason),
       format: formatMuteOutput,
     }),
@@ -69,16 +68,16 @@ export function createModerationTools(env: ModerationEnv, context: ModerationReq
       recovery: "receiptedWrite",
       description:
         "Remove an active Discord temporary mute, also called a timeout, from a guild member. This only clears Discord's communication timeout; it does not change roles or channel-specific permission overwrites. Requires the /c caller to have Discord's Moderate Members permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
-      input: z.object({
-        targetUserId: z.string().min(1).describe("Discord user ID to unmute"),
-        reason: z
-          .string()
-          .min(MODERATION_REASON_MIN_CHARS)
-          .max(MODERATION_REASON_MAX_CHARS)
-          .describe(MODERATION_REASON_DESCRIPTION),
+      input: Schema.Struct({
+        targetUserId: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description: "Discord user ID to unmute",
+        }),
+        reason: Schema.String.check(
+          Schema.isMinLength(MODERATION_REASON_MIN_CHARS),
+          Schema.isMaxLength(MODERATION_REASON_MAX_CHARS),
+        ).annotate({ description: MODERATION_REASON_DESCRIPTION }),
       }),
-      execute: async ({ targetUserId, reason }) =>
-        unmuteGuildMember(env, context, targetUserId, reason),
+      execute: ({ targetUserId, reason }) => unmuteGuildMember(env, context, targetUserId, reason),
       format: formatUnmuteOutput,
     }),
   };

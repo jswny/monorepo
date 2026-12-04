@@ -1,3 +1,4 @@
+import { Cause, Effect } from "effect";
 import { PermissionFlagsBits } from "discord-api-types/v10";
 import {
   DiscordApiError,
@@ -57,12 +58,12 @@ export type GuildMemberSearchMatch = {
   bot: boolean;
 };
 
-export async function searchGuildMembers(
+export const searchGuildMembers = Effect.fn("searchGuildMembers")(function* (
   env: NicknameEnv,
   context: NicknameRequestContext,
   query: string,
-  limit = GUILD_MEMBER_SEARCH_DEFAULT_LIMIT,
-): Promise<GuildMemberSearchResult> {
+  limit: number = GUILD_MEMBER_SEARCH_DEFAULT_LIMIT,
+): Effect.fn.Return<GuildMemberSearchResult> {
   const preparedQuery = query.trim();
 
   if (!preparedQuery) {
@@ -83,7 +84,8 @@ export async function searchGuildMembers(
     };
   }
 
-  if (!context.guildId) {
+  const { guildId } = context;
+  if (!guildId) {
     return {
       ok: false,
       query: preparedQuery,
@@ -96,13 +98,8 @@ export async function searchGuildMembers(
     Math.min(limit, GUILD_MEMBER_SEARCH_MAX_LIMIT),
   );
 
-  try {
-    const members = await searchDiscordGuildMembers(
-      env,
-      context.guildId,
-      preparedQuery,
-      preparedLimit,
-    );
+  return yield* Effect.gen(function* (): Effect.fn.Return<GuildMemberSearchResult, Error> {
+    const members = yield* searchDiscordGuildMembers(env, guildId, preparedQuery, preparedLimit);
 
     return {
       ok: true,
@@ -122,24 +119,29 @@ export async function searchGuildMembers(
         };
       }),
     };
-  } catch (error) {
-    logGuildMemberSearchFailure(error, context, preparedQuery);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        const error = Cause.squash(cause);
+        logGuildMemberSearchFailure(error, context, preparedQuery);
 
-    return {
-      ok: false,
-      guildId: context.guildId,
-      query: preparedQuery,
-      error: formatGuildMemberSearchError(error),
-    };
-  }
-}
+        return {
+          ok: false,
+          guildId: context.guildId,
+          query: preparedQuery,
+          error: formatGuildMemberSearchError(error),
+        };
+      }),
+    ),
+  );
+});
 
-export async function setNicknamePostfix(
+export const setNicknamePostfix = Effect.fn("setNicknamePostfix")(function* (
   env: NicknameEnv,
   context: NicknameRequestContext,
   targetUserId: string,
   postfix: string,
-): Promise<NicknameResponse> {
+): Effect.fn.Return<NicknameResponse> {
   const preparedPostfix = postfix.trim();
 
   if (!preparedPostfix) {
@@ -152,10 +154,10 @@ export async function setNicknamePostfix(
     return failure("set", context, guard.targetUserId, guard.error);
   }
 
-  try {
+  return yield* Effect.gen(function* (): Effect.fn.Return<NicknameResponse, Error> {
     const guildId = context.guildId ?? "";
 
-    const member = await getGuildMember(env, guildId, guard.targetUserId, {
+    const member = yield* getGuildMember(env, guildId, guard.targetUserId, {
       cache: "reload",
     });
 
@@ -173,7 +175,7 @@ export async function setNicknamePostfix(
 
     const convertedPostfix = convertPostfix(preparedPostfix);
     const newNickname = `${baseNickname}${SPECIAL_SPACE}${convertedPostfix}`;
-    await modifyGuildMemberNickname(env, guildId, guard.targetUserId, newNickname);
+    yield* modifyGuildMemberNickname(env, guildId, guard.targetUserId, newNickname);
 
     return {
       ok: true,
@@ -188,28 +190,33 @@ export async function setNicknamePostfix(
       newNickname,
       changed: newNickname !== oldNickname,
     };
-  } catch (error) {
-    logNicknameOperationFailure("set", error, context, guard.targetUserId);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        const error = Cause.squash(cause);
+        logNicknameOperationFailure("set", error, context, guard.targetUserId);
 
-    return failure("set", context, guard.targetUserId, formatNicknameError(error));
-  }
-}
+        return failure("set", context, guard.targetUserId, formatNicknameError(error));
+      }),
+    ),
+  );
+});
 
-export async function clearNicknamePostfix(
+export const clearNicknamePostfix = Effect.fn("clearNicknamePostfix")(function* (
   env: NicknameEnv,
   context: NicknameRequestContext,
   targetUserId: string,
-): Promise<NicknameResponse> {
+): Effect.fn.Return<NicknameResponse> {
   const guard = validateNicknameContext(env, context, targetUserId);
 
   if (guard.error) {
     return failure("cleared", context, guard.targetUserId, guard.error);
   }
 
-  try {
+  return yield* Effect.gen(function* (): Effect.fn.Return<NicknameResponse, Error> {
     const guildId = context.guildId ?? "";
 
-    const member = await getGuildMember(env, guildId, guard.targetUserId, {
+    const member = yield* getGuildMember(env, guildId, guard.targetUserId, {
       cache: "reload",
     });
 
@@ -239,7 +246,7 @@ export async function clearNicknamePostfix(
       };
     }
 
-    await modifyGuildMemberNickname(env, guildId, guard.targetUserId, baseNickname);
+    yield* modifyGuildMemberNickname(env, guildId, guard.targetUserId, baseNickname);
 
     return {
       ok: true,
@@ -252,12 +259,17 @@ export async function clearNicknamePostfix(
       newNickname: baseNickname,
       changed: baseNickname !== oldNickname,
     };
-  } catch (error) {
-    logNicknameOperationFailure("cleared", error, context, guard.targetUserId);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        const error = Cause.squash(cause);
+        logNicknameOperationFailure("cleared", error, context, guard.targetUserId);
 
-    return failure("cleared", context, guard.targetUserId, formatNicknameError(error));
-  }
-}
+        return failure("cleared", context, guard.targetUserId, formatNicknameError(error));
+      }),
+    ),
+  );
+});
 
 function validateNicknameContext(
   env: NicknameEnv,

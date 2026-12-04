@@ -1,3 +1,7 @@
+import { Effect, Fiber, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import { platform } from "../src/platform";
+import { ProviderFetch, requestProviderJson } from "../src/provider-http";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { searchWeb } from "../src/search";
 
@@ -23,9 +27,11 @@ describe("web search", () => {
 
     vi.stubGlobal("fetch", fetchMock);
 
-    const output = await searchWeb({ EXA_API_KEY: "test-key" }, "Cloudflare Workers release", [
-      "developers.cloudflare.com",
-    ]);
+    const output = await Effect.runPromise(
+      searchWeb({ EXA_API_KEY: "test-key" }, "Cloudflare Workers release", [
+        "developers.cloudflare.com",
+      ]),
+    );
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
@@ -54,7 +60,7 @@ describe("web search", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
-    const output = await searchWeb({}, "example");
+    const output = await Effect.runPromise(searchWeb({}, "example"));
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(output).toMatchObject({
@@ -62,5 +68,93 @@ describe("web search", () => {
       results: [],
       error: "EXA_API_KEY is not configured.",
     });
+  });
+});
+
+describe("provider HTTP requests", () => {
+  const request = requestProviderJson(
+    "https://example.com",
+    {},
+    Schema.Struct({
+      value: Schema.String,
+    }),
+    { timeoutMs: 100, maxBytes: 1024 },
+  );
+
+  it("interrupts and cancels an in-progress response body at the request deadline", async () => {
+    const reading = Promise.withResolvers<void>();
+    const cancel = vi.fn();
+    const mockFetch = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull() {
+              reading.resolve();
+            },
+            cancel,
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+
+    const failure = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* request.pipe(
+          Effect.flip,
+          Effect.provideService(ProviderFetch, mockFetch),
+          Effect.forkChild,
+        );
+        yield* platform(() => reading.promise);
+        yield* TestClock.adjust(100);
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    expect(failure).toMatchObject({ _tag: "TimeoutError" });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("forwards caller cancellation while waiting for response headers", async () => {
+    const started = Promise.withResolvers<void>();
+    const canceled = Promise.withResolvers<void>();
+    const mockFetch: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener(
+          "abort",
+          () => {
+            canceled.resolve();
+            reject(new Error("Request canceled"));
+          },
+          { once: true },
+        );
+        started.resolve();
+      });
+    const controller = new AbortController();
+    const result = Effect.runPromiseExit(
+      request.pipe(Effect.provideService(ProviderFetch, mockFetch)),
+      { signal: controller.signal },
+    );
+    await started.promise;
+    controller.abort();
+
+    await canceled.promise;
+    expect(await result).toMatchObject({ _tag: "Failure" });
+  });
+
+  it("retains Retry-After without reading an unsuccessful response body", async () => {
+    const cancel = vi.fn();
+    const mockFetch = async () =>
+      new Response(new ReadableStream({ cancel }), {
+        status: 429,
+        headers: { "retry-after": "12" },
+      });
+
+    const failure = await Effect.runPromise(
+      request.pipe(Effect.provideService(ProviderFetch, mockFetch), Effect.flip),
+    );
+
+    expect(failure).toMatchObject({ _tag: "ProviderStatusError", status: 429, retryAfter: "12" });
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });

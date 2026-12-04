@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { Data, Deferred, Effect, Exit, Result, Schema } from "effect";
+import { platform } from "../src/platform";
 import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
@@ -11,11 +12,12 @@ import {
   createDiscordDeliveryFiberSnapshot,
   getDiscordDeliveryFiberName,
 } from "../src/discord/delivery-fiber";
-import { executeDiscordToolWrite } from "../src/discord/tool-writes";
+import { executeDiscordToolWrite as writeWithReceipt } from "../src/discord/tool-writes";
 import { DiscordRestDispatcher } from "../src/discord/rest-dispatcher";
 import { createSturmPiAI } from "../src/model";
 import { getGuildMemoryObject } from "../src/memory";
 import { getScheduledChannelTaskPayload } from "../src/scheduled-tasks";
+import { createScheduledTaskTools } from "../src/tools/scheduled-tasks";
 import { createWorkspaceTools } from "../src/tools/workspace";
 
 vi.mock("../src/model", async (importOriginal) => {
@@ -27,10 +29,22 @@ type WorkerFetch = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
 };
 
-const jsonRecord = z.looseObject({});
-type JsonRecord = z.infer<typeof jsonRecord>;
+const jsonRecord = Schema.Record(Schema.String, Schema.Unknown);
+type JsonRecord = typeof jsonRecord.Type;
 
 const worker = exports.default as WorkerFetch;
+function executeDiscordToolWrite(
+  storage: DurableObjectStorage,
+  write: Parameters<typeof writeWithReceipt>[1],
+  execute: () => Promise<{ output: string; operationFailed?: boolean }>,
+) {
+  return Effect.runPromise(writeWithReceipt(storage, write, platform(execute)));
+}
+
+class AdmissionFixtureError extends Data.TaggedError("AdmissionFixtureError")<{
+  message: string;
+}> {}
+
 const unexpectedWrite = () => Promise.reject(new Error("The write must not run again"));
 
 const surface = {
@@ -38,6 +52,16 @@ const surface = {
   guildId: "test-guild",
   channelId: "test-channel",
 } as const;
+
+it("registers a closed object schema for tools with no arguments", async () => {
+  const tool = createScheduledTaskTools(undefined).listScheduledChannelTasks;
+  expect(tool.parameters).toMatchObject({ type: "object", additionalProperties: false });
+  await expect(Effect.runPromise(tool.prepare({}))).resolves.toMatchObject({ input: {} });
+  await expect(Effect.runPromise(tool.prepare({ extra: true }))).rejects.toThrow(
+    "Invalid tool arguments",
+  );
+  await expect(Effect.runPromise(tool.prepare([]))).rejects.toThrow("Invalid tool arguments");
+});
 
 describe("debug integration", () => {
   it("persists unprepared admission and expires a confirmation across a reset", async () => {
@@ -47,41 +71,49 @@ describe("debug integration", () => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const input = debugChat(id);
       expect(await instance.acceptDiscordChat(input)).toBe(true);
-      expect(await deliveries.getDelivery(id)).toMatchObject({
+      expect(await Effect.runPromise(deliveries.getDelivery(id))).toMatchObject({
         pendingPreparation: true,
         status: "pending",
       });
-      expect(await instance["turns"].inspect(id)).toBeNull();
-      const prompt = await instance["componentPrompts"].create({
-        sourceCorrelationId: id,
-        channelId: id,
-        allowedUserId: "owner",
-        kind: "confirm",
-        presentation: "buttons",
-        question: "Apply the pending change?",
-        options: [{ label: "Yes", pendingAction: "Apply the change" }],
-      });
+      expect(await Effect.runPromise(instance["turns"].inspect(id))).toBeNull();
+      const prompt = await Effect.runPromise(
+        instance["componentPrompts"].create({
+          sourceCorrelationId: id,
+          channelId: id,
+          allowedUserId: "owner",
+          kind: "confirm",
+          presentation: "buttons",
+          question: "Apply the pending change?",
+          options: [{ label: "Yes", pendingAction: "Apply the change" }],
+        }),
+      );
       const resetId = `${id}-reset`;
-      const reset = await deliveries.create({
-        correlationId: resetId,
-        responseTarget: { type: "debug", id: resetId },
-      });
+      const reset = await Effect.runPromise(
+        deliveries.create({
+          correlationId: resetId,
+          responseTarget: { type: "debug", id: resetId },
+        }),
+      );
       if (reset.record) {
-        await deliveries.completeDelivery(reset.record, "delivered");
+        await Effect.runPromise(deliveries.completeDelivery(reset.record, "delivered"));
       }
       expect(
-        await instance["componentPrompts"].select({
-          promptId: prompt.id,
-          optionId: "o1",
-          userId: "owner",
-          channelId: id,
-          interactionId: `${id}-click`,
-        }),
+        await Effect.runPromise(
+          instance["componentPrompts"].select({
+            promptId: prompt.id,
+            optionId: "o1",
+            userId: "owner",
+            channelId: id,
+            interactionId: `${id}-click`,
+          }),
+        ),
       ).toMatchObject({ status: "expired" });
-      expect(await instance["componentPrompts"].listPendingContinuations()).toEqual([]);
-      const pending = await deliveries.getDelivery(id);
+      expect(
+        await Effect.runPromise(instance["componentPrompts"].listPendingContinuations()),
+      ).toEqual([]);
+      const pending = await Effect.runPromise(deliveries.getDelivery(id));
       if (pending) {
-        await deliveries.completeDelivery(pending, "failed");
+        await Effect.runPromise(deliveries.completeDelivery(pending, "failed"));
       }
     });
   });
@@ -97,11 +129,13 @@ describe("debug integration", () => {
         channelId,
         userId: "task-owner",
       });
-      const created = await controller.schedule({
-        mode: "interval",
-        intervalSeconds: 3600,
-        instruction: "Original instruction",
-      });
+      const created = await Effect.runPromise(
+        controller.schedule({
+          mode: "interval",
+          intervalSeconds: 3600,
+          instruction: "Original instruction",
+        }),
+      );
       if (!created.ok || !created.scheduleId) {
         throw new Error("Original schedule fixture could not be created.");
       }
@@ -117,16 +151,20 @@ describe("debug integration", () => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const run = async ({ schedule, task }: Awaited<ReturnType<typeof getSchedule>>) => {
         await instance.runScheduledChannelTask(task, schedule);
-        return deliveries.getDelivery(`scheduled-${task.taskId}-${schedule.id}-${schedule.time}`);
+        return Effect.runPromise(
+          deliveries.getDelivery(`scheduled-${task.taskId}-${schedule.id}-${schedule.time}`),
+        );
       };
 
       const cancel = vi.spyOn(instance, "cancelSchedule").mockResolvedValue(false);
       let replacementId: string | undefined;
       try {
-        const updated = await controller.update({
-          scheduleId: created.scheduleId,
-          instruction: "Replacement instruction",
-        });
+        const updated = await Effect.runPromise(
+          controller.update({
+            scheduleId: created.scheduleId,
+            instruction: "Replacement instruction",
+          }),
+        );
         expect(updated).toMatchObject({ ok: true, updated: true, oldScheduleCancelled: false });
         replacementId = updated.newScheduleId;
         if (!replacementId) {
@@ -135,20 +173,23 @@ describe("debug integration", () => {
         const replacement = await getSchedule(replacementId);
         expect(replacement.task.taskId).toBe(original.task.taskId);
         expect(replacement.task.revision).not.toBe(original.task.revision);
-        expect((await controller.list()).schedules?.map((item) => item.scheduleId)).toEqual([
-          replacementId,
-        ]);
+        expect(
+          (await Effect.runPromise(controller.list())).schedules?.map((item) => item.scheduleId),
+        ).toEqual([replacementId]);
         expect(await run(original)).toBeUndefined();
 
         const admitted = await run(replacement);
         expect(admitted).toMatchObject({ type: "chat", status: "pending" });
         expect(await run(replacement)).toEqual(admitted);
         if (admitted) {
-          await deliveries.completeDelivery(admitted, "failed");
+          await Effect.runPromise(deliveries.completeDelivery(admitted, "failed"));
         }
 
-        expect(await controller.cancel(replacementId)).toMatchObject({ ok: true, cancelled: true });
-        expect((await controller.list()).schedules).toEqual([]);
+        expect(await Effect.runPromise(controller.cancel(replacementId))).toMatchObject({
+          ok: true,
+          cancelled: true,
+        });
+        expect((await Effect.runPromise(controller.list())).schedules).toEqual([]);
         const nextOccurrence = {
           ...replacement,
           schedule: { ...replacement.schedule, time: replacement.schedule.time + 3600 },
@@ -171,10 +212,10 @@ describe("debug integration", () => {
     await runInDurableObject(agent, async (_, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       for (let index = 0; index < 100; index++) {
-        await deliveries.create(debugChat(`active-${index}`));
+        await Effect.runPromise(deliveries.create(debugChat(`active-${index}`)));
       }
       const write = { correlationId: "terminal", name: "scheduleChannelTask", input: {} };
-      const { record } = await deliveries.create(debugChat(write.correlationId));
+      const { record } = await Effect.runPromise(deliveries.create(debugChat(write.correlationId)));
       expect(record).toBeDefined();
       if (!record) {
         return;
@@ -185,12 +226,12 @@ describe("debug integration", () => {
         { ...write, correlationId: "terminal:other" },
         async () => ({ output: "still active" }),
       );
-      await deliveries.completeDelivery(record, "delivered");
+      await Effect.runPromise(deliveries.completeDelivery(record, "delivered"));
 
-      expect(await deliveries.pruneCompletedDeliveryRecords(-1000)).toBe(0);
-      expect(await deliveries.pruneCompletedDeliveryRecords(-1000)).toBe(1);
-      expect(await deliveries.getDelivery("active-0")).toBeDefined();
-      expect(await deliveries.getDelivery(write.correlationId)).toBeUndefined();
+      expect(await Effect.runPromise(deliveries.pruneCompletedDeliveryRecords(-1000))).toBe(0);
+      expect(await Effect.runPromise(deliveries.pruneCompletedDeliveryRecords(-1000))).toBe(1);
+      expect(await Effect.runPromise(deliveries.getDelivery("active-0"))).toBeDefined();
+      expect(await Effect.runPromise(deliveries.getDelivery(write.correlationId))).toBeUndefined();
       const keys = Array.from((await state.storage.list({ prefix: "sturm:pi:write:" })).keys());
       expect(keys).toEqual([expect.stringContaining("terminal:other:")]);
     });
@@ -221,20 +262,30 @@ describe("debug integration", () => {
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);
     await runInDurableObject(agent, async (_, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
-      await deliveries.create({
-        request: { correlationId, text: "Split this reply" },
-        responseTarget: { type: "channel_message", channelId: "test-channel" },
-      });
-      expect(await deliveries.beginResponsePart(correlationId, 0, "create")).toBe(true);
-      await deliveries.completeResponsePart(correlationId, 0);
-      expect(await deliveries.beginResponsePart(correlationId, 0, "create")).toBe(false);
-      expect(await deliveries.beginResponsePart(correlationId, 1, "create")).toBe(true);
-      expect(await deliveries.beginResponsePart(correlationId, 1, "create")).toBe(true);
+      await Effect.runPromise(
+        deliveries.create({
+          request: { correlationId, text: "Split this reply" },
+          responseTarget: { type: "channel_message", channelId: "test-channel" },
+        }),
+      );
+      expect(
+        await Effect.runPromise(deliveries.beginResponsePart(correlationId, 0, "create")),
+      ).toBe(true);
+      await Effect.runPromise(deliveries.completeResponsePart(correlationId, 0));
+      expect(
+        await Effect.runPromise(deliveries.beginResponsePart(correlationId, 0, "create")),
+      ).toBe(false);
+      expect(
+        await Effect.runPromise(deliveries.beginResponsePart(correlationId, 1, "create")),
+      ).toBe(true);
+      expect(
+        await Effect.runPromise(deliveries.beginResponsePart(correlationId, 1, "create")),
+      ).toBe(true);
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
       try {
-        await expect(deliveries.beginResponsePart(correlationId, 1, "create")).rejects.toThrow(
-          "outcome is uncertain",
-        );
+        await expect(
+          Effect.runPromise(deliveries.beginResponsePart(correlationId, 1, "create")),
+        ).rejects.toThrow("outcome is uncertain");
       } finally {
         clock.mockRestore();
       }
@@ -246,10 +297,12 @@ describe("debug integration", () => {
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
     await runInDurableObject(agent, async (instance, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
-      const { record } = await deliveries.create({
-        request: { correlationId: id, channelId: id, text: "Write a long reply" },
-        responseTarget: { type: "discord", applicationId: "test-app", token: "split-token" },
-      });
+      const { record } = await Effect.runPromise(
+        deliveries.create({
+          request: { correlationId: id, channelId: id, text: "Write a long reply" },
+          responseTarget: { type: "discord", applicationId: "test-app", token: "split-token" },
+        }),
+      );
       if (record?.type !== "chat") {
         throw new Error("Expected a pending Discord delivery.");
       }
@@ -268,9 +321,9 @@ describe("debug integration", () => {
           text: "A line of reply content.\n".repeat(150),
           reachedWorkLimit: false,
         });
-        await instance["runDiscordResponseDelivery"](snapshot);
+        await Effect.runPromise(instance["runDiscordResponseDelivery"](snapshot));
         expect(send).toHaveBeenCalledOnce();
-        expect(await deliveries.getDelivery(id)).toMatchObject({
+        expect(await Effect.runPromise(deliveries.getDelivery(id))).toMatchObject({
           status: "failed",
           error: "Discord interaction expired before response delivery.",
           responseProgress: { nextPart: 1 },
@@ -345,35 +398,41 @@ describe("debug integration", () => {
 
     try {
       await runInDurableObject(agent, async (instance, state) => {
-        const artifact = await instance["files"].save({
-          source: "discord_attachment",
-          filename: "square.png",
-          mimeType: "image/png",
-          bytes: Uint8Array.of(1, 2, 3),
-          metadata: {
-            correlationId,
-            discordAttachmentId: "synthetic-attachment",
-            sourceUrl: "https://example.invalid/square.png",
-          },
-        });
+        const artifact = await Effect.runPromise(
+          instance["files"].save({
+            source: "discord_attachment",
+            filename: "square.png",
+            mimeType: "image/png",
+            bytes: Uint8Array.of(1, 2, 3),
+            metadata: {
+              correlationId,
+              discordAttachmentId: "synthetic-attachment",
+              sourceUrl: "https://example.invalid/square.png",
+            },
+          }),
+        );
         const input = debugChat(correlationId);
         const deliveries = new DiscordDeliveryStore(state.storage);
-        const { record } = await deliveries.create({
-          ...input,
-          request: { ...input.request, artifacts: [artifact] },
-        });
+        const { record } = await Effect.runPromise(
+          deliveries.create({
+            ...input,
+            request: { ...input.request, artifacts: [artifact] },
+          }),
+        );
         if (record?.type !== "chat") {
           throw new Error("Missing attachment summary fixture");
         }
-        await instance["submitDiscordChatDelivery"](record);
+        await Effect.runPromise(instance["submitDiscordChatDelivery"](record));
         try {
           await expect.poll(() => completeSummary.mock.calls.length).toBe(1);
           await expect
-            .poll(async () => (await deliveries.getDelivery(correlationId))?.status)
+            .poll(
+              async () => (await Effect.runPromise(deliveries.getDelivery(correlationId)))?.status,
+            )
             .toBe("delivered");
           const turns = instance["turns"];
           const pi = await turns.harness.pi();
-          expect(JSON.stringify(await turns.history())).not.toContain(summary);
+          expect(JSON.stringify(await Effect.runPromise(turns.history()))).not.toContain(summary);
           if (source === "compacted") {
             const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BG);
             if (!conversation) {
@@ -403,7 +462,7 @@ describe("debug integration", () => {
               return terminal?.items[0]?.state.outcome?.status;
             })
             .toBe("completed");
-          const history = JSON.stringify(await turns.history());
+          const history = JSON.stringify(await Effect.runPromise(turns.history()));
           if (source === "retained") {
             expect(history).toContain(summary);
           } else {
@@ -417,6 +476,34 @@ describe("debug integration", () => {
     } finally {
       harness.mockRestore();
     }
+  });
+
+  it("keeps a shared Discord delivery running when an observer is interrupted", async () => {
+    const id = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
+    await runInDurableObject(agent, async (instance) => {
+      const started = Deferred.makeUnsafe<void>();
+      const release = Deferred.makeUnsafe<void>();
+      const deliver = vi.fn(() =>
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      instance["deliverPiAnswer"] = deliver;
+
+      const controller = new AbortController();
+      const first = Effect.runPromiseExit(instance["observePiTurn"](id), {
+        signal: controller.signal,
+      });
+      await Effect.runPromise(Deferred.await(started));
+      controller.abort();
+      const interrupted = await first;
+
+      const second = Effect.runPromise(instance["observePiTurn"](id));
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+      await second;
+
+      expect(Exit.isFailure(interrupted)).toBe(true);
+      expect(deliver).toHaveBeenCalledOnce();
+    });
   });
 
   it("reports native Pi tool progress without waiting for Discord and drains edits before the reply", async () => {
@@ -493,7 +580,9 @@ describe("debug integration", () => {
       expect(new URL(request.url).pathname).toBe(
         "/api/v10/webhooks/test-app/progress-token/messages/@original",
       );
-      const payload = z.object({ content: z.string() }).parse(await request.json());
+      const payload = Schema.decodeUnknownSync(Schema.Struct({ content: Schema.String }))(
+        await request.json(),
+      );
       edits.push(payload.content);
       if (edits.length === 1) {
         started.resolve();
@@ -507,28 +596,32 @@ describe("debug integration", () => {
 
     try {
       await runInDurableObject(agent, async (instance, state) => {
-        instance["enqueueGuildMemoryReflection"] = async () => undefined;
-        instance["enqueueChannelContextReflection"] = async () => undefined;
+        instance["enqueueGuildMemoryReflection"] = () => Effect.void;
+        instance["enqueueChannelContextReflection"] = () => Effect.void;
         const deliveries = new DiscordDeliveryStore(state.storage);
-        const { record } = await deliveries.create({
-          request: {
-            correlationId,
-            guildId: "test-guild",
-            channelId: correlationId,
-            text: "Create the test schedule",
-          },
-          responseTarget: { type: "discord", applicationId: "test-app", token: "progress-token" },
-        });
+        const { record } = await Effect.runPromise(
+          deliveries.create({
+            request: {
+              correlationId,
+              guildId: "test-guild",
+              channelId: correlationId,
+              text: "Create the test schedule",
+            },
+            responseTarget: { type: "discord", applicationId: "test-app", token: "progress-token" },
+          }),
+        );
         if (record?.type !== "chat") {
           throw new Error("Missing Discord progress fixture");
         }
-        const reporter = await instance["getOrCreateProgressReporter"](correlationId);
+        const reporter = await Effect.runPromise(
+          instance["getOrCreateProgressReporter"](correlationId),
+        );
         if (!reporter) {
           throw new Error("Missing Discord progress reporter");
         }
         const report = vi.spyOn(reporter, "report");
-        await instance["submitDiscordChatDelivery"](record);
-        const observed = instance["observePiTurn"](correlationId);
+        await Effect.runPromise(instance["submitDiscordChatDelivery"](record));
+        const observed = Effect.runPromise(instance["observePiTurn"](correlationId));
         try {
           await expect
             .poll(() =>
@@ -552,7 +645,10 @@ describe("debug integration", () => {
             .toContain("Scheduled a channel task");
           finishModel.resolve();
           await expect
-            .poll(async () => (await instance["turns"].inspect(correlationId))?.status)
+            .poll(
+              async () =>
+                (await Effect.runPromise(instance["turns"].inspect(correlationId)))?.status,
+            )
             .toBe("completed");
           expect(edits).toHaveLength(2);
         } finally {
@@ -561,7 +657,7 @@ describe("debug integration", () => {
           finishModel.resolve();
           await observed;
         }
-        reporter.report({ type: "phase", phase: "final_response" });
+        await Effect.runPromise(reporter.report({ type: "phase", phase: "final_response" }));
         expect(edits).toEqual([
           expect.stringMatching(/^Thinking\.\.\./),
           expect.stringContaining("Scheduled a channel task"),
@@ -579,7 +675,9 @@ describe("debug integration", () => {
         for (const schedule of schedules) {
           await instance.cancelSchedule(schedule.id);
         }
-        expect((await deliveries.getDelivery(correlationId))?.status).toBe("delivered");
+        expect((await Effect.runPromise(deliveries.getDelivery(correlationId)))?.status).toBe(
+          "delivered",
+        );
       });
     } finally {
       releaseEdit.resolve();
@@ -653,13 +751,15 @@ describe("debug integration", () => {
 
     const agent = env.ChatAgent.getByName(`discord:guild:${guildId}:channel:${channelId}`);
     await runInDurableObject(agent, async (instance, state) => {
-      expect(await instance["turns"].history()).toEqual([]);
+      expect(await Effect.runPromise(instance["turns"].history())).toEqual([]);
       const deliveries = new DiscordDeliveryStore(state.storage);
-      await deliveries.create({
-        request: { correlationId, guildId, channelId, text: "What is the guild mascot?" },
-        responseTarget: { type: "debug", id: correlationId },
-      });
-      const turn = await instance["preparePiTurn"](correlationId);
+      await Effect.runPromise(
+        deliveries.create({
+          request: { correlationId, guildId, channelId, text: "What is the guild mascot?" },
+          responseTarget: { type: "debug", id: correlationId },
+        }),
+      );
+      const turn = await Effect.runPromise(instance["preparePiTurn"](correlationId));
       expect(turn?.prompt).toContain(content);
     });
 
@@ -707,21 +807,25 @@ describe("debug integration", () => {
     await runInDurableObject(agent, async (instance) => {
       const { execute } = createWorkspaceTools(instance.workspace);
       expect(
-        await execute({
-          id: "outside-write",
-          name: "write",
-          arguments: { path: "/outside-workspace.txt", content: "blocked" },
-        }),
+        await Effect.runPromise(
+          execute({
+            id: "outside-write",
+            name: "write",
+            arguments: { path: "/outside-workspace.txt", content: "blocked" },
+          }),
+        ),
       ).toMatchObject({
         isError: true,
         content: [{ text: expect.stringContaining("Path is outside /workspace") }],
       });
       expect(
-        await execute({
-          id: "root-delete",
-          name: "delete",
-          arguments: { path: "/workspace", recursive: true },
-        }),
+        await Effect.runPromise(
+          execute({
+            id: "root-delete",
+            name: "delete",
+            arguments: { path: "/workspace", recursive: true },
+          }),
+        ),
       ).toMatchObject({
         isError: true,
         content: [{ text: "Delete files or directories inside /workspace." }],
@@ -789,7 +893,7 @@ describe("debug integration", () => {
 
     await runInDurableObject(agent, async (instance, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
-      const { record } = await deliveries.create(debugChat(correlationId));
+      const { record } = await Effect.runPromise(deliveries.create(debugChat(correlationId)));
       if (record?.type !== "chat") {
         throw new Error("Expected a chat delivery.");
       }
@@ -801,11 +905,12 @@ describe("debug integration", () => {
       const name = getDiscordDeliveryFiberName(correlationId);
       const { promise: released, resolve: release } = Promise.withResolvers<void>();
       const deliver = instance["runDiscordResponseDelivery"].bind(instance);
-      instance["runDiscordResponseDelivery"] = async (resumed) => {
-        expect(resumed).toEqual(snapshot);
-        await released;
-        await deliver(resumed);
-      };
+      instance["runDiscordResponseDelivery"] = (resumed) =>
+        Effect.gen(function* () {
+          expect(resumed).toEqual(snapshot);
+          yield* platform(() => released);
+          yield* deliver(resumed);
+        });
 
       const recovery = await instance.onFiberRecovered({
         id: "interrupted-attempt",
@@ -824,7 +929,7 @@ describe("debug integration", () => {
         metadata: recovery.metadata,
         waitForCompletion: true,
       });
-      const waiting = instance["startDiscordResponseDelivery"](record, snapshot);
+      const waiting = Effect.runPromise(instance["startDiscordResponseDelivery"](record, snapshot));
       try {
         expect(
           await Promise.race([waiting.then(() => "done"), sleep(25).then(() => "pending")]),
@@ -833,8 +938,10 @@ describe("debug integration", () => {
         release();
         await waiting;
       }
-      expect(await deliveries.getDelivery(correlationId)).toMatchObject({ status: "delivered" });
-      expect(await deliveries.getDebugResult(correlationId)).toMatchObject({
+      expect(await Effect.runPromise(deliveries.getDelivery(correlationId))).toMatchObject({
+        status: "delivered",
+      });
+      expect(await Effect.runPromise(deliveries.getDebugResult(correlationId))).toMatchObject({
         status: "completed",
         response: { content: "Recovered reply." },
       });
@@ -853,7 +960,7 @@ describe("debug integration", () => {
 
     await agent.getDebugDiscordStatus(correlationId);
     await runInDurableObject(agent, async (instance, state) => {
-      await new DiscordDeliveryStore(state.storage).create(pending);
+      await Effect.runPromise(new DiscordDeliveryStore(state.storage).create(pending));
       const fs = instance.workspace.fs;
       await fs.writeFile("/workspace/before-reset.txt", "old file");
       const readdir = fs.readdir.bind(fs);
@@ -921,7 +1028,8 @@ describe("debug integration", () => {
     await runInDurableObject(recovered, async (instance, state) => {
       expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
       expect(
-        (await new DiscordDeliveryStore(state.storage).getResetState()).activeResetId,
+        (await Effect.runPromise(new DiscordDeliveryStore(state.storage).getResetState()))
+          .activeResetId,
       ).toBeUndefined();
     });
   });
@@ -968,12 +1076,12 @@ describe("debug integration", () => {
 
       await runInDurableObject(agent, async (instance, state) => {
         const deliveries = new DiscordDeliveryStore(state.storage);
-        expect((await deliveries.getResetState()).activeResetId).toBeUndefined();
+        expect((await Effect.runPromise(deliveries.getResetState())).activeResetId).toBeUndefined();
         expect(await state.storage.get(attemptsKey)).toBe(2);
         expect(await instance.workspace.fs.readdir("/workspace")).toEqual(
           status === "delivered" ? [] : [expect.objectContaining({ name: "old.txt" })],
         );
-        expect(await deliveries.getDebugResult(id)).toMatchObject({
+        expect(await Effect.runPromise(deliveries.getDebugResult(id))).toMatchObject({
           status: status === "delivered" ? "completed" : "failed",
         });
       });
@@ -998,31 +1106,35 @@ describe("debug integration", () => {
       await runInDurableObject(agent, async (instance, state) => {
         const turns = instance["turns"];
         let attempts = 0;
-        turns.submit = async (request) => {
-          attempts++;
-          if (failure === "submit" && attempts === 1) {
-            throw new Error("Injected Pi submit failure");
-          }
-          expect(request.correlationId).toBe(correlationId);
-          await state.storage.put(
-            submissionsKey,
-            ((await state.storage.get<number>(submissionsKey)) ?? 0) + 1,
+        turns.submit = (request) =>
+          Effect.gen(function* () {
+            attempts++;
+            if (failure === "submit" && attempts === 1) {
+              return yield* new AdmissionFixtureError({ message: "Injected Pi submit failure" });
+            }
+            expect(request.correlationId).toBe(correlationId);
+            const count = yield* platform(() => state.storage.get<number>(submissionsKey));
+            yield* platform(() => state.storage.put(submissionsKey, (count ?? 0) + 1));
+            return { operationId: correlationId, session: "root", accepted: true };
+          });
+        turns.inspect = () =>
+          platform(() => state.storage.get(submissionsKey)).pipe(
+            Effect.map((count) => (count ? submission : null)),
           );
-          return { operationId: correlationId, session: "root", accepted: true };
-        };
-        turns.inspect = async () => ((await state.storage.get(submissionsKey)) ? submission : null);
-        turns.waitForAnswer = async () => ({
-          text: "Delivered after retry.",
-          reachedWorkLimit: false,
-        });
+        turns.waitForAnswer = () =>
+          Effect.succeed({
+            text: "Delivered after retry.",
+            reachedWorkLimit: false,
+          });
         const startObserver = instance["startPiDeliveryObserver"].bind(instance);
-        instance["startPiDeliveryObserver"] = async (id, key) => {
-          if (failure === "observer") {
-            instance["startPiDeliveryObserver"] = startObserver;
-            throw new Error("Injected observer startup failure");
-          }
-          await startObserver(id, key);
-        };
+        instance["startPiDeliveryObserver"] = (id, key) =>
+          Effect.suspend(() => {
+            if (failure === "observer") {
+              instance["startPiDeliveryObserver"] = startObserver;
+              return new AdmissionFixtureError({ message: "Injected observer startup failure" });
+            }
+            return startObserver(id, key);
+          });
 
         await instance.enqueueDiscordChat(input);
         await instance.enqueueDiscordChat(input);
@@ -1128,11 +1240,11 @@ function getOptionalRecord(source: JsonRecord, key: string) {
 }
 
 function expectRecord(value: unknown, label: string): JsonRecord {
-  const result = jsonRecord.safeParse(value);
-  if (!result.success) {
+  const result = Schema.decodeUnknownResult(jsonRecord)(value);
+  if (Result.isFailure(result)) {
     throw new Error(`${label} must be a JSON object`);
   }
-  return result.data;
+  return result.success;
 }
 
 function expectString(value: unknown, label: string) {

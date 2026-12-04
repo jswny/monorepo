@@ -1,3 +1,5 @@
+import { durableTransaction, platform } from "../platform";
+import { Effect } from "effect";
 import { ButtonStyle, ComponentType, MessageFlags } from "discord-api-types/v10";
 import type {
   APIButtonComponent,
@@ -149,7 +151,10 @@ export const MAX_TERMINAL_TEXT_LENGTH = 300;
 export class DiscordComponentPromptStore {
   constructor(private storage: DurableObjectStorage) {}
 
-  async create(input: CreateComponentPromptInput) {
+  create = Effect.fn("create")(function* (
+    this: DiscordComponentPromptStore,
+    input: CreateComponentPromptInput,
+  ) {
     const now = new Date();
     const nowIso = now.toISOString();
 
@@ -186,118 +191,141 @@ export class DiscordComponentPromptStore {
       expiresAt: new Date(now.getTime() + (input.ttlMs ?? DEFAULT_PROMPT_TTL_MS)).toISOString(),
     };
 
-    await this.storage.put(getComponentPromptKey(prompt.id), prompt);
+    yield* platform(() => this.storage.put(getComponentPromptKey(prompt.id), prompt));
 
     return prompt;
-  }
+  });
 
-  async get(promptId: string) {
-    return this.storage.get<StoredComponentPrompt>(getComponentPromptKey(promptId));
-  }
+  get = Effect.fn("get")(function* (this: DiscordComponentPromptStore, promptId: string) {
+    return yield* platform(() =>
+      this.storage.get<StoredComponentPrompt>(getComponentPromptKey(promptId)),
+    );
+  });
 
-  async markDelivered(promptId: string, messageId: string | undefined) {
+  markDelivered = Effect.fn("markDelivered")(function* (
+    this: DiscordComponentPromptStore,
+    promptId: string,
+    messageId: string | undefined,
+  ) {
     if (!messageId) {
       return;
     }
 
-    await this.storage.transaction(async (txn) => {
-      const key = getComponentPromptKey(promptId);
-      const prompt = await txn.get<StoredComponentPrompt>(key);
+    yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const key = getComponentPromptKey(promptId);
+        const prompt = yield* platform(() => txn.get<StoredComponentPrompt>(key));
 
-      if (!prompt || prompt.messageId) {
-        return;
-      }
+        if (!prompt || prompt.messageId) {
+          return;
+        }
 
-      await txn.put<StoredComponentPrompt>(key, {
-        ...prompt,
-        messageId,
-        updatedAt: new Date().toISOString(),
-      });
-    });
-  }
+        yield* platform(() =>
+          txn.put<StoredComponentPrompt>(key, {
+            ...prompt,
+            messageId,
+            updatedAt: new Date().toISOString(),
+          }),
+        );
+      }),
+    );
+  });
 
-  async select(
+  select = Effect.fn("select")(function* (
+    this: DiscordComponentPromptStore,
     input: ResolvedDiscordComponentPromptInteractionInput,
-  ): Promise<ComponentPromptSelectionResult> {
-    return this.storage.transaction(async (txn) => {
-      const key = getComponentPromptKey(input.promptId);
-      const prompt = await txn.get<StoredComponentPrompt>(key);
+  ): Effect.fn.Return<ComponentPromptSelectionResult, Error> {
+    return yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* (): Effect.fn.Return<
+        ComponentPromptSelectionResult,
+        Error
+      > {
+        const key = getComponentPromptKey(input.promptId);
+        const prompt = yield* platform(() => txn.get<StoredComponentPrompt>(key));
 
-      if (!prompt) {
-        return { status: "not_found" };
-      }
+        if (!prompt) {
+          return { status: "not_found" };
+        }
 
-      if (prompt.status !== "pending") {
-        return { status: "already_handled", prompt };
-      }
+        if (prompt.status !== "pending") {
+          return { status: "already_handled", prompt };
+        }
 
-      const now = new Date();
+        const now = new Date();
 
-      const { resetSequence } = await readDiscordResetState(txn);
-      const source =
-        resetSequence === undefined
-          ? undefined
-          : await txn.get<DiscordDeliveryRecord>(getDiscordDeliveryKey(prompt.sourceCorrelationId));
-      const reset = resetSequence !== undefined && (!source || source.sequence < resetSequence);
-      if (reset || Date.parse(prompt.expiresAt) <= now.getTime()) {
-        const expired = {
+        const { resetSequence } = yield* readDiscordResetState(txn);
+        const source =
+          resetSequence === undefined
+            ? undefined
+            : yield* platform(() =>
+                txn.get<DiscordDeliveryRecord>(getDiscordDeliveryKey(prompt.sourceCorrelationId)),
+              );
+        const reset = resetSequence !== undefined && (!source || source.sequence < resetSequence);
+        if (reset || Date.parse(prompt.expiresAt) <= now.getTime()) {
+          const expired = {
+            ...prompt,
+            status: "expired",
+            updatedAt: now.toISOString(),
+          } satisfies StoredComponentPrompt;
+
+          yield* platform(() => txn.put<StoredComponentPrompt>(key, expired));
+
+          return { status: "expired", prompt: expired };
+        }
+
+        if (
+          !matchesOptionalField(prompt.guildId, input.guildId) ||
+          !matchesOptionalField(prompt.channelId, input.channelId) ||
+          !matchesOptionalField(prompt.messageId, input.messageId)
+        ) {
+          return { status: "wrong_context", prompt };
+        }
+
+        if (!input.userId || input.userId !== prompt.allowedUserId) {
+          return { status: "wrong_user", prompt };
+        }
+
+        const option = prompt.options.find((item) => item.id === input.optionId);
+
+        if (!option) {
+          return { status: "invalid_option", prompt };
+        }
+
+        const consumed = {
           ...prompt,
-          status: "expired",
+          status: "consumed",
+          selectedOptionId: option.id,
+          selectedByUserId: input.userId,
+          continuation: createStoredComponentPromptContinuation(
+            prompt,
+            option,
+            input,
+            now.toISOString(),
+          ),
           updatedAt: now.toISOString(),
         } satisfies StoredComponentPrompt;
 
-        await txn.put<StoredComponentPrompt>(key, expired);
+        yield* platform(() => txn.put<StoredComponentPrompt>(key, consumed));
 
-        return { status: "expired", prompt: expired };
-      }
+        if (consumed.continuation) {
+          yield* platform(() => txn.put(getPendingComponentContinuationKey(prompt.id), true));
+        }
 
-      if (
-        !matchesOptionalField(prompt.guildId, input.guildId) ||
-        !matchesOptionalField(prompt.channelId, input.channelId) ||
-        !matchesOptionalField(prompt.messageId, input.messageId)
-      ) {
-        return { status: "wrong_context", prompt };
-      }
+        return { status: "accepted", prompt: consumed, option };
+      }),
+    );
+  });
 
-      if (!input.userId || input.userId !== prompt.allowedUserId) {
-        return { status: "wrong_user", prompt };
-      }
-
-      const option = prompt.options.find((item) => item.id === input.optionId);
-
-      if (!option) {
-        return { status: "invalid_option", prompt };
-      }
-
-      const consumed = {
-        ...prompt,
-        status: "consumed",
-        selectedOptionId: option.id,
-        selectedByUserId: input.userId,
-        continuation: createStoredComponentPromptContinuation(
-          prompt,
-          option,
-          input,
-          now.toISOString(),
-        ),
-        updatedAt: now.toISOString(),
-      } satisfies StoredComponentPrompt;
-
-      await txn.put<StoredComponentPrompt>(key, consumed);
-
-      if (consumed.continuation) {
-        await txn.put(getPendingComponentContinuationKey(prompt.id), true);
-      }
-
-      return { status: "accepted", prompt: consumed, option };
-    });
-  }
-
-  async listPendingContinuations(limit = PENDING_COMPONENT_CONTINUATION_LIST_LIMIT) {
-    const pendingEntries = await this.storage.list<boolean>({
-      prefix: PENDING_COMPONENT_CONTINUATION_KEY_PREFIX,
-      limit,
-    });
+  listPendingContinuations = Effect.fn("listPendingContinuations")(function* (
+    this: DiscordComponentPromptStore,
+    limit: number = PENDING_COMPONENT_CONTINUATION_LIST_LIMIT,
+  ) {
+    const pendingEntries = yield* platform(() =>
+      this.storage.list<boolean>({
+        prefix: PENDING_COMPONENT_CONTINUATION_KEY_PREFIX,
+        limit,
+      }),
+    );
 
     const pendingKeys = [...pendingEntries.keys()];
 
@@ -307,7 +335,7 @@ export class DiscordComponentPromptStore {
 
     const prompts =
       promptKeys.length > 0
-        ? await this.storage.get<StoredComponentPrompt>(promptKeys)
+        ? yield* platform(() => this.storage.get<StoredComponentPrompt>(promptKeys))
         : new Map<string, StoredComponentPrompt>();
 
     const pending: Array<StoredComponentPrompt> = [];
@@ -324,75 +352,88 @@ export class DiscordComponentPromptStore {
     }
 
     if (staleKeys.length > 0) {
-      await this.storage.delete(staleKeys);
+      yield* platform(() => this.storage.delete(staleKeys));
     }
 
     return pending;
-  }
+  });
 
-  async markContinuationSubmitted(promptId: string, correlationId: string) {
-    await this.updateContinuation(promptId, correlationId, (continuation) => ({
+  markContinuationSubmitted = Effect.fn("markContinuationSubmitted")(function* (
+    this: DiscordComponentPromptStore,
+    promptId: string,
+    correlationId: string,
+  ) {
+    yield* this.updateContinuation(promptId, correlationId, (continuation) => ({
       ...continuation,
       status: "submitted",
       attempts: continuation.attempts + 1,
       updatedAt: new Date().toISOString(),
       lastError: undefined,
     }));
-  }
+  });
 
-  async recordContinuationFailure(
+  recordContinuationFailure = Effect.fn("recordContinuationFailure")(function* (
+    this: DiscordComponentPromptStore,
     promptId: string,
     correlationId: string,
     error: string,
     terminal: boolean,
   ) {
-    await this.updateContinuation(promptId, correlationId, (continuation) => ({
+    yield* this.updateContinuation(promptId, correlationId, (continuation) => ({
       ...continuation,
       status: terminal ? "failed" : "pending",
       attempts: continuation.attempts + 1,
       updatedAt: new Date().toISOString(),
       lastError: error,
     }));
-  }
+  });
 
-  async pruneStalePrompts(retentionMs = COMPONENT_PROMPT_RETENTION_MS) {
+  pruneStalePrompts = Effect.fn("pruneStalePrompts")(function* (
+    this: DiscordComponentPromptStore,
+    retentionMs: number = COMPONENT_PROMPT_RETENTION_MS,
+  ) {
     const cutoffMs = Date.now() - retentionMs;
 
-    return pruneDurableStorageRecords<StoredComponentPrompt>(this.storage, {
+    return yield* pruneDurableStorageRecords<StoredComponentPrompt>(this.storage, {
       prefix: COMPONENT_PROMPT_KEY_PREFIX,
       limit: COMPONENT_PROMPT_PRUNE_BATCH_SIZE,
       shouldPrune: (prompt) => shouldPruneComponentPrompt(prompt, cutoffMs),
     });
-  }
+  });
 
-  private async updateContinuation(
+  private updateContinuation = Effect.fn("updateContinuation")(function* (
+    this: DiscordComponentPromptStore,
     promptId: string,
     correlationId: string,
     update: (continuation: StoredComponentPromptContinuation) => StoredComponentPromptContinuation,
   ) {
-    await this.storage.transaction(async (txn) => {
-      const key = getComponentPromptKey(promptId);
-      const prompt = await txn.get<StoredComponentPrompt>(key);
+    yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const key = getComponentPromptKey(promptId);
+        const prompt = yield* platform(() => txn.get<StoredComponentPrompt>(key));
 
-      if (
-        prompt?.continuation?.correlationId !== correlationId ||
-        prompt.continuation.status !== "pending"
-      ) {
-        return;
-      }
+        if (
+          prompt?.continuation?.correlationId !== correlationId ||
+          prompt.continuation.status !== "pending"
+        ) {
+          return;
+        }
 
-      const continuation = update(prompt.continuation);
-      await txn.put<StoredComponentPrompt>(key, {
-        ...prompt,
-        continuation,
-        updatedAt: continuation.updatedAt,
-      });
+        const continuation = update(prompt.continuation);
+        yield* platform(() =>
+          txn.put<StoredComponentPrompt>(key, {
+            ...prompt,
+            continuation,
+            updatedAt: continuation.updatedAt,
+          }),
+        );
 
-      if (continuation.status !== "pending") {
-        await txn.delete(getPendingComponentContinuationKey(promptId));
-      }
-    });
-  }
+        if (continuation.status !== "pending") {
+          yield* platform(() => txn.delete(getPendingComponentContinuationKey(promptId)));
+        }
+      }),
+    );
+  });
 }
 
 function createStoredComponentPromptContinuation(

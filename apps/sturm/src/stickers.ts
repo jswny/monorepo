@@ -1,3 +1,4 @@
+import { Cause, Effect } from "effect";
 import { createGuildSticker } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
 import {
@@ -69,101 +70,111 @@ type PrepareStickerMetadataResult =
       tags?: Array<string>;
     };
 
-export async function createGuildStickerFromArtifact(
-  env: StickerEnv,
-  context: StickerRequestContext,
-  input: CreateStickerInput,
-): Promise<CreateStickerFromArtifactResponse> {
-  const prepared = await prepareStaticExpressionArtifact(context, input.artifactId, {
-    targetName: "sticker",
-    targetNamePlural: "stickers",
-  });
-
-  const baseResponse = {
-    ok: false,
-    action: "created_sticker",
-    ...prepared.baseFields,
-  } satisfies CreateStickerFromArtifactResponse;
-
-  if (!prepared.ok) {
-    return {
-      ...baseResponse,
-      error: prepared.error,
-    };
-  }
-
-  const metadataResult = prepareStickerMetadata(input, prepared.artifact);
-
-  if (!metadataResult.ok) {
-    return {
-      ...baseResponse,
-      name: metadataResult.name,
-      description: metadataResult.description,
-      tags: metadataResult.tags,
-      error: metadataResult.error,
-    };
-  }
-
-  const { metadata } = metadataResult;
-
-  const processed = await transformStaticArtifactImage(env, context.files, prepared.artifact, {
-    targetName: "sticker",
-    sizePx: STICKER_SIZE_PX,
-    maxBytes: MAX_STICKER_BYTES,
-  });
-
-  if (!processed.ok) {
-    return {
-      ...baseResponse,
-      name: metadata.name,
-      description: metadata.description,
-      tags: metadata.tags,
-      error: processed.error,
-    };
-  }
-
-  try {
-    const sticker = await createGuildSticker(env, prepared.guildId, {
-      name: metadata.name,
-      description: metadata.description,
-      tags: metadata.tagsText,
-      filename: STATIC_STICKER_FILENAME,
-      mimeType: STATIC_EXPRESSION_MIME_TYPE,
-      base64: processed.image.base64,
-      reason: `Sticker created by ${context.userId ?? "unknown user"} through Sturm`,
+export const createGuildStickerFromArtifact = Effect.fn("createGuildStickerFromArtifact")(
+  function* (
+    env: StickerEnv,
+    context: StickerRequestContext,
+    input: CreateStickerInput,
+  ): Effect.fn.Return<CreateStickerFromArtifactResponse, Error> {
+    const prepared = yield* prepareStaticExpressionArtifact(context, input.artifactId, {
+      targetName: "sticker",
+      targetNamePlural: "stickers",
     });
 
-    return {
-      ok: true,
+    const baseResponse = {
+      ok: false,
       action: "created_sticker",
-      stickerId: sticker.id,
-      guildId: prepared.guildId,
-      callerUserId: context.userId,
-      sourceArtifactId: prepared.artifact.artifactId,
-      sourceArtifactSource: prepared.artifact.source,
-      sourceFilename: prepared.artifact.filename,
-      name: metadata.name,
-      description: metadata.description,
-      tags: metadata.tags,
-      processedMimeType: STATIC_EXPRESSION_MIME_TYPE,
-      processedSizeBytes: processed.image.sizeBytes,
-      width: STICKER_SIZE_PX,
-      height: STICKER_SIZE_PX,
-    };
-  } catch (error) {
-    return {
-      ...baseResponse,
-      name: metadata.name,
-      description: metadata.description,
-      tags: metadata.tags,
-      processedMimeType: STATIC_EXPRESSION_MIME_TYPE,
-      processedSizeBytes: processed.image.sizeBytes,
-      width: STICKER_SIZE_PX,
-      height: STICKER_SIZE_PX,
-      error: `Discord sticker upload failed: ${getErrorMessage(error)}`,
-    };
-  }
-}
+      ...prepared.baseFields,
+    } satisfies CreateStickerFromArtifactResponse;
+
+    if (!prepared.ok) {
+      return {
+        ...baseResponse,
+        error: prepared.error,
+      };
+    }
+
+    const metadataResult = prepareStickerMetadata(input, prepared.artifact);
+
+    if (!metadataResult.ok) {
+      return {
+        ...baseResponse,
+        name: metadataResult.name,
+        description: metadataResult.description,
+        tags: metadataResult.tags,
+        error: metadataResult.error,
+      };
+    }
+
+    const { metadata } = metadataResult;
+
+    const processed = yield* transformStaticArtifactImage(env, context.files, prepared.artifact, {
+      targetName: "sticker",
+      sizePx: STICKER_SIZE_PX,
+      maxBytes: MAX_STICKER_BYTES,
+    });
+
+    if (!processed.ok) {
+      return {
+        ...baseResponse,
+        name: metadata.name,
+        description: metadata.description,
+        tags: metadata.tags,
+        error: processed.error,
+      };
+    }
+
+    return yield* Effect.gen(function* (): Effect.fn.Return<
+      CreateStickerFromArtifactResponse,
+      Error
+    > {
+      const sticker = yield* createGuildSticker(env, prepared.guildId, {
+        name: metadata.name,
+        description: metadata.description,
+        tags: metadata.tagsText,
+        filename: STATIC_STICKER_FILENAME,
+        mimeType: STATIC_EXPRESSION_MIME_TYPE,
+        base64: processed.image.base64,
+        reason: `Sticker created by ${context.userId ?? "unknown user"} through Sturm`,
+      });
+
+      return {
+        ok: true,
+        action: "created_sticker",
+        stickerId: sticker.id,
+        guildId: prepared.guildId,
+        callerUserId: context.userId,
+        sourceArtifactId: prepared.artifact.artifactId,
+        sourceArtifactSource: prepared.artifact.source,
+        sourceFilename: prepared.artifact.filename,
+        name: metadata.name,
+        description: metadata.description,
+        tags: metadata.tags,
+        processedMimeType: STATIC_EXPRESSION_MIME_TYPE,
+        processedSizeBytes: processed.image.sizeBytes,
+        width: STICKER_SIZE_PX,
+        height: STICKER_SIZE_PX,
+      };
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync((): CreateStickerFromArtifactResponse => {
+          const error = Cause.squash(cause);
+          return {
+            ...baseResponse,
+            name: metadata.name,
+            description: metadata.description,
+            tags: metadata.tags,
+            processedMimeType: STATIC_EXPRESSION_MIME_TYPE,
+            processedSizeBytes: processed.image.sizeBytes,
+            width: STICKER_SIZE_PX,
+            height: STICKER_SIZE_PX,
+            error: `Discord sticker upload failed: ${getErrorMessage(error)}`,
+          };
+        }),
+      ),
+    );
+  },
+);
 
 function prepareStickerMetadata(
   input: CreateStickerInput,

@@ -1,3 +1,5 @@
+import { Cause, Clock, Data, Effect } from "effect";
+import { platform } from "./platform";
 import { Agent } from "agents";
 import { getChannelMessages } from "./discord/api";
 import {
@@ -160,41 +162,56 @@ export type StartGuildMemoryBackfillResult = {
   backfill?: GuildMemoryBackfillStatus;
 };
 
+class InvalidBackfillRequest extends Data.TaggedError("InvalidBackfillRequest")<{
+  message: string;
+}> {}
+
 export class GuildMemoryObserverAgent extends Agent<Env> {
   private memoryReflections = new GuildMemoryReflectionStore(this.ctx.storage);
   private readonly ai = createSturmPiAI(this.env);
 
-  override async onStart(props?: Parameters<Agent<Env>["onStart"]>[0]) {
-    await super.onStart(props);
-    this.initializeStorage();
-
-    try {
-      await this.ensureObserverPollSchedule();
-    } catch (error) {
-      logError("Guild memory observer schedule registration failed", error, {
-        agentName: this.name,
-      });
-    }
+  override onStart(props?: Parameters<Agent<Env>["onStart"]>[0]) {
+    const start = async () => super.onStart(props);
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* () {
+        yield* platform(start);
+        this.initializeStorage();
+        yield* this.ensureObserverPollSchedule().pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              logError("Guild memory observer schedule registration failed", error, {
+                agentName: this.name,
+              });
+            }),
+          ),
+        );
+      }),
+    );
   }
 
-  async enableSource(input: GuildMemorySourceInput): Promise<GuildMemorySourceMutationResult> {
-    this.requireGuild(input.guildId);
-    const existing = this.getSource(input.channelId);
+  enableSource(input: GuildMemorySourceInput): Promise<GuildMemorySourceMutationResult> {
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* (): Effect.fn.Return<
+        GuildMemorySourceMutationResult,
+        Error
+      > {
+        this.requireGuild(input.guildId);
+        const existing = this.getSource(input.channelId);
 
-    if (existing) {
-      return {
-        status: "already_enabled",
-        ...describeMemoryChannel(existing.channel_id, existing.channel_name),
-      };
-    }
+        if (existing) {
+          return {
+            status: "already_enabled",
+            ...describeMemoryChannel(existing.channel_id, existing.channel_name),
+          };
+        }
 
-    const latest = await getChannelMessages(this.env, input.channelId, {
-      limit: 1,
-    });
+        const latest = yield* getChannelMessages(this.env, input.channelId, {
+          limit: 1,
+        });
 
-    const cursorMessageId = latest[0]?.id ?? input.boundarySnowflake;
-    const now = new Date().toISOString();
-    void this.sql`
+        const cursorMessageId = latest[0]?.id ?? input.boundarySnowflake;
+        const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+        void this.sql`
       INSERT OR IGNORE INTO guild_memory_observer_sources (
         channel_id,
         channel_name,
@@ -216,66 +233,73 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       )
     `;
 
-    logInfo("Guild memory observation source enabled", {
-      agentName: this.name,
-      guildId: input.guildId,
-      channelId: input.channelId,
-      cursorMessageId,
-    });
+        logInfo("Guild memory observation source enabled", {
+          agentName: this.name,
+          guildId: input.guildId,
+          channelId: input.channelId,
+          cursorMessageId,
+        });
 
-    return {
-      status: "enabled",
-      ...describeMemoryChannel(input.channelId, input.channelName),
-    };
+        return {
+          status: "enabled",
+          ...describeMemoryChannel(input.channelId, input.channelName),
+        };
+      }),
+    );
   }
 
-  async startBackfill(input: {
+  startBackfill(input: {
     guildId: string;
     channelId: string;
     channelName?: string;
     messageLimit: number;
   }): Promise<StartGuildMemoryBackfillResult> {
-    const metadata = this.requireGuild(input.guildId);
-    const source = this.getSource(input.channelId);
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* (): Effect.fn.Return<
+        StartGuildMemoryBackfillResult,
+        Error
+      > {
+        const metadata = this.requireGuild(input.guildId);
+        const source = this.getSource(input.channelId);
 
-    if (!source) {
-      return {
-        status: "source_not_enabled",
-        ...describeMemoryChannel(input.channelId, input.channelName),
-      };
-    }
+        if (!source) {
+          return {
+            status: "source_not_enabled",
+            ...describeMemoryChannel(input.channelId, input.channelName),
+          };
+        }
 
-    if (
-      !Number.isInteger(input.messageLimit) ||
-      input.messageLimit < 1 ||
-      input.messageLimit > MEMORY_BACKFILL_MAX_MESSAGE_LIMIT
-    ) {
-      throw new Error(
-        `Memory backfill message limit must be from 1 to ${MEMORY_BACKFILL_MAX_MESSAGE_LIMIT}.`,
-      );
-    }
+        if (
+          !Number.isInteger(input.messageLimit) ||
+          input.messageLimit < 1 ||
+          input.messageLimit > MEMORY_BACKFILL_MAX_MESSAGE_LIMIT
+        ) {
+          return yield* new InvalidBackfillRequest({
+            message: `Memory backfill message limit must be from 1 to ${MEMORY_BACKFILL_MAX_MESSAGE_LIMIT}.`,
+          });
+        }
 
-    const active = this.getActiveBackfill(input.channelId);
+        const active = this.getActiveBackfill(input.channelId);
 
-    if (active) {
-      return {
-        status: "already_running",
-        ...describeMemoryChannel(input.channelId, source.channel_name),
-        backfill: formatBackfillStatus(active),
-      };
-    }
+        if (active) {
+          return {
+            status: "already_running",
+            ...describeMemoryChannel(input.channelId, source.channel_name),
+            backfill: formatBackfillStatus(active),
+          };
+        }
 
-    this.discardFailedBackfills(input.channelId);
-    const previous = this.getLatestCompletedBackfill(input.channelId);
+        this.discardFailedBackfills(input.channelId);
+        const previous = this.getLatestCompletedBackfill(input.channelId);
 
-    const beforeMessageId =
-      previous?.oldest_scanned_message_id ??
-      source.backfill_boundary_message_id ??
-      discordSnowflakeAtEndOfTimestamp(source.enabled_at_utc);
+        const beforeMessageId =
+          previous?.oldest_scanned_message_id ??
+          source.backfill_boundary_message_id ??
+          discordSnowflakeAtEndOfTimestamp(source.enabled_at_utc);
 
-    const backfillId = crypto.randomUUID();
-    const now = new Date().toISOString();
-    void this.sql`
+        const backfillId = crypto.randomUUID();
+        const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+        void this.sql`
       INSERT INTO guild_memory_backfill_jobs (
         backfill_id,
         channel_id,
@@ -316,22 +340,24 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         NULL
       )
     `;
-    await this.scheduleBackfill(backfillId, 1);
-    const job = this.requireBackfill(backfillId);
-    logInfo("Guild memory channel backfill started", {
-      agentName: this.name,
-      guildId: input.guildId,
-      channelId: input.channelId,
-      backfillId,
-      messageLimit: input.messageLimit,
-      beforeMessageId,
-    });
+        yield* this.scheduleBackfill(backfillId, 1);
+        const job = this.requireBackfill(backfillId);
+        logInfo("Guild memory channel backfill started", {
+          agentName: this.name,
+          guildId: input.guildId,
+          channelId: input.channelId,
+          backfillId,
+          messageLimit: input.messageLimit,
+          beforeMessageId,
+        });
 
-    return {
-      status: "started",
-      ...describeMemoryChannel(input.channelId, job.channel_name),
-      backfill: formatBackfillStatus(job),
-    };
+        return {
+          status: "started",
+          ...describeMemoryChannel(input.channelId, job.channel_name),
+          backfill: formatBackfillStatus(job),
+        };
+      }),
+    );
   }
 
   async disableSource(input: GuildMemorySourceInput): Promise<GuildMemorySourceMutationResult> {
@@ -457,7 +483,13 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     });
   }
 
-  async pollMemorySources() {
+  pollMemorySources() {
+    return Effect.runPromise(this.pollSources());
+  }
+
+  private pollSources = Effect.fn("pollGuildMemorySources")(function* (
+    this: GuildMemoryObserverAgent,
+  ) {
     const metadata = this.getMetadata();
 
     if (!metadata) {
@@ -480,24 +512,28 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       ORDER BY channel_id ASC
     `;
 
-    for (const source of sources) {
-      await this.pollSource(metadata, source);
-    }
+    yield* Effect.forEach(sources, (source) => this.pollSource(metadata, source), {
+      discard: true,
+    });
 
-    await this.reflectNextReadyAmbientChannel(metadata.guild_id);
+    yield* this.reflectNextReadyAmbientChannel(metadata.guild_id);
     const activeBackfill = this.getOldestActiveBackfill();
 
     if (activeBackfill) {
-      await this.processBackfill({ backfillId: activeBackfill.backfill_id });
+      yield* this.runBackfillStep(activeBackfill.backfill_id);
     }
 
-    await this.memoryReflections.pruneTerminalRecords(OBSERVER_REFLECTION_RETENTION_MS);
-  }
+    yield* this.memoryReflections.pruneTerminalRecords(OBSERVER_REFLECTION_RETENTION_MS);
+  });
 
-  private async pollSource(metadata: ObserverMetadataRow, source: ObserverSourceRow) {
+  private pollSource = Effect.fn("pollMemorySource")(function* (
+    this: GuildMemoryObserverAgent,
+    metadata: ObserverMetadataRow,
+    source: ObserverSourceRow,
+  ) {
     const guildId = metadata.guild_id;
-    try {
-      const fetched = await readDiscordMessagesAfterCursor(
+    yield* Effect.gen({ self: this }, function* () {
+      const fetched = yield* readDiscordMessagesAfterCursor(
         this.env,
         source.channel_id,
         source.cursor_message_id,
@@ -598,10 +634,13 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
           },
         );
       }
-    } catch (error) {
-      const now = new Date().toISOString();
-      const message = truncateError(getErrorMessage(error));
-      void this.sql`
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          const error = Cause.squash(cause);
+          const now = new Date().toISOString();
+          const message = truncateError(getErrorMessage(error));
+          void this.sql`
         UPDATE guild_memory_observer_sources
         SET
           updated_at_utc = ${now},
@@ -609,16 +648,21 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
           last_error = ${message}
         WHERE channel_id = ${source.channel_id}
       `;
-      logWarn("Guild memory observer channel poll failed", {
-        agentName: this.name,
-        guildId,
-        channelId: source.channel_id,
-        error: message,
-      });
-    }
-  }
+          logWarn("Guild memory observer channel poll failed", {
+            agentName: this.name,
+            guildId,
+            channelId: source.channel_id,
+            error: message,
+          });
+        }),
+      ),
+    );
+  });
 
-  private async reflectNextReadyAmbientChannel(guildId: string) {
+  private reflectNextReadyAmbientChannel = Effect.fn("reflectNextReadyAmbientChannel")(function* (
+    this: GuildMemoryObserverAgent,
+    guildId: string,
+  ) {
     const metadata = this.requireGuild(guildId);
     const readyChannel = this.getReadyAmbientChannel(metadata.generation);
 
@@ -665,8 +709,8 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       }
     };
 
-    try {
-      const result = await this.reflectChannelEvidence({
+    yield* Effect.gen({ self: this }, function* () {
+      const result = yield* this.reflectChannelEvidence({
         kind: "ambient",
         guildId,
         correlationId,
@@ -678,9 +722,10 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         return;
       }
 
-      try {
-        assertCanCommit();
-      } catch {
+      const canCommit = yield* Effect.try({ try: assertCanCommit, catch: getErrorMessage }).pipe(
+        Effect.isSuccess,
+      );
+      if (!canCommit) {
         return;
       }
 
@@ -704,39 +749,44 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
           reflection && "deletedCount" in reflection ? reflection.deletedCount : undefined,
         attempts: reflection?.attempts,
       });
-    } catch (error) {
-      const failure = this.recordAmbientReflectionFailure({
-        channelId: readyChannel.channel_id,
-        correlationId,
-        generation: metadata.generation,
-        evidence,
-        error: truncateError(getErrorMessage(error)),
-      });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          const error = Cause.squash(cause);
+          const failure = this.recordAmbientReflectionFailure({
+            channelId: readyChannel.channel_id,
+            correlationId,
+            generation: metadata.generation,
+            evidence,
+            error: truncateError(getErrorMessage(error)),
+          });
 
-      if (!failure) {
-        logInfo("Guild memory observer reflection boundary advanced", {
-          agentName: this.name,
-          guildId,
-          channelId: readyChannel.channel_id,
-          correlationId,
-        });
+          if (!failure) {
+            logInfo("Guild memory observer reflection boundary advanced", {
+              agentName: this.name,
+              guildId,
+              channelId: readyChannel.channel_id,
+              correlationId,
+            });
 
-        return;
-      }
+            return;
+          }
 
-      logWarn("Guild memory observer reflection failed", {
-        agentName: this.name,
-        guildId,
-        channelId: readyChannel.channel_id,
-        correlationId,
-        messageCount: evidence.length,
-        failureCount: failure.failureCount,
-        terminal: failure.terminal,
-        retryAfterUtc: failure.retryAfterUtc,
-        error: failure.error,
-      });
-    }
-  }
+          logWarn("Guild memory observer reflection failed", {
+            agentName: this.name,
+            guildId,
+            channelId: readyChannel.channel_id,
+            correlationId,
+            messageCount: evidence.length,
+            failureCount: failure.failureCount,
+            terminal: failure.terminal,
+            retryAfterUtc: failure.retryAfterUtc,
+            error: failure.error,
+          });
+        }),
+      ),
+    );
+  });
 
   private completeAmbientBatch(input: {
     channelId: string;
@@ -889,7 +939,10 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     `[0];
   }
 
-  private async reflectChannelEvidence(input: ChannelReflectionInput) {
+  private reflectChannelEvidence = Effect.fn("reflectObservedChannelEvidence")(function* (
+    this: GuildMemoryObserverAgent,
+    input: ChannelReflectionInput,
+  ) {
     const leaseOwner = `${input.kind}:${crypto.randomUUID()}`;
 
     if (!this.tryAcquireReflectionLease(leaseOwner)) {
@@ -921,18 +974,21 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       assertCanCommit: () => input.assertCanCommit(),
     });
 
-    try {
-      return {
-        status: "completed",
-        reflection: await runner.run(snapshot),
-      } as const;
-    } finally {
-      this.releaseReflectionLease(leaseOwner);
-    }
+    return yield* runner.run(snapshot).pipe(
+      Effect.map((reflection) => ({ status: "completed", reflection }) as const),
+      Effect.ensuring(Effect.sync(() => this.releaseReflectionLease(leaseOwner))),
+    );
+  });
+
+  processBackfill(payload: { backfillId: string }) {
+    return Effect.runPromise(this.runBackfillStep(payload.backfillId));
   }
 
-  async processBackfill(payload: { backfillId: string }) {
-    const initial = this.getBackfill(payload.backfillId);
+  private runBackfillStep = Effect.fn("runGuildMemoryBackfillStep")(function* (
+    this: GuildMemoryObserverAgent,
+    backfillId: string,
+  ) {
+    const initial = this.getBackfill(backfillId);
 
     if (!initial || !isActiveBackfill(initial.status)) {
       return;
@@ -944,9 +1000,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       return;
     }
 
-    let nextDelaySeconds: number | undefined;
-
-    try {
+    const nextDelaySeconds = yield* Effect.gen({ self: this }, function* () {
       const job = this.requireBackfill(initial.backfill_id);
       const metadata = this.getMetadata();
 
@@ -956,38 +1010,45 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         return;
       }
 
-      nextDelaySeconds =
+      const delay =
         job.status === "collecting"
-          ? await this.collectBackfillPage(job)
-          : await this.reflectBackfillBatch(metadata.guild_id, job);
+          ? yield* this.collectBackfillPage(job)
+          : yield* this.reflectBackfillBatch(metadata.guild_id, job);
       void this.sql`
         UPDATE guild_memory_backfill_jobs
         SET failure_count = 0, last_error = NULL
         WHERE backfill_id = ${job.backfill_id}
       `;
-    } catch (error) {
-      const current = this.getBackfill(initial.backfill_id);
+      return delay;
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.gen({ self: this }, function* () {
+          if (Cause.hasInterruptsOnly(cause)) {
+            return yield* Effect.interrupt;
+          }
+          const error = Cause.squash(cause);
+          const current = this.getBackfill(initial.backfill_id);
 
-      if (!current || !isActiveBackfill(current.status)) {
-        return;
-      }
+          if (!current || !isActiveBackfill(current.status)) {
+            return;
+          }
 
-      if (current.generation !== initial.generation) {
-        nextDelaySeconds = MEMORY_BACKFILL_NEXT_STEP_SECONDS;
-        logInfo("Guild memory channel backfill generation advanced", {
-          agentName: this.name,
-          backfillId: current.backfill_id,
-          channelId: current.channel_id,
-          previousGeneration: initial.generation,
-          generation: current.generation,
-        });
-      } else {
-        const failureCount = current.failure_count + 1;
-        const message = truncateError(getErrorMessage(error));
-        const now = new Date().toISOString();
+          if (current.generation !== initial.generation) {
+            logInfo("Guild memory channel backfill generation advanced", {
+              agentName: this.name,
+              backfillId: current.backfill_id,
+              channelId: current.channel_id,
+              previousGeneration: initial.generation,
+              generation: current.generation,
+            });
+            return MEMORY_BACKFILL_NEXT_STEP_SECONDS;
+          } else {
+            const failureCount = current.failure_count + 1;
+            const message = truncateError(getErrorMessage(error));
+            const now = new Date(yield* Clock.currentTimeMillis).toISOString();
 
-        if (failureCount >= MEMORY_BACKFILL_MAX_FAILURES) {
-          void this.sql`
+            if (failureCount >= MEMORY_BACKFILL_MAX_FAILURES) {
+              void this.sql`
             UPDATE guild_memory_backfill_jobs
             SET
               status = 'failed',
@@ -997,8 +1058,8 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
               last_error = ${message}
             WHERE backfill_id = ${current.backfill_id}
           `;
-        } else {
-          void this.sql`
+            } else {
+              void this.sql`
             UPDATE guild_memory_backfill_jobs
             SET
               failure_count = ${failureCount},
@@ -1006,28 +1067,36 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
               last_error = ${message}
             WHERE backfill_id = ${current.backfill_id}
           `;
-          nextDelaySeconds = MEMORY_BACKFILL_REFLECTION_DELAY_SECONDS;
-        }
+            }
 
-        logWarn("Guild memory channel backfill step failed", {
-          agentName: this.name,
-          backfillId: current.backfill_id,
-          channelId: current.channel_id,
-          failureCount,
-          terminal: failureCount >= MEMORY_BACKFILL_MAX_FAILURES,
-          error: message,
-        });
-      }
-    } finally {
-      this.releaseBackfillStepLease(initial.backfill_id, stepOwner);
-    }
+            logWarn("Guild memory channel backfill step failed", {
+              agentName: this.name,
+              backfillId: current.backfill_id,
+              channelId: current.channel_id,
+              failureCount,
+              terminal: failureCount >= MEMORY_BACKFILL_MAX_FAILURES,
+              error: message,
+            });
+            return failureCount < MEMORY_BACKFILL_MAX_FAILURES
+              ? MEMORY_BACKFILL_REFLECTION_DELAY_SECONDS
+              : undefined;
+          }
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => this.releaseBackfillStepLease(initial.backfill_id, stepOwner)),
+      ),
+    );
 
     if (nextDelaySeconds !== undefined) {
-      await this.scheduleBackfill(initial.backfill_id, nextDelaySeconds);
+      yield* this.scheduleBackfill(initial.backfill_id, nextDelaySeconds);
     }
-  }
+  });
 
-  private async collectBackfillPage(job: BackfillJobRow) {
+  private collectBackfillPage = Effect.fn("collectBackfillPage")(function* (
+    this: GuildMemoryObserverAgent,
+    job: BackfillJobRow,
+  ) {
     const remaining = job.message_limit - job.scanned_message_count;
 
     if (remaining <= 0) {
@@ -1038,7 +1107,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
 
     const requested = Math.min(MEMORY_BACKFILL_PAGE_SIZE, remaining);
 
-    const page = await readDiscordMessagesBeforeCursor(
+    const page = yield* readDiscordMessagesBeforeCursor(
       this.env,
       job.channel_id,
       job.before_message_id,
@@ -1058,7 +1127,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     }
 
     let collectedCount = 0;
-    const observedAtUtc = new Date().toISOString();
+    const observedAtUtc = new Date(yield* Clock.currentTimeMillis).toISOString();
 
     for (const message of page) {
       const evidence = createChannelMessageEvidence(
@@ -1108,11 +1177,15 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     });
 
     return MEMORY_BACKFILL_NEXT_STEP_SECONDS;
-  }
+  });
 
-  private async reflectBackfillBatch(guildId: string, job: BackfillJobRow) {
+  private reflectBackfillBatch = Effect.fn("reflectBackfillBatch")(function* (
+    this: GuildMemoryObserverAgent,
+    guildId: string,
+    job: BackfillJobRow,
+  ) {
     if (this.hasReadyAmbientChannel(job.generation)) {
-      await this.reflectNextReadyAmbientChannel(guildId);
+      yield* this.reflectNextReadyAmbientChannel(guildId);
 
       return MEMORY_BACKFILL_REFLECTION_DELAY_SECONDS;
     }
@@ -1162,7 +1235,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       }
     };
 
-    const result = await this.reflectChannelEvidence({
+    const result = yield* this.reflectChannelEvidence({
       kind: "backfill",
       guildId,
       correlationId,
@@ -1175,9 +1248,10 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       return MEMORY_BACKFILL_REFLECTION_DELAY_SECONDS;
     }
 
-    try {
-      assertCanCommit();
-    } catch {
+    const canCommit = yield* Effect.try({ try: assertCanCommit, catch: getErrorMessage }).pipe(
+      Effect.isSuccess,
+    );
+    if (!canCommit) {
       return undefined;
     }
 
@@ -1191,7 +1265,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       );
     }
 
-    const now = new Date().toISOString();
+    const now = new Date(yield* Clock.currentTimeMillis).toISOString();
     void this.sql`
       UPDATE guild_memory_backfill_jobs
       SET
@@ -1213,7 +1287,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     });
 
     return MEMORY_BACKFILL_REFLECTION_DELAY_SECONDS;
-  }
+  });
 
   private hasReadyAmbientChannel(generation: number) {
     return Boolean(this.getReadyAmbientChannel(generation));
@@ -1333,8 +1407,10 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     );
   }
 
-  private async scheduleBackfill(backfillId: string, delaySeconds: number) {
-    await this.schedule(delaySeconds, "processBackfill", { backfillId }, { idempotent: true });
+  private scheduleBackfill(backfillId: string, delaySeconds: number) {
+    return platform(() =>
+      this.schedule(delaySeconds, "processBackfill", { backfillId }, { idempotent: true }),
+    );
   }
 
   private advanceObservationGeneration(currentGeneration: number, nextGeneration: number) {
@@ -1377,8 +1453,10 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     });
   }
 
-  private async ensureObserverPollSchedule() {
-    const intervalSchedules = await this.listSchedules({ type: "interval" });
+  private ensureObserverPollSchedule = Effect.fn("ensureObserverPollSchedule")(function* (
+    this: GuildMemoryObserverAgent,
+  ) {
+    const intervalSchedules = yield* platform(() => this.listSchedules({ type: "interval" }));
 
     for (const schedule of intervalSchedules) {
       if (
@@ -1386,12 +1464,12 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         schedule.callback === "pollMemorySources" &&
         schedule.intervalSeconds !== OBSERVER_POLL_INTERVAL_SECONDS
       ) {
-        await this.cancelSchedule(schedule.id);
+        yield* platform(() => this.cancelSchedule(schedule.id));
       }
     }
 
-    await this.scheduleEvery(OBSERVER_POLL_INTERVAL_SECONDS, "pollMemorySources");
-  }
+    yield* platform(() => this.scheduleEvery(OBSERVER_POLL_INTERVAL_SECONDS, "pollMemorySources"));
+  });
 
   private markBackfillReflecting(backfillId: string) {
     const now = new Date().toISOString();

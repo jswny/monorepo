@@ -1,6 +1,6 @@
-import { z } from "zod";
-import { logError, logInfo, logWarn } from "./logging";
-import { readResponseTextWithLimit } from "./http";
+import { Clock, Effect, Result, Schema } from "effect";
+import { logInfo, logWarn } from "./logging";
+import { requestProviderJson } from "./provider-http";
 
 export type SearchEnv = {
   EXA_API_KEY?: string;
@@ -28,31 +28,31 @@ export type UrlSummaryResponse = {
   error?: string;
 };
 
-const kagiSummaryResponse = z.object({
-  data: z.object({ output: z.string().optional() }).optional(),
+const kagiSummaryResponse = Schema.Struct({
+  data: Schema.optionalKey(Schema.Struct({ output: Schema.optionalKey(Schema.String) })),
 });
-type KagiSummaryResponse = z.infer<typeof kagiSummaryResponse>;
 
 const EXA_SEARCH_URL = "https://api.exa.ai/search";
 const KAGI_SUMMARIZE_URL = "https://kagi.com/api/v0/summarize";
 const SEARCH_RESULT_COUNT = 6;
 const SEARCH_HIGHLIGHT_MAX_CHARACTERS = 20_000;
-const REQUEST_TIMEOUT_MS = 30_000;
-const RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
+const requestBudget = { timeoutMs: 30_000, maxBytes: 2 * 1024 * 1024 };
 
-const exaResult = z.object({
-  title: z.string(),
-  url: z.string(),
-  highlights: z.unknown().optional(),
-  publishedDate: z.unknown().optional(),
+const exaResult = Schema.Struct({
+  title: Schema.String,
+  url: Schema.String,
+  highlights: Schema.optionalKey(Schema.Unknown),
+  publishedDate: Schema.optionalKey(Schema.Unknown),
 });
-const exaSearchResponse = z.object({
-  results: z.array(z.unknown()).optional(),
-  requestId: z.string().optional(),
-  costDollars: z.object({ total: z.number().optional() }).optional(),
-  notices: z.array(z.object({ message: z.string().optional() }).nullable()).optional(),
+const exaSearchResponse = Schema.Struct({
+  results: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  requestId: Schema.optionalKey(Schema.String),
+  costDollars: Schema.optionalKey(Schema.Struct({ total: Schema.optionalKey(Schema.Finite) })),
+  notices: Schema.optionalKey(
+    Schema.Array(Schema.NullOr(Schema.Struct({ message: Schema.optionalKey(Schema.String) }))),
+  ),
 });
-type ExaSearchResponse = z.infer<typeof exaSearchResponse>;
+type ExaSearchResponse = typeof exaSearchResponse.Type;
 
 function normalizePublishedDate(value: unknown) {
   if (typeof value !== "string") {
@@ -68,11 +68,11 @@ function normalizeSearchResults(results: ExaSearchResponse["results"]) {
   let remainingCharacters = SEARCH_HIGHLIGHT_MAX_CHARACTERS;
 
   return (results ?? []).slice(0, SEARCH_RESULT_COUNT).flatMap((value) => {
-    const parsed = exaResult.safeParse(value);
-    if (!parsed.success) {
+    const parsed = Schema.decodeUnknownResult(exaResult)(value);
+    if (Result.isFailure(parsed)) {
       return [];
     }
-    const item = parsed.data;
+    const item = parsed.success;
 
     const highlights: Array<string> = [];
 
@@ -104,26 +104,24 @@ function normalizeSearchResults(results: ExaSearchResponse["results"]) {
   });
 }
 
-export async function searchWeb(
+export const searchWeb = Effect.fn("searchWeb")(function* (
   env: SearchEnv,
   query: string,
-  domains?: Array<string>,
-): Promise<SearchResponse> {
-  const retrieved_at_utc = new Date().toISOString();
+  domains?: ReadonlyArray<string>,
+): Effect.fn.Return<SearchResponse> {
+  const retrieved_at_utc = new Date(yield* Clock.currentTimeMillis).toISOString();
+  const failure = (error: string): SearchResponse => ({
+    query,
+    results: [],
+    retrieved_at_utc,
+    error,
+  });
   const apiKey = env.EXA_API_KEY?.trim();
+  const context = { provider: "exa", endpoint: "search" };
 
   if (!apiKey) {
-    logWarn("Exa search skipped because API key is not configured", {
-      provider: "exa",
-      endpoint: "search",
-    });
-
-    return {
-      query,
-      results: [],
-      retrieved_at_utc,
-      error: "EXA_API_KEY is not configured.",
-    };
+    logWarn("Exa search skipped because API key is not configured", context);
+    return failure("EXA_API_KEY is not configured.");
   }
 
   const request = {
@@ -132,183 +130,111 @@ export async function searchWeb(
     numResults: SEARCH_RESULT_COUNT,
     contents: { highlights: true },
   };
-
-  let response: Response;
-
-  try {
-    response = await fetch(EXA_SEARCH_URL, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "x-api-key": apiKey,
-        "Content-Type": "application/json",
+  const result = yield* Effect.result(
+    requestProviderJson(
+      EXA_SEARCH_URL,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "x-api-key": apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(domains?.length ? { ...request, includeDomains: domains } : request),
       },
-      body: JSON.stringify(domains?.length ? { ...request, includeDomains: domains } : request),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (error) {
-    logError("Exa search request failed", error, {
-      provider: "exa",
-      endpoint: "search",
-    });
+      exaSearchResponse,
+      requestBudget,
+    ),
+  );
 
-    return {
-      query,
-      results: [],
-      retrieved_at_utc,
-      error: "Exa search request failed.",
-    };
+  if (Result.isFailure(result)) {
+    const error = result.failure;
+    logWarn("Exa search failed", {
+      ...context,
+      errorType: error._tag,
+      status: error._tag === "ProviderStatusError" ? error.status : undefined,
+    });
+    switch (error._tag) {
+      case "ProviderStatusError":
+        return failure(`Exa search failed with ${error.status} ${error.statusText}.`);
+      case "ProviderResponseError":
+        return failure("Exa search returned an invalid response.");
+      case "TimeoutError":
+        return failure("Exa search timed out.");
+      case "ProviderTransportError":
+        return failure("Exa search request failed.");
+    }
   }
 
-  if (!response.ok) {
-    logWarn("Exa search returned an error", {
-      provider: "exa",
-      endpoint: "search",
-      status: response.status,
-      statusText: response.statusText,
-    });
-
-    return {
-      query,
-      results: [],
-      retrieved_at_utc,
-      error: `Exa search failed with ${response.status} ${response.statusText}.`,
-    };
+  const payload = result.success;
+  if (!payload.results) {
+    logWarn("Exa search returned no results array", { ...context, requestId: payload.requestId });
+    return failure("Exa search returned an unexpected response.");
   }
-
-  let payload: ExaSearchResponse;
-
-  try {
-    payload = exaSearchResponse.parse(
-      JSON.parse(await readResponseTextWithLimit(response, RESPONSE_MAX_BYTES)),
-    );
-  } catch (error) {
-    logError("Exa search returned invalid JSON", error, {
-      provider: "exa",
-      endpoint: "search",
-    });
-
-    return {
-      query,
-      results: [],
-      retrieved_at_utc,
-      error: "Exa search returned invalid JSON.",
-    };
-  }
-
-  if (!Array.isArray(payload?.results)) {
-    logWarn("Exa search returned no results array", {
-      provider: "exa",
-      endpoint: "search",
-      requestId: payload?.requestId,
-    });
-
-    return {
-      query,
-      results: [],
-      retrieved_at_utc,
-      error: "Exa search returned an unexpected response.",
-    };
-  }
-
   const results = normalizeSearchResults(payload.results);
   logInfo("Exa search completed", {
-    provider: "exa",
-    endpoint: "search",
+    ...context,
     requestId: payload.requestId,
     resultCount: results.length,
     costDollars: payload.costDollars?.total,
   });
-
   return {
     query,
     results,
     retrieved_at_utc,
-    notices: Array.isArray(payload.notices)
-      ? payload.notices.flatMap((notice) =>
-          typeof notice?.message === "string" ? [notice.message] : [],
-        )
-      : undefined,
+    notices: payload.notices?.flatMap((notice) =>
+      notice?.message === undefined ? [] : [notice.message],
+    ),
   };
-}
+});
 
-export async function summarizeUrl(env: SearchEnv, url: string): Promise<UrlSummaryResponse> {
+export const summarizeUrl = Effect.fn("summarizeUrl")(function* (
+  env: SearchEnv,
+  url: string,
+): Effect.fn.Return<UrlSummaryResponse> {
   const apiKey = env.KAGI_API_KEY?.trim();
+  const context = { provider: "kagi", endpoint: "summarize" };
 
   if (!apiKey) {
-    logWarn("Kagi summarize skipped because API key is not configured", {
-      provider: "kagi",
-      endpoint: "summarize",
-    });
-
-    return {
-      url,
-      error: "KAGI_API_KEY is not configured.",
-    };
+    logWarn("Kagi summarize skipped because API key is not configured", context);
+    return { url, error: "KAGI_API_KEY is not configured." };
   }
 
-  let response: Response;
-
-  try {
-    response = await fetch(KAGI_SUMMARIZE_URL, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bot ${apiKey}`,
-        "Content-Type": "application/json",
+  const result = yield* Effect.result(
+    requestProviderJson(
+      KAGI_SUMMARIZE_URL,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bot ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ url }),
       },
-      body: JSON.stringify({ url }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (error) {
-    logError("Kagi summarize request failed", error, {
-      provider: "kagi",
-      endpoint: "summarize",
-    });
+      kagiSummaryResponse,
+      requestBudget,
+    ),
+  );
 
-    return {
-      url,
-      error: "Kagi summarize request failed.",
-    };
+  if (Result.isFailure(result)) {
+    const error = result.failure;
+    logWarn("Kagi summarize failed", {
+      ...context,
+      errorType: error._tag,
+      status: error._tag === "ProviderStatusError" ? error.status : undefined,
+    });
+    switch (error._tag) {
+      case "ProviderStatusError":
+        return { url, error: `Kagi summarize failed with ${error.status} ${error.statusText}.` };
+      case "ProviderResponseError":
+        return { url, error: "Kagi summarize returned an invalid response." };
+      case "TimeoutError":
+        return { url, error: "Kagi summarize timed out." };
+      case "ProviderTransportError":
+        return { url, error: "Kagi summarize request failed." };
+    }
   }
 
-  if (!response.ok) {
-    const body = await readResponseTextWithLimit(response, RESPONSE_MAX_BYTES).catch(() => "");
-
-    logWarn("Kagi summarize returned an error", {
-      provider: "kagi",
-      endpoint: "summarize",
-      status: response.status,
-      statusText: response.statusText,
-      body: body.slice(0, 500),
-    });
-
-    return {
-      url,
-      error: `Kagi summarize failed with ${response.status} ${response.statusText}.`,
-    };
-  }
-
-  let payload: KagiSummaryResponse;
-
-  try {
-    payload = kagiSummaryResponse.parse(
-      JSON.parse(await readResponseTextWithLimit(response, RESPONSE_MAX_BYTES)),
-    );
-  } catch (error) {
-    logError("Kagi summarize returned invalid JSON", error, {
-      provider: "kagi",
-      endpoint: "summarize",
-    });
-
-    return {
-      url,
-      error: "Kagi summarize returned invalid JSON.",
-    };
-  }
-
-  return {
-    url,
-    summary: payload.data?.output,
-  };
-}
+  return { url, summary: result.success.data?.output };
+});

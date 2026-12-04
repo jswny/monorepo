@@ -1,38 +1,48 @@
 import { defineDiscordTool } from "./definition";
-import { z } from "zod";
+import { Schema } from "effect";
 import { searchWeb, summarizeUrl } from "../search";
 import type { SearchEnv } from "../search";
 
-const searchResultSchema = z.object({
-  title: z.string().describe("Reference title"),
-  url: z.string().describe("Reference URL"),
-  highlights: z.array(z.string()).describe("Query-relevant page excerpts"),
-  published_at_utc: z
-    .string()
-    .optional()
-    .describe("Source publication time in ISO 8601 UTC, when available"),
+const searchResultSchema = Schema.Struct({
+  title: Schema.String.annotate({ description: "Reference title" }),
+  url: Schema.String.annotate({ description: "Reference URL" }),
+  highlights: Schema.mutable(Schema.Array(Schema.String)).annotate({
+    description: "Query-relevant page excerpts",
+  }),
+  published_at_utc: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Source publication time in ISO 8601 UTC, when available",
+    }),
+  ),
 });
 
-const searchResponseSchema = z.object({
-  query: z.string().describe("The query sent to web search"),
-  results: z.array(searchResultSchema).describe("Web results with excerpts relevant to the query"),
-  retrieved_at_utc: z.string().describe("Search time in ISO 8601 UTC"),
-  notices: z
-    .array(z.string())
-    .optional()
-    .describe("Provider notices about how results were produced"),
-  error: z.string().optional().describe("Error message when search failed"),
+const searchResponseSchema = Schema.Struct({
+  query: Schema.String.annotate({ description: "The query sent to web search" }),
+  results: Schema.mutable(Schema.Array(searchResultSchema)).annotate({
+    description: "Web results with excerpts relevant to the query",
+  }),
+  retrieved_at_utc: Schema.String.annotate({ description: "Search time in ISO 8601 UTC" }),
+  notices: Schema.optionalKey(
+    Schema.mutable(Schema.Array(Schema.String)).annotate({
+      description: "Provider notices about how results were produced",
+    }),
+  ),
+  error: Schema.optionalKey(
+    Schema.String.annotate({ description: "Error message when search failed" }),
+  ),
 });
 
-const urlSummaryResponseSchema = z.object({
-  url: z.string().describe("The summarized URL"),
-  summary: z.string().optional().describe("The URL summary"),
-  error: z.string().optional().describe("Error message when summarization failed"),
+const urlSummaryResponseSchema = Schema.Struct({
+  url: Schema.String.annotate({ description: "The summarized URL" }),
+  summary: Schema.optionalKey(Schema.String.annotate({ description: "The URL summary" })),
+  error: Schema.optionalKey(
+    Schema.String.annotate({ description: "Error message when summarization failed" }),
+  ),
 });
 
-type SearchToolResponse = z.infer<typeof searchResponseSchema>;
+type SearchToolResponse = typeof searchResponseSchema.Type;
 
-type UrlSummaryToolResponse = z.infer<typeof urlSummaryResponseSchema>;
+type UrlSummaryToolResponse = typeof urlSummaryResponseSchema.Type;
 
 export function createSearchTools(env: SearchEnv) {
   return {
@@ -40,16 +50,20 @@ export function createSearchTools(env: SearchEnv) {
       recovery: "read",
       description:
         "Search the web for current facts, recent events, external sources, or anything the user asks you to look up. Returns source URLs and relevant page excerpts, not a generated answer. Use the excerpts as evidence and cite the supporting URLs. Use domains only when the user requests specific sources or an authoritative site is needed; provide hostnames or hostname/path prefixes, not full URLs. Keep private Discord context out of the search query unless it is necessary for the user's request.",
-      input: z.object({
-        query: z.string().min(1).describe("A focused web search query"),
-        domains: z
-          .array(z.string().min(1))
-          .min(1)
-          .max(3)
-          .optional()
-          .describe("Optional hostnames or hostname/path prefixes to search within, up to 3"),
+      input: Schema.Struct({
+        query: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description: "A focused web search query",
+        }),
+        domains: Schema.optionalKey(
+          Schema.mutable(Schema.Array(Schema.String.check(Schema.isMinLength(1))))
+            .check(Schema.isMinLength(1))
+            .check(Schema.isMaxLength(3))
+            .annotate({
+              description: "Optional hostnames or hostname/path prefixes to search within, up to 3",
+            }),
+        ),
       }),
-      execute: async ({ query, domains }) => searchWeb(env, query, domains),
+      execute: ({ query, domains }) => searchWeb(env, query, domains),
       format: formatSearchOutput,
     }),
 
@@ -57,10 +71,12 @@ export function createSearchTools(env: SearchEnv) {
       recovery: "effect",
       description:
         "Summarize the content at a specific URL. Use when the user asks to summarize, explain, or extract the main points from a link.",
-      input: z.object({
-        url: z.string().url().describe("The complete URL to summarize"),
+      input: Schema.Struct({
+        url: Schema.toEncoded(Schema.URLFromString)
+          .check(Schema.makeFilter((value) => URL.canParse(value) || "Expected a valid URL"))
+          .annotate({ description: "The complete URL to summarize" }),
       }),
-      execute: async ({ url }) => summarizeUrl(env, url),
+      execute: ({ url }) => summarizeUrl(env, url),
       format: formatUrlSummaryOutput,
     }),
   };

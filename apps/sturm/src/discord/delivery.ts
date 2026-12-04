@@ -1,3 +1,5 @@
+import { durableTransaction, platform } from "../platform";
+import { Data, Effect } from "effect";
 import { AttachmentSelectionError } from "../artifacts";
 import type { StoredResponseArtifact } from "../artifacts";
 import { isTimestampBefore, pruneDurableStorageRecords } from "../storage-prune";
@@ -129,118 +131,154 @@ export function isDiscordInteractionExpired(record: DiscordDeliveryRecord) {
   );
 }
 
-export async function readDiscordResetState(storage: Pick<DurableObjectStorage, "get">) {
-  const meta = await storage.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY);
+export const readDiscordResetState = Effect.fn("readDiscordResetState")(function* (
+  storage: Pick<DurableObjectStorage, "get">,
+) {
+  const meta = yield* platform(() => storage.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY));
   return { activeResetId: meta?.activeResetId, resetSequence: meta?.resetSequence };
-}
+});
+
+class DiscordDeliveryStateError extends Data.TaggedError("DiscordDeliveryStateError")<{
+  message: string;
+}> {}
 
 export class DiscordDeliveryStore {
   constructor(private storage: DurableObjectStorage) {}
 
-  async create(
+  create = Effect.fn("create")(function* (
+    this: DiscordDeliveryStore,
     input: DiscordChatAdmissionInput | DiscordDeliveryResetInput,
-    pendingPreparation = false,
-  ): Promise<DiscordDeliveryCreateResult> {
+    pendingPreparation: boolean = false,
+  ): Effect.fn.Return<DiscordDeliveryCreateResult, Error> {
     const now = new Date().toISOString();
 
     const correlationId = "request" in input ? input.request.correlationId : input.correlationId;
 
     const deliveryKey = getDiscordDeliveryKey(correlationId);
 
-    return this.storage.transaction(async (txn) => {
-      const existing = await txn.get<DiscordDeliveryRecord>(deliveryKey);
+    return yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const existing = yield* platform(() => txn.get<DiscordDeliveryRecord>(deliveryKey));
 
-      if (existing) {
-        return { created: false, record: existing };
-      }
-
-      const meta =
-        (await txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY)) ?? getDefaultDeliveryMeta();
-
-      if (meta.activeResetId) {
-        throw new Error(DISCORD_CHANNEL_RESETTING);
-      }
-      if (
-        "request" in input &&
-        input.request.sourceCorrelationId &&
-        meta.resetSequence !== undefined
-      ) {
-        const source = await txn.get<DiscordDeliveryRecord>(
-          getDiscordDeliveryKey(input.request.sourceCorrelationId),
-        );
-        if (!source || source.sequence < meta.resetSequence) {
-          throw new Error("This confirmation was retired by a channel reset.");
+        if (existing) {
+          return { created: false, record: existing };
         }
-      }
 
-      const sequence = meta.nextSequence++;
-      const record = createDiscordDeliveryRecord(input, sequence, now);
-      if (record.type === "chat" && pendingPreparation) {
-        record.pendingPreparation = true;
-      }
-      if (record.type === "reset") {
-        meta.activeResetId = correlationId;
-        meta.resetSequence = sequence;
-      }
+        const meta =
+          (yield* platform(() => txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY))) ??
+          getDefaultDeliveryMeta();
 
-      await txn.put(DISCORD_DELIVERY_META_KEY, meta);
-      await txn.put(deliveryKey, record);
-      await txn.put(getDiscordActiveDeliveryKey(correlationId), true);
-
-      return { created: true, record };
-    });
-  }
-
-  async getResetState() {
-    return readDiscordResetState(this.storage);
-  }
-
-  async getDelivery(correlationId: string) {
-    return this.storage.get<DiscordDeliveryRecord>(getDiscordDeliveryKey(correlationId));
-  }
-
-  async beginResponsePart(correlationId: string, index: number, kind: "edit" | "create") {
-    return this.storage.transaction(async (txn) => {
-      const key = getDiscordDeliveryKey(correlationId);
-      const record = await txn.get<DiscordDeliveryRecord>(key);
-      if (!record || isTerminalDelivery(record)) {
-        throw new Error("Discord response is closed.");
-      }
-      const { nextPart, startedAt } = record.responseProgress ?? { nextPart: 0 };
-      if (index < nextPart) {
-        return false;
-      }
-      if (index !== nextPart) {
-        throw new Error("Discord response part is out of order.");
-      }
-      if (kind === "create") {
-        if (startedAt !== undefined && Date.now() - startedAt >= RESPONSE_NONCE_RETRY_WINDOW_MS) {
-          throw new Error(
-            "Discord may have accepted this response part. Its outcome is uncertain.",
-          );
+        if (meta.activeResetId) {
+          return yield* new DiscordDeliveryStateError({ message: DISCORD_CHANNEL_RESETTING });
         }
-        if (startedAt === undefined) {
-          await txn.put(key, { ...record, responseProgress: { nextPart, startedAt: Date.now() } });
+        if (
+          "request" in input &&
+          input.request.sourceCorrelationId &&
+          meta.resetSequence !== undefined
+        ) {
+          const key = getDiscordDeliveryKey(input.request.sourceCorrelationId);
+          const source = yield* platform(() => txn.get<DiscordDeliveryRecord>(key));
+          if (!source || source.sequence < meta.resetSequence) {
+            return yield* new DiscordDeliveryStateError({
+              message: "This confirmation was retired by a channel reset.",
+            });
+          }
         }
-      }
-      return true;
-    });
-  }
 
-  async completeResponsePart(correlationId: string, index: number) {
-    await this.updateDelivery(correlationId, (record) => {
+        const sequence = meta.nextSequence++;
+        const record = createDiscordDeliveryRecord(input, sequence, now);
+        if (record.type === "chat" && pendingPreparation) {
+          record.pendingPreparation = true;
+        }
+        if (record.type === "reset") {
+          meta.activeResetId = correlationId;
+          meta.resetSequence = sequence;
+        }
+
+        yield* platform(() => txn.put(DISCORD_DELIVERY_META_KEY, meta));
+        yield* platform(() => txn.put(deliveryKey, record));
+        yield* platform(() => txn.put(getDiscordActiveDeliveryKey(correlationId), true));
+
+        return { created: true, record };
+      }),
+    );
+  });
+
+  getResetState = Effect.fn("getResetState")(function* (this: DiscordDeliveryStore) {
+    return yield* readDiscordResetState(this.storage);
+  });
+
+  getDelivery = Effect.fn("getDelivery")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+  ) {
+    return yield* platform(() =>
+      this.storage.get<DiscordDeliveryRecord>(getDiscordDeliveryKey(correlationId)),
+    );
+  });
+
+  beginResponsePart = Effect.fn("beginResponsePart")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+    index: number,
+    kind: "edit" | "create",
+  ) {
+    return yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const key = getDiscordDeliveryKey(correlationId);
+        const record = yield* platform(() => txn.get<DiscordDeliveryRecord>(key));
+        if (!record || isTerminalDelivery(record)) {
+          return yield* new DiscordDeliveryStateError({ message: "Discord response is closed." });
+        }
+        const { nextPart, startedAt } = record.responseProgress ?? { nextPart: 0 };
+        if (index < nextPart) {
+          return false;
+        }
+        if (index !== nextPart) {
+          return yield* new DiscordDeliveryStateError({
+            message: "Discord response part is out of order.",
+          });
+        }
+        if (kind === "create") {
+          if (startedAt !== undefined && Date.now() - startedAt >= RESPONSE_NONCE_RETRY_WINDOW_MS) {
+            return yield* new DiscordDeliveryStateError({
+              message: "Discord may have accepted this response part. Its outcome is uncertain.",
+            });
+          }
+          if (startedAt === undefined) {
+            yield* platform(() =>
+              txn.put(key, { ...record, responseProgress: { nextPart, startedAt: Date.now() } }),
+            );
+          }
+        }
+        return true;
+      }),
+    );
+  });
+
+  completeResponsePart = Effect.fn("completeResponsePart")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+    index: number,
+  ) {
+    yield* this.updateDelivery(correlationId, (record) => {
       if (isTerminalDelivery(record) || (record.responseProgress?.nextPart ?? 0) !== index) {
         return record;
       }
       return { ...record, responseProgress: { nextPart: index + 1 } };
     });
-  }
+  });
 
-  async listActiveDeliveryRecords(limit = ACTIVE_DELIVERY_LIST_LIMIT) {
-    const activeEntries = await this.storage.list<boolean>({
-      prefix: DISCORD_ACTIVE_DELIVERY_PREFIX,
-      limit,
-    });
+  listActiveDeliveryRecords = Effect.fn("listActiveDeliveryRecords")(function* (
+    this: DiscordDeliveryStore,
+    limit: number = ACTIVE_DELIVERY_LIST_LIMIT,
+  ) {
+    const activeEntries = yield* platform(() =>
+      this.storage.list<boolean>({
+        prefix: DISCORD_ACTIVE_DELIVERY_PREFIX,
+        limit,
+      }),
+    );
 
     const activeKeys = [...activeEntries.keys()];
 
@@ -250,7 +288,7 @@ export class DiscordDeliveryStore {
 
     const indexedDeliveries =
       deliveryKeys.length > 0
-        ? await this.storage.get<DiscordDeliveryRecord>(deliveryKeys)
+        ? yield* platform(() => this.storage.get<DiscordDeliveryRecord>(deliveryKeys))
         : new Map<string, DiscordDeliveryRecord>();
 
     const records: Array<DiscordDeliveryRecord> = [];
@@ -272,10 +310,10 @@ export class DiscordDeliveryStore {
     }
 
     if (staleActiveKeys.length > 0) {
-      await this.storage.delete(staleActiveKeys);
+      yield* platform(() => this.storage.delete(staleActiveKeys));
     }
 
-    const migratedRecords = await this.migrateActiveDeliveryIndex();
+    const migratedRecords = yield* this.migrateActiveDeliveryIndex();
 
     for (const record of migratedRecords) {
       if (seen.has(record.correlationId)) {
@@ -289,10 +327,13 @@ export class DiscordDeliveryStore {
     }
 
     return records;
-  }
+  });
 
-  async markRunning(correlationId: string) {
-    await this.updateDelivery(correlationId, (record) => {
+  markRunning = Effect.fn("markRunning")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+  ) {
+    yield* this.updateDelivery(correlationId, (record) => {
       if (isTerminalDeliveryStatus(record.status)) {
         return record;
       }
@@ -312,10 +353,13 @@ export class DiscordDeliveryStore {
         updatedAt: now,
       };
     });
-  }
+  });
 
-  async markRecovering(correlationId: string) {
-    await this.updateDelivery(correlationId, (record) => {
+  markRecovering = Effect.fn("markRecovering")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+  ) {
+    yield* this.updateDelivery(correlationId, (record) => {
       if (isTerminalDeliveryStatus(record.status)) {
         return record;
       }
@@ -332,55 +376,74 @@ export class DiscordDeliveryStore {
         updatedAt: now,
       };
     });
-  }
+  });
 
-  async queueAttachment(correlationId: string, artifact: StoredResponseArtifact) {
-    return this.storage.transaction(async (txn) => {
-      const key = getDiscordDeliveryKey(correlationId);
-      const record = await txn.get<DiscordDeliveryRecord>(key);
-      if (record?.type !== "chat" || isTerminalDelivery(record)) {
-        throw new AttachmentSelectionError("This reply is closed to new attachments.");
-      }
+  queueAttachment = Effect.fn("queueAttachment")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+    artifact: StoredResponseArtifact,
+  ) {
+    return yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const key = getDiscordDeliveryKey(correlationId);
+        const record = yield* platform(() => txn.get<DiscordDeliveryRecord>(key));
+        if (record?.type !== "chat" || isTerminalDelivery(record)) {
+          return yield* new AttachmentSelectionError({
+            message: "This reply is closed to new attachments.",
+          });
+        }
 
-      const resetSequence = (await txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY))
-        ?.resetSequence;
-      if (resetSequence !== undefined && record.sequence < resetSequence) {
-        throw new AttachmentSelectionError("This reply was canceled by the channel reset.");
-      }
+        const resetSequence = (yield* platform(() =>
+          txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY),
+        ))?.resetSequence;
+        if (resetSequence !== undefined && record.sequence < resetSequence) {
+          return yield* new AttachmentSelectionError({
+            message: "This reply was canceled by the channel reset.",
+          });
+        }
 
-      const attachments = record.artifacts ?? [];
-      // Suppress duplicate files within this reply even when their snapshots have separate keys.
-      const existing = attachments.find(
-        (selected) =>
-          selected.sha256 === artifact.sha256 &&
-          selected.filename === artifact.filename &&
-          selected.mimeType === artifact.mimeType &&
-          selected.description === artifact.description,
-      );
-      if (existing) {
-        return existing;
-      }
-      if (attachments.length >= MAX_DISCORD_RESPONSE_ARTIFACTS) {
-        throw new AttachmentSelectionError("This reply has reached its attachment count limit.");
-      }
-      const size = attachments.reduce((sum, selected) => sum + selected.sizeBytes, 0);
-      if (size + artifact.sizeBytes > MAX_DISCORD_RESPONSE_ARTIFACT_BYTES) {
-        throw new AttachmentSelectionError(
-          "This reply would exceed its total attachment size limit.",
+        const attachments = record.artifacts ?? [];
+        // Suppress duplicate files within this reply even when their snapshots have separate keys.
+        const existing = attachments.find(
+          (selected) =>
+            selected.sha256 === artifact.sha256 &&
+            selected.filename === artifact.filename &&
+            selected.mimeType === artifact.mimeType &&
+            selected.description === artifact.description,
         );
-      }
+        if (existing) {
+          return existing;
+        }
+        if (attachments.length >= MAX_DISCORD_RESPONSE_ARTIFACTS) {
+          return yield* new AttachmentSelectionError({
+            message: "This reply has reached its attachment count limit.",
+          });
+        }
+        const size = attachments.reduce((sum, selected) => sum + selected.sizeBytes, 0);
+        if (size + artifact.sizeBytes > MAX_DISCORD_RESPONSE_ARTIFACT_BYTES) {
+          return yield* new AttachmentSelectionError({
+            message: "This reply would exceed its total attachment size limit.",
+          });
+        }
 
-      await txn.put(key, {
-        ...record,
-        artifacts: [...attachments, artifact],
-        updatedAt: new Date().toISOString(),
-      });
-      return artifact;
-    });
-  }
+        yield* platform(() =>
+          txn.put(key, {
+            ...record,
+            artifacts: [...attachments, artifact],
+            updatedAt: new Date().toISOString(),
+          }),
+        );
+        return artifact;
+      }),
+    );
+  });
 
-  async updateChatRequest(correlationId: string, request: DiscordChatRequest) {
-    await this.updateDelivery(correlationId, (record) => {
+  updateChatRequest = Effect.fn("updateChatRequest")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+    request: DiscordChatRequest,
+  ) {
+    yield* this.updateDelivery(correlationId, (record) => {
       if (record.type !== "chat" || isTerminalDeliveryStatus(record.status)) {
         return record;
       }
@@ -392,10 +455,14 @@ export class DiscordDeliveryStore {
         updatedAt: new Date().toISOString(),
       };
     });
-  }
+  });
 
-  async setComponentPrompt(correlationId: string, promptId: string) {
-    await this.updateDelivery(correlationId, (record) => {
+  setComponentPrompt = Effect.fn("setComponentPrompt")(function* (
+    this: DiscordDeliveryStore,
+    correlationId: string,
+    promptId: string,
+  ) {
+    yield* this.updateDelivery(correlationId, (record) => {
       if (record.type !== "chat" || isTerminalDeliveryStatus(record.status)) {
         return record;
       }
@@ -406,46 +473,56 @@ export class DiscordDeliveryStore {
         updatedAt: new Date().toISOString(),
       };
     });
-  }
+  });
 
-  async completeDelivery(
+  completeDelivery = Effect.fn("completeDelivery")(function* (
+    this: DiscordDeliveryStore,
     record: DiscordDeliveryRecord,
     status: Extract<DiscordDeliveryStatus, "delivered" | "failed">,
     error?: string,
   ) {
-    await this.storage.transaction(async (txn) => {
-      const key = getDiscordDeliveryKey(getDeliveryCorrelationId(record));
-      const current = await txn.get<DiscordDeliveryRecord>(key);
+    yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const key = getDiscordDeliveryKey(getDeliveryCorrelationId(record));
+        const current = yield* platform(() => txn.get<DiscordDeliveryRecord>(key));
 
-      if (!current || current.sequence !== record.sequence) {
-        return;
-      }
-
-      const nextRecord = {
-        ...current,
-        status,
-        error,
-        updatedAt: new Date().toISOString(),
-      } as DiscordDeliveryRecord;
-
-      delete nextRecord.lifecycle;
-
-      await txn.put<DiscordDeliveryRecord>(key, nextRecord);
-      await txn.delete(getDiscordActiveDeliveryKey(getDeliveryCorrelationId(record)));
-      if (current.type === "reset") {
-        const meta = await txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY);
-        if (meta?.activeResetId === current.correlationId) {
-          delete meta.activeResetId;
-          await txn.put(DISCORD_DELIVERY_META_KEY, meta);
+        if (!current || current.sequence !== record.sequence) {
+          return;
         }
-      }
-    });
-  }
 
-  async pruneCompletedDeliveryRecords(retentionMs = DELIVERY_RECORD_RETENTION_MS) {
+        const nextRecord = {
+          ...current,
+          status,
+          error,
+          updatedAt: new Date().toISOString(),
+        } as DiscordDeliveryRecord;
+
+        delete nextRecord.lifecycle;
+
+        yield* platform(() => txn.put<DiscordDeliveryRecord>(key, nextRecord));
+        yield* platform(() =>
+          txn.delete(getDiscordActiveDeliveryKey(getDeliveryCorrelationId(record))),
+        );
+        if (current.type === "reset") {
+          const meta = yield* platform(() =>
+            txn.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY),
+          );
+          if (meta?.activeResetId === current.correlationId) {
+            delete meta.activeResetId;
+            yield* platform(() => txn.put(DISCORD_DELIVERY_META_KEY, meta));
+          }
+        }
+      }),
+    );
+  });
+
+  pruneCompletedDeliveryRecords = Effect.fn("pruneCompletedDeliveryRecords")(function* (
+    this: DiscordDeliveryStore,
+    retentionMs: number = DELIVERY_RECORD_RETENTION_MS,
+  ) {
     const cutoffMs = Date.now() - retentionMs;
 
-    return pruneDurableStorageRecords<DiscordDeliveryRecord>(this.storage, {
+    return yield* pruneDurableStorageRecords<DiscordDeliveryRecord>(this.storage, {
       prefix: DISCORD_DELIVERY_PREFIX,
       limit: DELIVERY_RECORD_PRUNE_BATCH_SIZE,
       beforeDelete: (transaction, record) =>
@@ -453,19 +530,23 @@ export class DiscordDeliveryStore {
       shouldPrune: (record) =>
         isTerminalDeliveryStatus(record.status) && isTimestampBefore(record.updatedAt, cutoffMs),
     });
-  }
+  });
 
-  async pruneStaleDebugResults(retentionMs = DEBUG_RESULT_RETENTION_MS) {
+  pruneStaleDebugResults = Effect.fn("pruneStaleDebugResults")(function* (
+    this: DiscordDeliveryStore,
+    retentionMs: number = DEBUG_RESULT_RETENTION_MS,
+  ) {
     const cutoffMs = Date.now() - retentionMs;
 
-    return pruneDurableStorageRecords<DiscordDebugResult>(this.storage, {
+    return yield* pruneDurableStorageRecords<DiscordDebugResult>(this.storage, {
       prefix: DISCORD_DEBUG_RESULT_PREFIX,
       limit: DEBUG_RESULT_PRUNE_BATCH_SIZE,
       shouldPrune: (result) => isTimestampBefore(result.updatedAt, cutoffMs),
     });
-  }
+  });
 
-  async putDebugResult(
+  putDebugResult = Effect.fn("putDebugResult")(function* (
+    this: DiscordDeliveryStore,
     targetId: string,
     result:
       | {
@@ -475,56 +556,75 @@ export class DiscordDeliveryStore {
         }
       | { status: "failed"; error: string },
   ) {
-    await this.storage.put<DiscordDebugResult>(getDiscordDebugResultKey(targetId), {
-      ...result,
-      updatedAt: new Date().toISOString(),
-    });
-  }
+    yield* platform(() =>
+      this.storage.put<DiscordDebugResult>(getDiscordDebugResultKey(targetId), {
+        ...result,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+  });
 
-  async getDebugResult(targetId: string) {
-    return this.storage.get<DiscordDebugResult>(getDiscordDebugResultKey(targetId));
-  }
+  getDebugResult = Effect.fn("getDebugResult")(function* (
+    this: DiscordDeliveryStore,
+    targetId: string,
+  ) {
+    return yield* platform(() =>
+      this.storage.get<DiscordDebugResult>(getDiscordDebugResultKey(targetId)),
+    );
+  });
 
-  async deleteDebugResult(targetId: string) {
-    await this.storage.delete(getDiscordDebugResultKey(targetId));
-  }
+  deleteDebugResult = Effect.fn("deleteDebugResult")(function* (
+    this: DiscordDeliveryStore,
+    targetId: string,
+  ) {
+    yield* platform(() => this.storage.delete(getDiscordDebugResultKey(targetId)));
+  });
 
-  private async updateDelivery(
+  private updateDelivery = Effect.fn("updateDelivery")(function* (
+    this: DiscordDeliveryStore,
     correlationId: string,
     update: (record: DiscordDeliveryRecord) => DiscordDeliveryRecord,
   ) {
-    await this.storage.transaction(async (txn) => {
-      const key = getDiscordDeliveryKey(correlationId);
-      const record = await txn.get<DiscordDeliveryRecord>(key);
+    yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const key = getDiscordDeliveryKey(correlationId);
+        const record = yield* platform(() => txn.get<DiscordDeliveryRecord>(key));
 
-      if (!record) {
-        return;
-      }
+        if (!record) {
+          return;
+        }
 
-      await txn.put(key, update(record));
-    });
-  }
+        yield* platform(() => txn.put(key, update(record)));
+      }),
+    );
+  });
 
-  private async migrateActiveDeliveryIndex() {
-    const migrationComplete = await this.storage.get<boolean>(
-      DISCORD_ACTIVE_INDEX_MIGRATION_COMPLETE_KEY,
+  private migrateActiveDeliveryIndex = Effect.fn("migrateActiveDeliveryIndex")(function* (
+    this: DiscordDeliveryStore,
+  ) {
+    const migrationComplete = yield* platform(() =>
+      this.storage.get<boolean>(DISCORD_ACTIVE_INDEX_MIGRATION_COMPLETE_KEY),
     );
 
     if (migrationComplete) {
       return [];
     }
 
-    const cursor = await this.storage.get<string>(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY);
+    const cursor = yield* platform(() =>
+      this.storage.get<string>(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY),
+    );
 
-    const page = await this.storage.list<DiscordDeliveryRecord>({
-      prefix: DISCORD_DELIVERY_PREFIX,
-      startAfter: cursor,
-      limit: ACTIVE_DELIVERY_MIGRATION_BATCH_SIZE,
-    });
+    const page = yield* platform(() =>
+      this.storage.list<DiscordDeliveryRecord>({
+        prefix: DISCORD_DELIVERY_PREFIX,
+        startAfter: cursor,
+        limit: ACTIVE_DELIVERY_MIGRATION_BATCH_SIZE,
+      }),
+    );
 
     if (page.size === 0) {
-      await this.storage.put(DISCORD_ACTIVE_INDEX_MIGRATION_COMPLETE_KEY, true);
-      await this.storage.delete(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY);
+      yield* platform(() => this.storage.put(DISCORD_ACTIVE_INDEX_MIGRATION_COMPLETE_KEY, true));
+      yield* platform(() => this.storage.delete(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY));
 
       return [];
     }
@@ -544,18 +644,18 @@ export class DiscordDeliveryStore {
     }
 
     if (Object.keys(indexBackfill).length > 0) {
-      await this.storage.put(indexBackfill);
+      yield* platform(() => this.storage.put(indexBackfill));
     }
 
     if (page.size < ACTIVE_DELIVERY_MIGRATION_BATCH_SIZE) {
-      await this.storage.put(DISCORD_ACTIVE_INDEX_MIGRATION_COMPLETE_KEY, true);
-      await this.storage.delete(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY);
+      yield* platform(() => this.storage.put(DISCORD_ACTIVE_INDEX_MIGRATION_COMPLETE_KEY, true));
+      yield* platform(() => this.storage.delete(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY));
     } else if (lastKey) {
-      await this.storage.put(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY, lastKey);
+      yield* platform(() => this.storage.put(DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY, lastKey));
     }
 
     return records;
-  }
+  });
 }
 
 function createDiscordDeliveryRecord(

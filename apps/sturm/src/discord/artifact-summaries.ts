@@ -1,4 +1,7 @@
-import { z } from "zod";
+import { Clock, Data, Effect, Option, Schema } from "effect";
+import { platform } from "../platform";
+import { toolParameters } from "../tools/definition";
+import { readResponseBytesWithLimit } from "../http";
 import { bytesToBase64 } from "../artifacts";
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import { getErrorMessage, logWarn } from "../logging";
@@ -18,43 +21,49 @@ const SUPPORTED_IMAGE_SUMMARY_MIME_TYPES = new Set([
   "image/gif",
 ]);
 
-const imageSummarySchema = z.object({
-  summary: z
-    .string()
-    .describe("A 2-3 sentence summary of visible image content for future conversation context."),
+const imageSummarySchema = Schema.Struct({
+  summary: Schema.String.annotate({
+    description: "A 2-3 sentence summary of visible image content for future conversation context.",
+  }),
 });
+
+class ImageSummaryFailure extends Data.TaggedError("ImageSummaryFailure")<{ message: string }> {}
 
 const summaryTool = {
   name: "summarizeImage",
   description: "Record a concise summary of visible image content and important visible text.",
-  parameters: z.toJSONSchema(imageSummarySchema, { target: "draft-07" }),
+  parameters: toolParameters(imageSummarySchema),
 };
 
 type ArtifactSummaryModel = {
   ai: ReturnType<typeof createSturmPiAI>;
   model: ReturnType<ReturnType<typeof createSturmPiAI>>;
   sessionAffinity: string | undefined;
-  signal: AbortSignal;
 };
 
 export function needsDiscordArtifactSummary(request: DiscordChatRequest) {
   return request.artifacts?.some(shouldSummarizeImageArtifact) ?? false;
 }
 
-export async function summarizeDiscordArtifacts(
+export const summarizeDiscordArtifacts = Effect.fn("summarizeDiscordArtifacts")(function* (
   provider: ArtifactSummaryModel,
   files: ArtifactFiles,
   request: DiscordChatRequest,
-  memo: (id: string, summarize: () => Promise<string | null>) => Promise<string | null>,
-): Promise<DiscordChatRequest | undefined> {
+  memo: (
+    id: string,
+    summarize: Effect.Effect<string | null>,
+  ) => Effect.Effect<string | null, Error>,
+) {
   const imageArtifacts = request.artifacts?.filter(shouldSummarizeImageArtifact) ?? [];
-  const summaries = await Promise.all(
-    imageArtifacts.map(async (artifact) => ({
-      artifactId: artifact.id,
-      summary: await memo(artifact.id, () =>
-        summarizeDiscordImageArtifact(provider, files, request, artifact),
+  const summaries = yield* Effect.forEach(
+    imageArtifacts,
+    (artifact) =>
+      memo(artifact.id, summarizeDiscordImageArtifact(provider, files, request, artifact)).pipe(
+        Effect.map((summary) => ({ artifactId: artifact.id, summary })),
       ),
-    })),
+    {
+      concurrency: "unbounded",
+    },
   );
 
   const summaryById = new Map(
@@ -73,7 +82,7 @@ export async function summarizeDiscordArtifacts(
       return visualSummary ? { ...artifact, visualSummary } : artifact;
     }),
   };
-}
+});
 
 function shouldSummarizeImageArtifact(
   artifact: StoredResponseArtifact,
@@ -85,136 +94,147 @@ function shouldSummarizeImageArtifact(
   );
 }
 
-async function summarizeDiscordImageArtifact(
+const summarizeDiscordImageArtifact = Effect.fn("summarizeDiscordImageArtifact")(function* (
   provider: ArtifactSummaryModel,
   files: ArtifactFiles,
   request: DiscordChatRequest,
   artifact: StoredResponseArtifact<"discord_attachment">,
-): Promise<string | null> {
-  const { ai, model, sessionAffinity, signal } = provider;
-  signal.throwIfAborted();
-  try {
-    const object = await files.open(artifact);
+) {
+  const { ai, model, sessionAffinity } = provider;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const object = yield* Effect.acquireRelease(files.open(artifact), (object) =>
+        platform(async () => object?.body?.cancel()).pipe(Effect.ignore),
+      );
 
-    if (!object?.body) {
-      logWarn("Image artifact summary skipped missing artifact", {
-        correlationId: request.correlationId,
-        artifactId: artifact.id,
-        artifactKey: artifact.artifactKey,
-        filename: artifact.filename,
-      });
+      if (!object?.body) {
+        logWarn("Image artifact summary skipped missing artifact", {
+          correlationId: request.correlationId,
+          artifactId: artifact.id,
+          artifactKey: artifact.artifactKey,
+          filename: artifact.filename,
+        });
 
-      return null;
-    }
+        return null;
+      }
 
-    if (object.size > IMAGE_SUMMARY_MAX_BYTES) {
-      await object.body.cancel();
-      logWarn("Image artifact summary skipped oversized artifact", {
-        correlationId: request.correlationId,
-        artifactId: artifact.id,
-        artifactKey: artifact.artifactKey,
-        filename: artifact.filename,
-        sizeBytes: object.size,
-        maxBytes: IMAGE_SUMMARY_MAX_BYTES,
-      });
+      if (object.size > IMAGE_SUMMARY_MAX_BYTES) {
+        logWarn("Image artifact summary skipped oversized artifact", {
+          correlationId: request.correlationId,
+          artifactId: artifact.id,
+          artifactKey: artifact.artifactKey,
+          filename: artifact.filename,
+          sizeBytes: object.size,
+          maxBytes: IMAGE_SUMMARY_MAX_BYTES,
+        });
 
-      return null;
-    }
+        return null;
+      }
 
-    const storedMimeType = normalizeMimeType(object.mimeType);
+      const storedMimeType = normalizeMimeType(object.mimeType);
 
-    const mediaType = isSupportedImageMimeType(storedMimeType)
-      ? storedMimeType
-      : normalizeMimeType(artifact.mimeType);
+      const mediaType = isSupportedImageMimeType(storedMimeType)
+        ? storedMimeType
+        : normalizeMimeType(artifact.mimeType);
 
-    if (!isSupportedImageMimeType(mediaType)) {
-      await object.body.cancel();
-      return null;
-    }
+      if (!isSupportedImageMimeType(mediaType)) {
+        return null;
+      }
 
-    const bytes = new Uint8Array(await new Response(object.body).arrayBuffer());
+      const body = new Response(object.body);
+      const bytes = yield* readResponseBytesWithLimit(body, IMAGE_SUMMARY_MAX_BYTES);
 
-    if (!bytes.byteLength || bytes.byteLength > IMAGE_SUMMARY_MAX_BYTES) {
-      return null;
-    }
+      if (!bytes.byteLength || bytes.byteLength > IMAGE_SUMMARY_MAX_BYTES) {
+        return null;
+      }
 
-    const reply = await ai.completeSimple(
-      model,
-      {
-        systemPrompt: "You summarize images for future conversation context.",
-        tools: [summaryTool],
-        messages: [
+      const timestamp = yield* Clock.currentTimeMillis;
+      const reply = yield* platform((signal) =>
+        ai.completeSimple(
+          model,
           {
-            role: "user",
-            timestamp: Date.now(),
-            content: [
+            systemPrompt: "You summarize images for future conversation context.",
+            tools: [summaryTool],
+            messages: [
               {
-                type: "text",
-                text: [
-                  `filename: ${artifact.filename}`,
-                  `mimeType: ${artifact.mimeType}`,
-                  artifact.metadata.width && artifact.metadata.height
-                    ? `dimensions: ${artifact.metadata.width}x${artifact.metadata.height}`
-                    : "",
-                  "Summarize the image in 2-3 concise sentences.",
-                  "Describe visible content and important visible text.",
-                  "Use generic labels for private people. App, bot, product, and channel names are OK.",
-                ]
-                  .filter(Boolean)
-                  .join("\n"),
+                role: "user",
+                timestamp,
+                content: [
+                  {
+                    type: "text",
+                    text: [
+                      `filename: ${artifact.filename}`,
+                      `mimeType: ${artifact.mimeType}`,
+                      artifact.metadata.width && artifact.metadata.height
+                        ? `dimensions: ${artifact.metadata.width}x${artifact.metadata.height}`
+                        : "",
+                      "Summarize the image in 2-3 concise sentences.",
+                      "Describe visible content and important visible text.",
+                      "Use generic labels for private people. App, bot, product, and channel names are OK.",
+                    ]
+                      .filter(Boolean)
+                      .join("\n"),
+                  },
+                  { type: "image", data: bytesToBase64(bytes), mimeType: mediaType },
+                ],
               },
-              { type: "image", data: bytesToBase64(bytes), mimeType: mediaType },
             ],
           },
-        ],
-      },
-      {
-        reasoning: "low",
-        maxTokens: IMAGE_SUMMARY_MAX_OUTPUT_TOKENS,
-        disableContinuation: true,
-        sessionId: sessionAffinity,
-        signal,
-        samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
-        metadata: createChatAiGatewayMetadata(CHAT_AI_GATEWAY_FLOWS.artifactSummary, request),
-      },
-    );
-    signal.throwIfAborted();
-    if (reply.stopReason === "error" || reply.stopReason === "aborted") {
-      throw new Error(reply.errorMessage ?? "Image summary model call failed.");
-    }
-    const calls = reply.content.filter((part) => part.type === "toolCall");
-    const call = calls[0];
-    const output =
-      calls.length === 1 && call?.name === summaryTool.name
-        ? imageSummarySchema.safeParse(call.arguments).data
-        : undefined;
-    const summary = output ? normalizeVisualSummary(output.summary) : undefined;
+          {
+            reasoning: "low",
+            maxTokens: IMAGE_SUMMARY_MAX_OUTPUT_TOKENS,
+            disableContinuation: true,
+            sessionId: sessionAffinity,
+            signal,
+            samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
+            metadata: createChatAiGatewayMetadata(CHAT_AI_GATEWAY_FLOWS.artifactSummary, request),
+          },
+        ),
+      );
+      if (reply.stopReason === "error" || reply.stopReason === "aborted") {
+        return yield* new ImageSummaryFailure({
+          message: reply.errorMessage ?? "Image summary model call failed.",
+        });
+      }
+      const calls = reply.content.filter((part) => part.type === "toolCall");
+      const call = calls[0];
+      const output =
+        calls.length === 1 && call?.name === summaryTool.name
+          ? Schema.decodeUnknownOption(imageSummarySchema)(call.arguments)
+          : Option.none();
+      const summary = Option.map(output, ({ summary }) => normalizeVisualSummary(summary)).pipe(
+        Option.getOrUndefined,
+      );
 
-    if (!summary) {
-      logWarn("Image artifact summary produced no usable summary", {
-        correlationId: request.correlationId,
-        discordInteractionId: request.discordInteractionId,
-        artifactId: artifact.id,
-        artifactKey: artifact.artifactKey,
-        filename: artifact.filename,
-      });
-    }
+      if (!summary) {
+        logWarn("Image artifact summary produced no usable summary", {
+          correlationId: request.correlationId,
+          discordInteractionId: request.discordInteractionId,
+          artifactId: artifact.id,
+          artifactKey: artifact.artifactKey,
+          filename: artifact.filename,
+        });
+      }
 
-    return summary ?? null;
-  } catch (error) {
-    signal.throwIfAborted();
-    logWarn("Image artifact summary failed", {
-      correlationId: request.correlationId,
-      discordInteractionId: request.discordInteractionId,
-      artifactId: artifact.id,
-      artifactKey: artifact.artifactKey,
-      filename: artifact.filename,
-      error: getErrorMessage(error),
-    });
+      return summary ?? null;
+    }),
+  ).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logWarn("Image artifact summary failed", {
+          correlationId: request.correlationId,
+          discordInteractionId: request.discordInteractionId,
+          artifactId: artifact.id,
+          artifactKey: artifact.artifactKey,
+          filename: artifact.filename,
+          error: getErrorMessage(error),
+        });
 
-    return null;
-  }
-}
+        return null;
+      }),
+    ),
+  );
+});
 
 function normalizeVisualSummary(value: string) {
   const summary = clampVisualSummary(

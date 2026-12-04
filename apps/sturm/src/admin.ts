@@ -1,3 +1,4 @@
+import { Effect, Result } from "effect";
 import type { LogContext } from "./logging";
 import {
   DiscordApiError,
@@ -20,10 +21,10 @@ type RegisterCommandsResult = {
   error?: string;
 };
 
-export async function handleAdminRequest(
+export const handleAdminRequest = Effect.fn("handleAdminRequest")(function* (
   request: Request,
   env: AdminEnv,
-): Promise<Response | null> {
+) {
   const url = new URL(request.url);
 
   if (isRegisterCommandsPath(url.pathname)) {
@@ -31,11 +32,11 @@ export async function handleAdminRequest(
       return Response.json({ error: "Method not allowed" }, { status: 405 });
     }
 
-    return registerCommandsInAllGuilds(env);
+    return yield* registerCommandsInAllGuilds(env);
   }
 
   return null;
-}
+});
 
 function isRegisterCommandsPath(pathname: string) {
   return (
@@ -43,7 +44,9 @@ function isRegisterCommandsPath(pathname: string) {
   );
 }
 
-async function registerCommandsInAllGuilds(env: AdminEnv) {
+const registerCommandsInAllGuilds = Effect.fn("registerCommandsInAllGuilds")(function* (
+  env: AdminEnv,
+) {
   const applicationId = env.DISCORD_APPLICATION_ID?.trim();
   const token = env.DISCORD_TOKEN?.trim();
 
@@ -62,17 +65,15 @@ async function registerCommandsInAllGuilds(env: AdminEnv) {
     return Response.json({ ok: false, error: "DISCORD_TOKEN is not configured." }, { status: 500 });
   }
 
-  let guilds: Awaited<ReturnType<typeof getCurrentUserGuilds>>;
-
-  try {
-    guilds = await getCurrentUserGuilds(env);
-  } catch (error) {
+  const fetched = yield* Effect.result(getCurrentUserGuilds(env));
+  if (Result.isFailure(fetched)) {
+    const error = fetched.failure;
     logDiscordAdminFailure("Discord guild list fetch failed", error, {
       operation: "registerCommands",
     });
-
     return Response.json({ ok: false, error: formatDiscordAdminError(error) }, { status: 502 });
   }
+  const guilds = fetched.success;
 
   const commandNames = GUILD_COMMANDS.map((command) => command.name);
   const results: Array<RegisterCommandsResult> = [];
@@ -83,21 +84,18 @@ async function registerCommandsInAllGuilds(env: AdminEnv) {
   });
 
   for (const guild of guilds) {
-    try {
-      const commands = await overwriteGuildApplicationCommands(
-        env,
-        applicationId,
-        guild.id,
-        GUILD_COMMANDS,
-      );
-
+    const registered = yield* Effect.result(
+      overwriteGuildApplicationCommands(env, applicationId, guild.id, GUILD_COMMANDS),
+    );
+    if (Result.isSuccess(registered)) {
       results.push({
         guildId: guild.id,
         guildName: guild.name,
         ok: true,
-        registeredCommands: commands.map((command) => command.name),
+        registeredCommands: registered.success.map((command) => command.name),
       });
-    } catch (error) {
+    } else {
+      const error = registered.failure;
       const message = formatDiscordAdminError(error);
       logDiscordAdminFailure("Discord guild command registration failed", error, {
         guildId: guild.id,
@@ -122,7 +120,7 @@ async function registerCommandsInAllGuilds(env: AdminEnv) {
     commandNames,
     results,
   });
-}
+});
 
 function logDiscordAdminFailure(message: string, error: unknown, context: LogContext) {
   if (error instanceof DiscordApiError) {

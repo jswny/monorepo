@@ -1,3 +1,5 @@
+import { Cause, Data, Effect, Result } from "effect";
+import { platform } from "./platform";
 import { defineTask } from "@earendil-works/pi-durable";
 import type { createAI } from "agents/models/pi-ai";
 import { getErrorMessage, logInfo, logWarn } from "./logging";
@@ -28,7 +30,7 @@ export type GuildMemoryReflectionRunnerOptions = {
   searchGuildMembers?: (
     snapshot: GuildMemoryReflectionSnapshot,
     query: string,
-  ) => Promise<GuildMemberSearchResult>;
+  ) => Effect.Effect<GuildMemberSearchResult>;
   assertCanCommit?(snapshot: GuildMemoryReflectionSnapshot): void;
 };
 
@@ -39,13 +41,14 @@ export type GuildMemoryReflectionTaskInput = {
   guildMemoryEpoch: number;
 };
 
+class ReflectionConflict extends Data.TaggedError("ReflectionConflict")<{ message: string }> {}
+
 type ReflectionControls = {
-  signal: AbortSignal;
   epoch: number;
   checkpoint: (
     key: string,
-    evaluate: () => Promise<ReflectionProposal | null>,
-  ) => Promise<ReflectionProposal | null>;
+    evaluate: Effect.Effect<ReflectionProposal | null, Error>,
+  ) => Effect.Effect<ReflectionProposal | null, Error>;
 };
 
 export function createGuildMemoryReflectionTask(options: {
@@ -53,52 +56,89 @@ export function createGuildMemoryReflectionTask(options: {
   run: (
     snapshot: GuildMemoryReflectionSnapshot,
     controls: ReflectionControls,
-  ) => Promise<GuildMemoryReflectionSummary | null>;
-  loadSnapshot: (correlationId: string) => Promise<GuildMemoryReflectionSnapshot | undefined>;
+  ) => Effect.Effect<GuildMemoryReflectionSummary | null, Error>;
+  loadSnapshot: (
+    correlationId: string,
+  ) => Effect.Effect<GuildMemoryReflectionSnapshot | undefined, Error>;
 }) {
   return defineTask<GuildMemoryReflectionTaskInput, { phase: "reflect" }, null>({
     name: "sturm.guild-memory-reflection",
     version: 1,
     initial: () => ({ phase: "reflect" }),
-    abort: async (task, runtime, context) => {
-      await options.store.abort(task.input.correlationId, "Guild memory reflection was canceled.");
-      await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
-    },
+    abort: (task, runtime, context) =>
+      Effect.runPromise(
+        options.store
+          .abort(task.input.correlationId, "Guild memory reflection was canceled.")
+          .pipe(
+            Effect.andThen(
+              platform(() =>
+                runtime.commit(
+                  () => ({ status: "terminal", outcome: { status: "aborted" } }),
+                  context,
+                ),
+              ),
+            ),
+          ),
+      ),
     phases: {
-      reflect: async (task, runtime, context) => {
-        const { correlationId, guildMemoryEpoch } = task.input;
-        try {
-          const snapshot = await options.loadSnapshot(correlationId);
-          if (!snapshot) {
-            throw new Error("Guild memory reflection is missing its delivered turn.");
-          }
-          const summary = await options.run(snapshot, {
-            signal: runtime.signal,
-            epoch: guildMemoryEpoch,
-            checkpoint: async (key, evaluate) => {
-              const saved = await runtime.memo<ReflectionProposal | null>(key, context);
-              return saved === undefined ? runtime.memo(key, await evaluate(), context) : saved;
-            },
-          });
-          if (summary?.changed) {
-            logInfo("Guild memory reflection updated memory", { correlationId, ...summary });
-          }
-        } catch (error) {
-          runtime.signal.throwIfAborted();
-          const message = getErrorMessage(error);
-          await options.store.fail(correlationId, message);
-          logWarn("Guild memory reflection failed", { correlationId, error: message });
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "failed", error: { message } } }),
-            context,
-          );
-          return;
-        }
-        await runtime.commit(
-          () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-          context,
-        );
-      },
+      reflect: (task, runtime, context) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { correlationId, guildMemoryEpoch } = task.input;
+            const result = yield* Effect.result(
+              Effect.gen(function* () {
+                const snapshot = yield* options.loadSnapshot(correlationId);
+                if (!snapshot) {
+                  return yield* new ReflectionConflict({
+                    message: "Guild memory reflection is missing its delivered turn.",
+                  });
+                }
+                return yield* options.run(snapshot, {
+                  epoch: guildMemoryEpoch,
+                  checkpoint: (key, evaluate) =>
+                    Effect.gen(function* () {
+                      const saved = yield* platform(() =>
+                        runtime.memo<ReflectionProposal | null>(key, context),
+                      );
+                      if (saved !== undefined) {
+                        return saved;
+                      }
+                      const proposal = yield* evaluate;
+                      return yield* platform(() => runtime.memo(key, proposal, context));
+                    }),
+                });
+              }).pipe(Effect.sandbox),
+            );
+            if (Result.isFailure(result)) {
+              if (Cause.hasInterruptsOnly(result.failure)) {
+                return yield* Effect.interrupt;
+              }
+              const message = getErrorMessage(Cause.squash(result.failure));
+              yield* options.store.fail(correlationId, message);
+              logWarn("Guild memory reflection failed", { correlationId, error: message });
+              yield* platform(() =>
+                runtime.commit(
+                  () => ({ status: "terminal", outcome: { status: "failed", error: { message } } }),
+                  context,
+                ),
+              );
+              return;
+            }
+            if (result.success?.changed) {
+              logInfo("Guild memory reflection updated memory", {
+                correlationId,
+                ...result.success,
+              });
+            }
+            yield* platform(() =>
+              runtime.commit(
+                () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
+                context,
+              ),
+            );
+          }),
+          { signal: runtime.signal },
+        ),
     },
   });
 }
@@ -106,15 +146,18 @@ export function createGuildMemoryReflectionTask(options: {
 export class GuildMemoryReflectionRunner {
   constructor(private options: GuildMemoryReflectionRunnerOptions) {}
 
-  async run(snapshot: GuildMemoryReflectionSnapshot, controls?: ReflectionControls) {
-    controls?.signal.throwIfAborted();
+  run = Effect.fn("runGuildMemoryReflection")(function* (
+    this: GuildMemoryReflectionRunner,
+    snapshot: GuildMemoryReflectionSnapshot,
+    controls?: ReflectionControls,
+  ) {
     const { correlationId, discordInteractionId, evidence } = snapshot;
-    const started = await this.options.store.markRunning(correlationId, discordInteractionId);
+    const started = yield* this.options.store.markRunning(correlationId, discordInteractionId);
     if (!started.started) {
       return null;
     }
 
-    try {
+    return yield* Effect.gen({ self: this }, function* () {
       const { ai, modelConfig, searchGuildMembers } = this.options;
       const provider = this.options.getProvider();
       const provenance = getMemoryCommitProvenance(snapshot);
@@ -130,18 +173,15 @@ export class GuildMemoryReflectionRunner {
       let totalModelAttempts = 0;
 
       for (let commitAttempt = 1; commitAttempt <= GUILD_MEMORY_COMMIT_ATTEMPTS; commitAttempt++) {
-        controls?.signal.throwIfAborted();
-        const evaluate = async () => {
-          const currentCatalog = await provider.getCatalog();
+        const evaluate = Effect.gen(function* () {
+          const currentCatalog = yield* provider.getCatalog();
           if (epoch !== undefined && currentCatalog.epoch !== epoch) {
             return null;
           }
-          controls?.signal.throwIfAborted();
-          const plan = await reflectGuildMemory({
+          const plan = yield* reflectGuildMemory({
             model,
             reasoning: modelConfig.reasoning,
             stream: ai.streamFn,
-            signal: controls?.signal,
             currentCatalog,
             evidence,
             searchGuildMembers: searchGuildMembers
@@ -149,14 +189,13 @@ export class GuildMemoryReflectionRunner {
               : undefined,
           });
           return { baseEpoch: currentCatalog.epoch, plan };
-        };
+        });
         const proposal = controls
-          ? await controls.checkpoint(`proposal-${commitAttempt}`, evaluate)
-          : await evaluate();
+          ? yield* controls.checkpoint(`proposal-${commitAttempt}`, evaluate)
+          : yield* evaluate;
 
-        controls?.signal.throwIfAborted();
         if (!proposal) {
-          return await this.completeReset(correlationId, totalModelAttempts);
+          return yield* this.completeReset(correlationId, totalModelAttempts);
         }
 
         epoch = proposal.baseEpoch;
@@ -164,55 +203,65 @@ export class GuildMemoryReflectionRunner {
         const plan = { ...proposal.plan, attempts: totalModelAttempts };
         if (plan.decision === "no_change") {
           const summary = getGuildMemoryReflectionSummary(plan);
-          await this.options.store.complete(correlationId, summary);
+          yield* this.options.store.complete(correlationId, summary);
           return summary;
         }
 
-        this.options.assertCanCommit?.(snapshot);
-        const commit = await provider.commit({
+        const baseEpoch = epoch;
+        yield* Effect.try({
+          try: () => this.options.assertCanCommit?.(snapshot),
+          catch: (cause) => new ReflectionConflict({ message: getErrorMessage(cause) }),
+        });
+        const commit = yield* provider.commit({
           correlationId,
-          baseEpoch: epoch,
+          baseEpoch,
           ...provenance,
           mutations: plan.mutations,
         });
 
         if (commit.status === "conflict") {
           if (commit.reason === "reset") {
-            return await this.completeReset(correlationId, totalModelAttempts);
+            return yield* this.completeReset(correlationId, totalModelAttempts);
           }
           if (commitAttempt < GUILD_MEMORY_COMMIT_ATTEMPTS) {
             continue;
           }
-          throw new Error(
-            `Guild memory changed while reflection was running. Missing memory IDs: ${commit.missingMemoryIds?.join(", ") ?? "unknown"}.`,
-          );
+          return yield* new ReflectionConflict({
+            message: `Guild memory changed while reflection was running. Missing memory IDs: ${commit.missingMemoryIds?.join(", ") ?? "unknown"}.`,
+          });
         }
 
         const summary = getGuildMemoryReflectionSummary(plan, commit);
-        await this.options.store.complete(correlationId, summary);
+        yield* this.options.store.complete(correlationId, summary);
         return summary;
       }
 
-      throw new Error("Guild memory reflection exhausted commit attempts.");
-    } catch (error) {
-      controls?.signal.throwIfAborted();
-      if (!controls) {
-        await this.options.store.fail(correlationId, getErrorMessage(error));
-      }
-      throw error;
-    }
-  }
+      return yield* new ReflectionConflict({
+        message: "Guild memory reflection exhausted commit attempts.",
+      });
+    }).pipe(
+      Effect.tapCause((cause) =>
+        controls || Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : this.options.store.fail(correlationId, getErrorMessage(Cause.squash(cause))),
+      ),
+    );
+  });
 
-  private async completeReset(correlationId: string, attempts: number) {
+  private completeReset = Effect.fn("completeGuildMemoryReflectionAfterReset")(function* (
+    this: GuildMemoryReflectionRunner,
+    correlationId: string,
+    attempts: number,
+  ) {
     const summary = {
       changed: false,
       operation: "no_change",
       attempts,
       reason: "guild_memory_reset",
     } satisfies GuildMemoryReflectionSummary;
-    await this.options.store.complete(correlationId, summary);
+    yield* this.options.store.complete(correlationId, summary);
     return summary;
-  }
+  });
 }
 
 function getMemoryCommitProvenance(

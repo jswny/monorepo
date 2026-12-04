@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 import {
   env,
   evictDurableObject,
@@ -41,21 +41,25 @@ describe("conversation files", () => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const record = await createDelivery(deliveries, turn);
       const tools = instance["createDiscordPiTools"](turn);
-      const upload = await freezeDiscordRequestAttachments(files, {
-        ...turn,
-        attachments: [
-          {
-            id: "uploaded",
-            filename: "upload.bin",
-            mimeType: "image/png",
-            sizeBytes: PNG_BYTES.byteLength,
-            url: `data:image/png;base64,${bytesToBase64(PNG_BYTES)}`,
-          },
-        ],
-      });
-      const incoming = storedArtifactSchema.parse(upload.artifacts?.[0]);
+      const upload = await Effect.runPromise(
+        freezeDiscordRequestAttachments(files, {
+          ...turn,
+          attachments: [
+            {
+              id: "uploaded",
+              filename: "upload.bin",
+              mimeType: "image/png",
+              sizeBytes: PNG_BYTES.byteLength,
+              url: `data:image/png;base64,${bytesToBase64(PNG_BYTES)}`,
+            },
+          ],
+        }),
+      );
+      const incoming = Schema.decodeUnknownSync(storedArtifactSchema)(upload.artifacts?.[0]);
       expect(upload.attachments?.[0]).toMatchObject({ artifactId: incoming.id, url: "" });
-      expect(await freezeDiscordRequestAttachments(files, upload)).toEqual(upload);
+      expect(await Effect.runPromise(freezeDiscordRequestAttachments(files, upload))).toEqual(
+        upload,
+      );
 
       const jpeg = await env.IMAGES.input(new Blob([PNG_BYTES]).stream()).output({
         format: "image/jpeg",
@@ -71,14 +75,18 @@ describe("conversation files", () => {
       const result = await executeTool(createImageTools({ AI: ai }, files), "generateImage", {
         prompt: "Test reaction image",
       });
-      const generated = storedArtifactSchema.parse(result.artifact);
+      const generated = Schema.decodeUnknownSync(storedArtifactSchema)(result.artifact);
       expect(result).toMatchObject({ success: true });
-      expect(await getArtifactImagePart(generated, turn, { files })).toMatchObject({
+      expect(
+        await Effect.runPromise(getArtifactImagePart(generated, turn, { files })),
+      ).toMatchObject({
         type: "image",
         mimeType: "image/jpeg",
         data: bytesToBase64(bytes),
       });
-      expect(await deliveries.getDelivery(turn.correlationId)).not.toHaveProperty("artifacts");
+      expect(
+        await Effect.runPromise(deliveries.getDelivery(turn.correlationId)),
+      ).not.toHaveProperty("artifacts");
       expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
 
       const selection = { source: { artifactId: incoming.id }, filename: "renamed.bin" };
@@ -93,7 +101,7 @@ describe("conversation files", () => {
       expect(
         await executeTool(tools, "attachFile", { ...selection, filename: "second-name.bin" }),
       ).toMatchObject({ success: true, queued: true });
-      expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
+      expect(await Effect.runPromise(deliveries.getDelivery(turn.correlationId))).toMatchObject({
         artifacts: [
           {
             id: incoming.id,
@@ -120,11 +128,11 @@ describe("conversation files", () => {
       const copied = await instance.workspace.fs.readFile(copy.path);
       expect(new Uint8Array(await new Response(copied).arrayBuffer())).toEqual(bytes);
       await instance.workspace.fs.writeFile(copy.path, "edited");
-      const original = await files.open(generated);
+      const original = await Effect.runPromise(files.open(generated));
       expect(original && new Uint8Array(await new Response(original.body).arrayBuffer())).toEqual(
         bytes,
       );
-      await deliveries.completeDelivery(record, "delivered");
+      await Effect.runPromise(deliveries.completeDelivery(record, "delivered"));
     });
   });
 
@@ -161,8 +169,8 @@ describe("conversation files", () => {
           mimeType: "image/png",
           metadata: { correlationId: turn.correlationId },
         } as const;
-        const dropped = await files.save(input);
-        const retained = await files.save(input);
+        const dropped = await Effect.runPromise(files.save(input));
+        const retained = await Effect.runPromise(files.save(input));
         await instance["turns"].harness.root();
         const pi = await instance["turns"].harness.pi();
         const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
@@ -217,8 +225,8 @@ describe("conversation files", () => {
       expect(await env.ARTIFACTS_BUCKET.head(dropped.artifactKey)).toBeNull();
       expect(await env.ARTIFACTS_BUCKET.head(retained.artifactKey)).not.toBeNull();
       await runInDurableObject(agent, async (instance) => {
-        expect(await instance["files"].find(dropped.id)).toBeUndefined();
-        expect(await instance["files"].find(retained.id)).toEqual(retained);
+        expect(await Effect.runPromise(instance["files"].find(dropped.id))).toBeUndefined();
+        expect(await Effect.runPromise(instance["files"].find(retained.id))).toEqual(retained);
         expect(await instance.listSchedules({ type: "scheduled" })).not.toContainEqual(
           expect.objectContaining({ callback: "cleanupRetiredArtifacts" }),
         );
@@ -240,23 +248,29 @@ describe("conversation files", () => {
     const body = new Uint8Array(7 * 1024 * 1024);
     body.fill(73);
     body[body.length - 1] = 231;
-    const expectedDigest = await hashSha256(body);
+    const expectedDigest = await Effect.runPromise(hashSha256(body));
 
     await runInDurableObject(agent, async (instance, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const record = await createDelivery(deliveries, turn, target);
       const tools = instance["createDiscordPiTools"](turn);
-      const original = await instance["files"].save({
-        source: "image_generation",
-        filename: "picture.bin",
-        mimeType: "image/png",
-        bytes: PNG_BYTES,
-        metadata: { prompt: "Test fixture", model: "test-model" },
-      });
-      expect(() =>
-        tools.attachFile.prepare({ source: { path: "draft.bin", artifactId: original.id } }),
-      ).toThrow("Invalid tool arguments.");
-      expect(() => tools.attachFile.prepare({ source: {} })).toThrow("Invalid tool arguments.");
+      const original = await Effect.runPromise(
+        instance["files"].save({
+          source: "image_generation",
+          filename: "picture.bin",
+          mimeType: "image/png",
+          bytes: PNG_BYTES,
+          metadata: { prompt: "Test fixture", model: "test-model" },
+        }),
+      );
+      await expect(
+        Effect.runPromise(
+          tools.attachFile.prepare({ source: { path: "draft.bin", artifactId: original.id } }),
+        ),
+      ).rejects.toThrow("Invalid tool arguments.");
+      await expect(Effect.runPromise(tools.attachFile.prepare({ source: {} }))).rejects.toThrow(
+        "Invalid tool arguments.",
+      );
 
       const path = "/workspace/draft.bin";
       await instance.workspace.fs.writeFile(path, body);
@@ -281,7 +295,7 @@ describe("conversation files", () => {
           /\/webhooks\/test-app\/synthetic-test-token\/messages\/@original$/,
         );
         const form = await request.formData();
-        const payload = z.string().parse(form.get("payload_json"));
+        const payload = Schema.decodeUnknownSync(Schema.String)(form.get("payload_json"));
         const response: unknown = JSON.parse(payload);
         expect(response).toMatchObject({
           content: "Your files are attached.",
@@ -302,23 +316,27 @@ describe("conversation files", () => {
           type: "application/octet-stream",
           size: body.byteLength,
         });
-        expect(await hashSha256(new Uint8Array(await draft.arrayBuffer()))).toBe(expectedDigest);
+        expect(await Effect.runPromise(hashSha256(new Uint8Array(await draft.arrayBuffer())))).toBe(
+          expectedDigest,
+        );
         calls++;
         return calls === 1
           ? new Response("try later", { status: 503 })
           : new Response(null, { status: 204 });
       });
       try {
-        await instance["createDiscordDeliveryRunner"]().deliverChatResponse(record, {
-          text: "Your files are attached.",
-          reachedWorkLimit: false,
-        });
+        await Effect.runPromise(
+          instance["createDiscordDeliveryRunner"]().deliverChatResponse(record, {
+            text: "Your files are attached.",
+            reachedWorkLimit: false,
+          }),
+        );
         expect(fetch).toHaveBeenCalledTimes(2);
       } finally {
         fetch.mockRestore();
       }
 
-      expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
+      expect(await Effect.runPromise(deliveries.getDelivery(turn.correlationId))).toMatchObject({
         status: "delivered",
       });
       expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
@@ -356,7 +374,9 @@ describe("conversation files", () => {
           ...first,
           filename: "reaction.png",
         });
-        const snapshot = await instance["files"].find(z.string().parse(first.artifactId));
+        const snapshot = await Effect.runPromise(
+          instance["files"].find(Schema.decodeUnknownSync(Schema.String)(first.artifactId)),
+        );
         expect(snapshot).toBeDefined();
         const objectPrefix = snapshot?.artifactKey.replace(/[^/]+$/, "");
         expect((await env.ARTIFACTS_BUCKET.list({ prefix: objectPrefix })).objects).toHaveLength(1);
@@ -371,17 +391,17 @@ describe("conversation files", () => {
         });
         expect(edited.artifactId).not.toBe(first.artifactId);
 
-        expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
+        expect(await Effect.runPromise(deliveries.getDelivery(turn.correlationId))).toMatchObject({
           artifacts: [
             { id: first.artifactId, source: "workspace_export", filename: "renamed.png" },
             { id: first.artifactId, source: "workspace_export", filename: "reaction.png" },
             { id: edited.artifactId, source: "workspace_export", filename: "reaction.png" },
           ],
         });
-        await deliveries.completeDelivery(record, "delivered");
+        await Effect.runPromise(deliveries.completeDelivery(record, "delivered"));
         return {
-          originalId: z.string().parse(first.artifactId),
-          editedId: z.string().parse(edited.artifactId),
+          originalId: Schema.decodeUnknownSync(Schema.String)(first.artifactId),
+          editedId: Schema.decodeUnknownSync(Schema.String)(edited.artifactId),
           editedBytes,
         };
       },
@@ -391,12 +411,14 @@ describe("conversation files", () => {
     await agent.getDebugDiscordStatus(turn.correlationId);
     await runInDurableObject(agent, async (instance, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
-      const original = await deliveries.getDelivery(turn.correlationId);
+      const original = await Effect.runPromise(deliveries.getDelivery(turn.correlationId));
       if (original?.type !== "chat") {
         throw new Error("Missing original delivery");
       }
       expect(
-        await hydrateStoredResponseArtifacts(instance["files"], original.artifacts),
+        await Effect.runPromise(
+          hydrateStoredResponseArtifacts(instance["files"], original.artifacts),
+        ),
       ).toMatchObject([
         { id: originalId, base64: bytesToBase64(PNG_BYTES) },
         { id: originalId, base64: bytesToBase64(PNG_BYTES) },
@@ -413,16 +435,20 @@ describe("conversation files", () => {
         queued: true,
       });
       const runner = instance["createDiscordDeliveryRunner"]();
-      await runner.deliverChatResponse(record, {
-        text: "Here it is.",
-        reachedWorkLimit: false,
-      });
-      const debugResult = await deliveries.getDebugResult(next.correlationId);
+      await Effect.runPromise(
+        runner.deliverChatResponse(record, {
+          text: "Here it is.",
+          reachedWorkLimit: false,
+        }),
+      );
+      const debugResult = await Effect.runPromise(deliveries.getDebugResult(next.correlationId));
       expect(debugResult).toMatchObject({ artifacts: [{ id: originalId }] });
       expect(debugResult?.status === "completed" && debugResult.response).not.toHaveProperty(
         "attachments",
       );
-      expect(await runner.waitForDebugQueuedResponse(next.correlationId)).toMatchObject({
+      expect(
+        await Effect.runPromise(runner.waitForDebugQueuedResponse(next.correlationId)),
+      ).toMatchObject({
         attachments: [{ filename: "reaction.png", base64: bytesToBase64(PNG_BYTES) }],
       });
     });
@@ -439,7 +465,7 @@ describe("conversation files", () => {
         success: false,
         error: expect.stringContaining("unavailable"),
       });
-      await deliveries.completeDelivery(record, "delivered");
+      await Effect.runPromise(deliveries.completeDelivery(record, "delivered"));
     });
   });
 
@@ -452,28 +478,34 @@ describe("conversation files", () => {
         const files = instance["files"];
         const deliveries = new DiscordDeliveryStore(state.storage);
         const record = await createDelivery(deliveries, turn);
-        const artifact = await files.save({
-          source: "image_generation",
-          filename: "earlier.png",
-          mimeType: "image/png",
-          bytes: PNG_BYTES,
-          metadata: { prompt: "An earlier image", model: "test-model" },
-        });
-        const recent = await files.save({
-          source: "browser_screenshot",
-          filename: "recent.png",
-          mimeType: "image/png",
-          bytes: PNG_BYTES,
-          metadata: { correlationId: turn.correlationId },
-        });
-        const discarded = await files.save({
-          source: "browser_screenshot",
-          filename: "discarded.png",
-          mimeType: "image/png",
-          bytes: PNG_BYTES,
-          metadata: { correlationId: turn.correlationId },
-        });
-        const generation = await files.generation();
+        const artifact = await Effect.runPromise(
+          files.save({
+            source: "image_generation",
+            filename: "earlier.png",
+            mimeType: "image/png",
+            bytes: PNG_BYTES,
+            metadata: { prompt: "An earlier image", model: "test-model" },
+          }),
+        );
+        const recent = await Effect.runPromise(
+          files.save({
+            source: "browser_screenshot",
+            filename: "recent.png",
+            mimeType: "image/png",
+            bytes: PNG_BYTES,
+            metadata: { correlationId: turn.correlationId },
+          }),
+        );
+        const discarded = await Effect.runPromise(
+          files.save({
+            source: "browser_screenshot",
+            filename: "discarded.png",
+            mimeType: "image/png",
+            bytes: PNG_BYTES,
+            metadata: { correlationId: turn.correlationId },
+          }),
+        );
+        const generation = await Effect.runPromise(files.generation());
         const hashKey = artifact.artifactKey.replace(/[^/]+$/, artifact.sha256);
         const hashSnapshot = {
           ...artifact,
@@ -488,7 +520,7 @@ describe("conversation files", () => {
 
         const legacy = { ...artifact, id: "legacy-image", artifactKey: "tests/legacy.png" };
         await env.ARTIFACTS_BUCKET.put(legacy.artifactKey, PNG_BYTES);
-        await deliveries.queueAttachment(turn.correlationId, discarded);
+        await Effect.runPromise(deliveries.queueAttachment(turn.correlationId, discarded));
 
         const { harness } = instance["turns"];
         await harness.root();
@@ -525,19 +557,23 @@ describe("conversation files", () => {
         }, BACKGROUND_CONTEXT);
 
         expect(
-          (await instance["turns"].history()).some((entry) => entry.kind === "test.earlier-turn"),
+          (await Effect.runPromise(instance["turns"].history())).some(
+            (entry) => entry.kind === "test.earlier-turn",
+          ),
         ).toBe(false);
         const tools = instance["createDiscordPiTools"](turn);
         expect(tools).not.toHaveProperty("listArtifacts");
         const additional = await Promise.all(
           Array.from({ length: 102 }, (_, index) =>
-            files.save({
-              source: "browser_screenshot",
-              filename: `shot-${index}.png`,
-              mimeType: "image/png",
-              bytes: PNG_BYTES,
-              metadata: { correlationId: turn.correlationId },
-            }),
+            Effect.runPromise(
+              files.save({
+                source: "browser_screenshot",
+                filename: `shot-${index}.png`,
+                mimeType: "image/png",
+                bytes: PNG_BYTES,
+                metadata: { correlationId: turn.correlationId },
+              }),
+            ),
           ),
         );
         expect(new Set([artifact, ...additional].map((item) => item.artifactKey)).size).toBe(103);
@@ -567,22 +603,28 @@ describe("conversation files", () => {
             }),
           ).toMatchObject({ ok: false, error: expect.stringContaining("not available") });
         }
-        expect(await instance["resolveDiscordArtifact"](turn, recent.id)).toEqual(recent);
-        expect(await files.open(legacy)).toBeUndefined();
+        expect(
+          await Effect.runPromise(instance["resolveDiscordArtifact"](turn, recent.id)),
+        ).toEqual(recent);
+        expect(await Effect.runPromise(files.open(legacy))).toBeUndefined();
         await instance.cleanupRetiredArtifacts();
         expect(await env.ARTIFACTS_BUCKET.head(discarded.artifactKey)).not.toBeNull();
         const runner = instance["createDiscordDeliveryRunner"]();
-        await runner.deliverChatResponse(record, {
-          text: "Here is the queued file.",
-          reachedWorkLimit: false,
-        });
-        expect(await runner.waitForDebugQueuedResponse(turn.correlationId)).toMatchObject({
+        await Effect.runPromise(
+          runner.deliverChatResponse(record, {
+            text: "Here is the queued file.",
+            reachedWorkLimit: false,
+          }),
+        );
+        expect(
+          await Effect.runPromise(runner.waitForDebugQueuedResponse(turn.correlationId)),
+        ).toMatchObject({
           attachments: [{ filename: discarded.filename, base64: bytesToBase64(PNG_BYTES) }],
         });
         await instance.cleanupRetiredArtifacts();
         await instance.cleanupRetiredArtifacts();
-        expect(await files.find(discarded.id)).toBeUndefined();
-        expect(await files.find(droppedAlias.id)).toBeUndefined();
+        expect(await Effect.runPromise(files.find(discarded.id))).toBeUndefined();
+        expect(await Effect.runPromise(files.find(droppedAlias.id))).toBeUndefined();
         expect(await env.ARTIFACTS_BUCKET.head(discarded.artifactKey)).toBeNull();
         expect(await env.ARTIFACTS_BUCKET.head(hashKey)).not.toBeNull();
         expect(await env.ARTIFACTS_BUCKET.head(recent.artifactKey)).not.toBeNull();
@@ -607,8 +649,8 @@ describe("conversation files", () => {
     });
     await runInDurableObject(agent, async (instance) => {
       const files = instance["files"];
-      expect(await files.find(id)).toBeUndefined();
-      expect(await files.open({ artifactKey })).toBeUndefined();
+      expect(await Effect.runPromise(files.find(id))).toBeUndefined();
+      expect(await Effect.runPromise(files.open({ artifactKey }))).toBeUndefined();
       const upload = {
         source: "workspace_export",
         filename: "same.png",
@@ -616,10 +658,12 @@ describe("conversation files", () => {
         bytes: PNG_BYTES,
         metadata: { workspacePath: "/workspace/same.png" },
       } as const;
-      await expect(files.save(upload, { generation })).rejects.toThrow("channel was reset");
-      const current = await files.save(upload);
+      await expect(Effect.runPromise(files.save(upload, { generation }))).rejects.toThrow(
+        "channel was reset",
+      );
+      const current = await Effect.runPromise(files.save(upload));
       expect(current.artifactKey).not.toBe(artifactKey);
-      await files.pruneRetired();
+      await Effect.runPromise(files.pruneRetired());
       expect(await env.ARTIFACTS_BUCKET.head(artifactKey)).toBeNull();
       expect(await env.ARTIFACTS_BUCKET.head(hashKey)).toBeNull();
       expect(await env.ARTIFACTS_BUCKET.head(current.artifactKey)).not.toBeNull();
@@ -662,28 +706,32 @@ describe("conversation files", () => {
         state.storage,
         state.id.toString(),
       );
-      const saved = files.save({
-        source: "browser_screenshot",
-        filename: "late.png",
-        mimeType: "image/png",
-        bytes: PNG_BYTES,
-        metadata: { correlationId: turn.correlationId },
-      });
+      const saved = Effect.runPromise(
+        files.save({
+          source: "browser_screenshot",
+          filename: "late.png",
+          mimeType: "image/png",
+          bytes: PNG_BYTES,
+          metadata: { correlationId: turn.correlationId },
+        }),
+      );
       const refused = expect(saved).rejects.toThrow("channel was reset");
       const oldKey = await started.promise;
       try {
-        await files.retire(7);
-        await files.pruneRetired();
+        await Effect.runPromise(files.retire(7));
+        await Effect.runPromise(files.pruneRetired());
       } finally {
         release.resolve();
       }
       await refused;
 
-      expect(await files.open({ artifactKey: oldKey })).toBeUndefined();
+      expect(await Effect.runPromise(files.open({ artifactKey: oldKey }))).toBeUndefined();
       expect(await env.ARTIFACTS_BUCKET.head(oldKey)).not.toBeNull();
-      await expect(files.pruneRetired()).rejects.toThrow("Injected R2 deletion failure");
+      await expect(Effect.runPromise(files.pruneRetired())).rejects.toThrow(
+        "Injected R2 deletion failure",
+      );
       expect(await env.ARTIFACTS_BUCKET.head(oldKey)).not.toBeNull();
-      await files.pruneRetired();
+      await Effect.runPromise(files.pruneRetired());
       expect(await env.ARTIFACTS_BUCKET.head(oldKey)).toBeNull();
     });
   });
@@ -733,14 +781,17 @@ async function createDelivery(
   turn: DiscordChatRequest,
   responseTarget: DiscordResponseTarget = { type: "debug", id: turn.correlationId },
 ) {
-  const { record } = await deliveries.create({ request: turn, responseTarget });
+  const { record } = await Effect.runPromise(deliveries.create({ request: turn, responseTarget }));
   if (record?.type !== "chat") {
     throw new Error("Missing chat delivery");
   }
   return record;
 }
 
-const toolResult = z.looseObject({ artifactId: z.string().optional() });
+const toolResult = Schema.StructWithRest(
+  Schema.Struct({ artifactId: Schema.optional(Schema.String) }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
 
 async function executeTool(tools: DiscordTools, name: string, input: unknown) {
   const tool = tools[name];
@@ -748,5 +799,8 @@ async function executeTool(tools: DiscordTools, name: string, input: unknown) {
     throw new Error(`Missing tool ${name}`);
   }
 
-  return toolResult.parse((await tool.prepare(input).execute()).output);
+  const result = await Effect.runPromise(
+    tool.prepare(input).pipe(Effect.flatMap((call) => call.execute)),
+  );
+  return Schema.decodeUnknownSync(toolResult)(result.output);
 }

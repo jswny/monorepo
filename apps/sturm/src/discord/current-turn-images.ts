@@ -1,3 +1,5 @@
+import { Effect } from "effect";
+import { platform } from "../platform";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { getErrorMessage, logWarn } from "../logging";
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
@@ -20,26 +22,28 @@ type CurrentTurnImageOptions = {
   images?: Env["IMAGES"];
 };
 
-export async function getCurrentTurnImageParts(
+export const getCurrentTurnImageParts = Effect.fn("getCurrentTurnImageParts")(function* (
   request: DiscordChatRequest,
   options: CurrentTurnImageOptions,
-): Promise<Array<CurrentTurnImagePart>> {
+) {
   const artifacts = request.artifacts?.filter(isCurrentTurnImageArtifact);
 
   if (!artifacts?.length) {
     return [];
   }
 
-  return (
-    await Promise.all(artifacts.map((artifact) => getArtifactImagePart(artifact, request, options)))
-  ).filter((part) => part !== undefined);
-}
+  return (yield* Effect.forEach(
+    artifacts,
+    (artifact) => getArtifactImagePart(artifact, request, options),
+    { concurrency: "unbounded" },
+  )).filter((part) => part !== undefined);
+});
 
-export async function getArtifactImagePart(
+export const getArtifactImagePart = Effect.fn("getArtifactImagePart")(function* (
   artifact: StoredResponseArtifact,
   request: DiscordChatRequest,
   options: CurrentTurnImageOptions,
-): Promise<CurrentTurnImagePart | undefined> {
+): Effect.fn.Return<CurrentTurnImagePart> {
   const maxBytes = options.maxBytes ?? CURRENT_TURN_IMAGE_MAX_BYTES;
   const declaredMimeType = normalizeMimeType(artifact.mimeType);
 
@@ -50,8 +54,8 @@ export async function getArtifactImagePart(
     );
   }
 
-  try {
-    const object = await options.files.open(artifact);
+  return yield* Effect.gen(function* (): Effect.fn.Return<CurrentTurnImagePart, Error> {
+    const object = yield* options.files.open(artifact);
 
     if (!object?.body) {
       logWarn("Discord current-turn image artifact was missing", {
@@ -69,13 +73,16 @@ export async function getArtifactImagePart(
     }
 
     if (object.size > maxBytes) {
-      if (options.images) {
-        const preview = await options.images
-          // oxlint-disable-next-line typescript/no-unsafe-argument -- R2 returns bytes without a chunk type in its declaration.
-          .input(object.body)
-          .transform({ width: 1024, height: 1024, fit: "scale-down" })
-          .output({ format: "image/jpeg", quality: 80, anim: false });
-        const bytes = await new Response(preview.image()).arrayBuffer();
+      const { images } = options;
+      if (images) {
+        const preview = yield* platform(() =>
+          images
+            // oxlint-disable-next-line typescript/no-unsafe-argument -- R2 returns bytes without a chunk type in its declaration.
+            .input(object.body)
+            .transform({ width: 1024, height: 1024, fit: "scale-down" })
+            .output({ format: "image/jpeg", quality: 80, anim: false }),
+        );
+        const bytes = yield* platform(() => new Response(preview.image()).arrayBuffer());
         if (bytes.byteLength > 0 && bytes.byteLength <= maxBytes) {
           return {
             type: "image",
@@ -85,7 +92,7 @@ export async function getArtifactImagePart(
         }
       }
       if (!options.images) {
-        await object.body.cancel();
+        yield* platform(() => object.body.cancel());
       }
       return createArtifactStatusPart(
         artifact,
@@ -97,7 +104,7 @@ export async function getArtifactImagePart(
     const mediaType = isSupportedCurrentTurnImageMimeType(storedMimeType)
       ? storedMimeType
       : declaredMimeType;
-    const bytes = new Uint8Array(await new Response(object.body).arrayBuffer());
+    const bytes = new Uint8Array(yield* platform(() => new Response(object.body).arrayBuffer()));
 
     if (bytes.byteLength === 0) {
       return createArtifactStatusPart(
@@ -118,22 +125,26 @@ export async function getArtifactImagePart(
       data: Buffer.from(bytes).toString("base64"),
       mimeType: mediaType,
     };
-  } catch (error) {
-    logWarn("Discord current-turn image artifact read failed", {
-      correlationId: request.correlationId,
-      discordInteractionId: request.discordInteractionId,
-      artifactId: artifact.id,
-      artifactKey: artifact.artifactKey,
-      filename: artifact.filename,
-      error: getErrorMessage(error),
-    });
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logWarn("Discord current-turn image artifact read failed", {
+          correlationId: request.correlationId,
+          discordInteractionId: request.discordInteractionId,
+          artifactId: artifact.id,
+          artifactKey: artifact.artifactKey,
+          filename: artifact.filename,
+          error: getErrorMessage(error),
+        });
 
-    return createArtifactStatusPart(
-      artifact,
-      "not provided as visual input because the stored artifact could not be read",
-    );
-  }
-}
+        return createArtifactStatusPart(
+          artifact,
+          "not provided as visual input because the stored artifact could not be read",
+        );
+      }),
+    ),
+  );
+});
 
 function createArtifactStatusPart(artifact: StoredResponseArtifact, status: string): TextContent {
   return {

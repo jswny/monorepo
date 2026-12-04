@@ -1,3 +1,6 @@
+import { Clock, Effect, Result, Semaphore } from "effect";
+import { platform } from "../platform";
+import { fetchResponse } from "../provider-http";
 import { getDiscordErrorCode } from "./rest-rate-limits";
 import { DurableObject } from "cloudflare:workers";
 import { readResponseTextWithLimit } from "../http";
@@ -102,10 +105,20 @@ type BucketAliasState = {
 type RateLimitCheck = { ok: true } | { ok: false; retryAfterMs: number; error: string };
 
 export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
-  private queueTails = new Map<string, Promise<void>>();
-  private alarmUpdates = Promise.resolve();
+  private readonly routeQueues = new Map<
+    string,
+    { semaphore: Semaphore.Semaphore; pending: number }
+  >();
+  private readonly alarmUpdates = Semaphore.makeUnsafe(1);
 
-  async request(input: DiscordRestRequest): Promise<DiscordRestResult> {
+  request(input: DiscordRestRequest): Promise<DiscordRestResult> {
+    return Effect.runPromise(this.dispatch(input));
+  }
+
+  private dispatch = Effect.fn("dispatchDiscordRestRequest")(function* (
+    this: DiscordRestDispatcher,
+    input: DiscordRestRequest,
+  ): Effect.fn.Return<DiscordRestResult, Error> {
     const method = (input.method ?? "GET").toUpperCase();
     const cacheTarget = getDiscordGuildMemberTarget(method, input.path);
 
@@ -118,9 +131,9 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
       input.cache !== "no-store"
     ) {
       const cached = cacheTarget
-        ? await this.memberCache.get(cacheTarget)
+        ? yield* this.memberCache.get(cacheTarget)
         : guildRolesCacheTarget
-          ? await this.guildRolesCache.get(guildRolesCacheTarget)
+          ? yield* this.guildRolesCache.get(guildRolesCacheTarget)
           : undefined;
 
       if (cached && this.env.DISCORD_TOKEN?.trim()) {
@@ -134,7 +147,7 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
 
     const routeKey = getDiscordRestRouteKey(method, input.path);
     const majorResourceKey = getDiscordRestMajorResourceKey(input.path);
-    const now = Date.now();
+    const now = yield* Clock.currentTimeMillis;
 
     const job = {
       id: crypto.randomUUID(),
@@ -149,27 +162,36 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
       expiresAt: now + JOB_TTL_MS,
     } satisfies DiscordRestJob;
 
-    await this.ctx.storage.put(getJobKey(job.id), job);
-    await this.scheduleCleanupAlarm(job.expiresAt);
+    yield* platform(() => this.ctx.storage.put(getJobKey(job.id), job));
+    yield* this.scheduleCleanupAlarm(job.expiresAt);
 
-    const queueKey = await this.getQueueKey(job.routeKey);
+    const queueKey = yield* this.getQueueKey(job.routeKey);
 
-    return this.enqueueJob(queueKey, () => this.processJob(job, input));
+    return yield* this.enqueueJob(queueKey, this.processJob(job, input));
+  });
+
+  override alarm() {
+    return Effect.runPromise(this.runAlarm());
   }
 
-  override async alarm() {
-    try {
-      await this.pruneExpiredJobs();
-      await this.pruneExpiredRateLimits();
-      await this.pruneExpiredBucketAliases();
-      await this.pruneExpiredGuildMemberCacheEntries();
-      await this.pruneExpiredGuildRolesCacheEntries();
-      await this.scheduleNextAlarm();
-    } catch (error) {
-      logError("Discord REST dispatcher alarm failed", error);
-      await this.ctx.storage.setAlarm(Date.now() + 60_000);
-    }
-  }
+  private runAlarm = Effect.fn("runDiscordRestAlarm")(function* (this: DiscordRestDispatcher) {
+    yield* Effect.gen({ self: this }, function* () {
+      yield* this.pruneExpiredJobs();
+      yield* this.pruneExpiredRateLimits();
+      yield* this.pruneExpiredBucketAliases();
+      yield* this.pruneExpiredGuildMemberCacheEntries();
+      yield* this.pruneExpiredGuildRolesCacheEntries();
+      yield* this.scheduleNextAlarm();
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.gen({ self: this }, function* () {
+          logError("Discord REST maintenance alarm failed", error);
+          const retryAt = (yield* Clock.currentTimeMillis) + 60_000;
+          yield* platform(() => this.ctx.storage.setAlarm(retryAt));
+        }),
+      ),
+    );
+  });
 
   private get memberCache() {
     return new DiscordGuildMemberCacheStore(this.ctx.storage, GUILD_MEMBER_CACHE_TTL_MS);
@@ -179,14 +201,15 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
     return new DiscordGuildRolesCacheStore(this.ctx.storage, GUILD_ROLES_CACHE_TTL_MS);
   }
 
-  private async processJob(
+  private processJob = Effect.fn("processDiscordRestJob")(function* (
+    this: DiscordRestDispatcher,
     job: DiscordRestJob,
     input: DiscordRestRequest,
-  ): Promise<DiscordRestResult> {
+  ): Effect.fn.Return<DiscordRestResult, Error> {
     const token = this.env.DISCORD_TOKEN?.trim();
 
     if (!token) {
-      return this.finishJob(job, {
+      return yield* this.finishJob(job, {
         ok: false,
         retryable: false,
         status: 500,
@@ -197,20 +220,18 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
     const maxWaitMs = input.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
     const retryAmbiguous =
       job.method === "GET" || job.method === "HEAD" || input.retryAmbiguous === true;
-    const deadline = Date.now() + maxWaitMs;
+    const deadline = (yield* Clock.currentTimeMillis) + maxWaitMs;
     let attempts = 0;
 
     while (attempts < MAX_ATTEMPTS) {
       attempts += 1;
-      job = await this.updateJobAttempts(job, attempts);
+      job = yield* this.updateJobAttempts(job, attempts);
 
-      const routeCheck = await this.waitForStoredRateLimit(
-        await this.getRateLimitKeys(job.routeKey),
-        deadline,
-      );
+      const keys = yield* this.getRateLimitKeys(job.routeKey);
+      const routeCheck = yield* this.waitForStoredRateLimit(keys, deadline);
 
       if (!routeCheck.ok) {
-        return this.finishJob(job, {
+        return yield* this.finishJob(job, {
           ok: false,
           retryable: true,
           retryAfterMs: routeCheck.retryAfterMs,
@@ -218,10 +239,10 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
         });
       }
 
-      const globalCheck = await this.waitForStoredRateLimit(["global"], deadline);
+      const globalCheck = yield* this.waitForStoredRateLimit(["global"], deadline);
 
       if (!globalCheck.ok) {
-        return this.finishJob(job, {
+        return yield* this.finishJob(job, {
           ok: false,
           retryable: true,
           retryAfterMs: globalCheck.retryAfterMs,
@@ -229,28 +250,13 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
         });
       }
 
-      let response: Response;
-      let body: string;
-
-      try {
-        const headers = new Headers(input.headers);
-        headers.set("authorization", `Bot ${token}`);
-        const fetchBody = createDiscordRestBody(input);
-
-        if (fetchBody && typeof fetchBody !== "string") {
-          headers.delete("content-type");
-        }
-
-        response = await fetch(`${DISCORD_API_BASE}${input.path}`, {
-          method: job.method,
-          headers,
-          body: fetchBody,
-          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-        });
-        body = await readResponseTextWithLimit(response, DISCORD_REST_RESPONSE_MAX_BYTES);
-      } catch (error) {
+      const attempted = yield* Effect.result(
+        sendDiscordRestRequest(job.method, input, token, deadline),
+      );
+      if (Result.isFailure(attempted)) {
+        const error = attempted.failure;
         if (!retryAmbiguous) {
-          return this.finishJob(job, {
+          return yield* this.finishJob(job, {
             ok: false,
             retryable: false,
             error:
@@ -267,7 +273,7 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
             error: error instanceof Error ? error.message : String(error),
           });
 
-          return this.finishJob(job, {
+          return yield* this.finishJob(job, {
             ok: false,
             retryable: true,
             retryAfterMs,
@@ -275,11 +281,12 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
           });
         }
 
-        await sleep(retryAfterMs);
+        yield* Effect.sleep(retryAfterMs);
         continue;
       }
 
-      await this.storeRateLimitHeaders(job, response, body);
+      const { response, body } = attempted.success;
+      yield* this.storeRateLimitHeaders(job, response, body);
 
       if (response.status === 429) {
         const retryAfterMs = getDiscordRestRetryAfterMs(response, body);
@@ -289,11 +296,11 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
           canWaitForDiscordRestRetry(deadline, retryAfterMs) &&
           attempts < MAX_ATTEMPTS
         ) {
-          await sleep(retryAfterMs);
+          yield* Effect.sleep(retryAfterMs);
           continue;
         }
 
-        return this.finishJob(job, {
+        return yield* this.finishJob(job, {
           ok: false,
           retryable: true,
           status: response.status,
@@ -308,7 +315,7 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
         const retryAfterMs = getDiscordRestNetworkBackoffMs(attempts);
 
         if (!retryAmbiguous) {
-          return this.finishJob(job, {
+          return yield* this.finishJob(job, {
             ok: false,
             retryable: false,
             status: response.status,
@@ -317,13 +324,13 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
           });
         }
         if (canWaitForDiscordRestRetry(deadline, retryAfterMs) && attempts < MAX_ATTEMPTS) {
-          await sleep(retryAfterMs);
+          yield* Effect.sleep(retryAfterMs);
           continue;
         }
       }
 
       if (!response.ok) {
-        return this.finishJob(job, {
+        return yield* this.finishJob(job, {
           ok: false,
           retryable: false,
           status: response.status,
@@ -333,59 +340,67 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
         });
       }
 
-      await this.updateDiscordRestCaches(job, body, input.cache ?? "default");
+      yield* this.updateDiscordRestCaches(job, body, input.cache ?? "default");
 
-      return this.finishJob(job, {
+      return yield* this.finishJob(job, {
         ok: true,
         status: response.status,
         body,
       });
     }
 
-    return this.finishJob(job, {
+    return yield* this.finishJob(job, {
       ok: false,
       retryable: true,
       retryAfterMs: getDiscordRestNetworkBackoffMs(attempts),
       error: "Discord REST request did not complete within retry limits.",
     });
-  }
+  });
 
-  private enqueueJob(queueKey: string, task: () => Promise<DiscordRestResult>) {
-    const previous = this.queueTails.get(queueKey) ?? Promise.resolve();
-    const run = previous.catch(() => undefined).then(task);
-
-    const tail = run.then(
-      () => undefined,
-      () => undefined,
+  private enqueueJob(queueKey: string, task: Effect.Effect<DiscordRestResult, Error>) {
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const queue = this.routeQueues.get(queueKey) ?? {
+          semaphore: Semaphore.makeUnsafe(1),
+          pending: 0,
+        };
+        queue.pending++;
+        this.routeQueues.set(queueKey, queue);
+        return queue;
+      }),
+      (queue) => queue.semaphore.withPermit(task),
+      (queue) =>
+        Effect.sync(() => {
+          queue.pending--;
+          if (queue.pending === 0) {
+            this.routeQueues.delete(queueKey);
+          }
+        }),
     );
-
-    this.queueTails.set(queueKey, tail);
-    void tail.finally(() => {
-      if (this.queueTails.get(queueKey) === tail) {
-        this.queueTails.delete(queueKey);
-      }
-    });
-
-    return run;
   }
 
-  private async updateJobAttempts(job: DiscordRestJob, attempts: number) {
+  private updateJobAttempts = Effect.fn("updateJobAttempts")(function* (
+    this: DiscordRestDispatcher,
+    job: DiscordRestJob,
+    attempts: number,
+  ) {
     const updated = {
       ...job,
       attempts,
-      updatedAt: Date.now(),
+      updatedAt: yield* Clock.currentTimeMillis,
     } satisfies DiscordRestJob;
 
-    await this.ctx.storage.put(getJobKey(job.id), updated);
+    yield* platform(() => this.ctx.storage.put(getJobKey(job.id), updated));
 
     return updated;
-  }
+  });
 
-  private async finishJob(
+  private finishJob = Effect.fn("finishDiscordRestJob")(function* (
+    this: DiscordRestDispatcher,
     job: DiscordRestJob,
     result: DiscordRestResult,
-  ): Promise<DiscordRestResult> {
-    const now = Date.now();
+  ): Effect.fn.Return<DiscordRestResult, Error> {
+    const now = yield* Clock.currentTimeMillis;
 
     const updated = {
       ...job,
@@ -394,27 +409,29 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
       expiresAt: now + JOB_TTL_MS,
     } satisfies DiscordRestJob;
 
-    await this.ctx.storage.put(getJobKey(job.id), updated);
-    await this.scheduleCleanupAlarm(updated.expiresAt);
-
+    yield* platform(() => this.ctx.storage.put(getJobKey(job.id), updated));
+    yield* this.scheduleCleanupAlarm(updated.expiresAt);
     return result;
-  }
+  });
 
-  private async waitForStoredRateLimit(
+  private waitForStoredRateLimit = Effect.fn("waitForDiscordRateLimit")(function* (
+    this: DiscordRestDispatcher,
     keys: Array<string>,
     deadline: number,
-  ): Promise<RateLimitCheck> {
+  ): Effect.fn.Return<RateLimitCheck, Error> {
     for (const key of keys) {
-      const state = await this.ctx.storage.get<RateLimitState>(getRateLimitKey(key));
+      const state = yield* platform(() =>
+        this.ctx.storage.get<RateLimitState>(getRateLimitKey(key)),
+      );
 
       if (!state) {
         continue;
       }
 
-      const retryAfterMs = state.resetAt - Date.now();
+      const retryAfterMs = state.resetAt - (yield* Clock.currentTimeMillis);
 
       if (retryAfterMs <= 0) {
-        await this.ctx.storage.delete(getRateLimitKey(key));
+        yield* platform(() => this.ctx.storage.delete(getRateLimitKey(key)));
         continue;
       }
 
@@ -426,14 +443,19 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
         };
       }
 
-      await sleep(retryAfterMs);
+      yield* Effect.sleep(retryAfterMs);
     }
 
     return { ok: true };
-  }
+  });
 
-  private async storeRateLimitHeaders(job: DiscordRestJob, response: Response, body: string) {
-    const rateLimitKey = await this.getResponseRateLimitKey(job, response);
+  private storeRateLimitHeaders = Effect.fn("storeRateLimitHeaders")(function* (
+    this: DiscordRestDispatcher,
+    job: DiscordRestJob,
+    response: Response,
+    body: string,
+  ) {
+    const rateLimitKey = yield* this.getResponseRateLimitKey(job, response);
     const retryAfterMs = getDiscordRestRetryAfterMs(response, body);
     const remaining = Number(response.headers.get("x-ratelimit-remaining"));
     const resetAfterMs = getDiscordRestResetAfterMs(response);
@@ -443,38 +465,51 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
       getDiscordRestRateLimitBody(body)?.global === true;
 
     if (response.status === 429 && retryAfterMs !== undefined) {
-      await this.storeRateLimit(isGlobal ? "global" : rateLimitKey, Date.now() + retryAfterMs);
+      yield* this.storeRateLimit(
+        isGlobal ? "global" : rateLimitKey,
+        (yield* Clock.currentTimeMillis) + retryAfterMs,
+      );
 
       return;
     }
 
     if (Number.isFinite(remaining) && remaining <= 0 && resetAfterMs) {
-      await this.storeRateLimit(rateLimitKey, Date.now() + resetAfterMs);
+      yield* this.storeRateLimit(rateLimitKey, (yield* Clock.currentTimeMillis) + resetAfterMs);
     }
-  }
+  });
 
-  private async getRateLimitKeys(routeKey: string) {
+  private getRateLimitKeys = Effect.fn("getRateLimitKeys")(function* (
+    this: DiscordRestDispatcher,
+    routeKey: string,
+  ) {
     const aliasKey = getBucketAliasKey(routeKey);
-    const alias = await this.ctx.storage.get<BucketAliasState>(aliasKey);
+    const alias = yield* platform(() => this.ctx.storage.get<BucketAliasState>(aliasKey));
 
     if (!alias) {
       return [routeKey];
     }
 
-    if (alias.expiresAt <= Date.now()) {
-      await this.ctx.storage.delete(aliasKey);
+    if (alias.expiresAt <= (yield* Clock.currentTimeMillis)) {
+      yield* platform(() => this.ctx.storage.delete(aliasKey));
 
       return [routeKey];
     }
 
     return alias.rateLimitKey === routeKey ? [routeKey] : [alias.rateLimitKey, routeKey];
-  }
+  });
 
-  private async getQueueKey(routeKey: string) {
-    return (await this.getRateLimitKeys(routeKey))[0] ?? routeKey;
-  }
+  private getQueueKey = Effect.fn("getQueueKey")(function* (
+    this: DiscordRestDispatcher,
+    routeKey: string,
+  ) {
+    return (yield* this.getRateLimitKeys(routeKey))[0] ?? routeKey;
+  });
 
-  private async getResponseRateLimitKey(job: DiscordRestJob, response: Response) {
+  private getResponseRateLimitKey = Effect.fn("getResponseRateLimitKey")(function* (
+    this: DiscordRestDispatcher,
+    job: DiscordRestJob,
+    response: Response,
+  ) {
     const bucket = response.headers.get("x-ratelimit-bucket");
 
     if (!bucket) {
@@ -483,13 +518,17 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
 
     const rateLimitKey = getDiscordRestBucketRateLimitKey(job.majorResourceKey, bucket);
 
-    await this.storeBucketAlias(job.routeKey, rateLimitKey);
+    yield* this.storeBucketAlias(job.routeKey, rateLimitKey);
 
     return rateLimitKey;
-  }
+  });
 
-  private async storeBucketAlias(routeKey: string, rateLimitKey: string) {
-    const now = Date.now();
+  private storeBucketAlias = Effect.fn("storeBucketAlias")(function* (
+    this: DiscordRestDispatcher,
+    routeKey: string,
+    rateLimitKey: string,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
 
     const alias = {
       rateLimitKey,
@@ -497,25 +536,33 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
       expiresAt: now + BUCKET_ALIAS_TTL_MS,
     } satisfies BucketAliasState;
 
-    await this.ctx.storage.put(getBucketAliasKey(routeKey), alias);
-    await this.scheduleCleanupAlarm(alias.expiresAt);
-  }
+    yield* platform(() => this.ctx.storage.put(getBucketAliasKey(routeKey), alias));
+    yield* this.scheduleCleanupAlarm(alias.expiresAt);
+  });
 
-  private async storeRateLimit(key: string, resetAt: number) {
-    const state = { resetAt, updatedAt: Date.now() } satisfies RateLimitState;
-    await this.ctx.storage.put(getRateLimitKey(key), state);
-    await this.scheduleCleanupAlarm(resetAt);
-  }
+  private storeRateLimit = Effect.fn("storeRateLimit")(function* (
+    this: DiscordRestDispatcher,
+    key: string,
+    resetAt: number,
+  ) {
+    const state = { resetAt, updatedAt: yield* Clock.currentTimeMillis } satisfies RateLimitState;
+    yield* platform(() => this.ctx.storage.put(getRateLimitKey(key), state));
+    yield* this.scheduleCleanupAlarm(resetAt);
+  });
 
-  private async updateDiscordRestCaches(
+  private updateDiscordRestCaches = Effect.fn("updateDiscordRestCaches")(function* (
+    this: DiscordRestDispatcher,
     job: DiscordRestJob,
     body: string,
     cacheMode: DiscordRestCacheMode,
   ) {
-    const expiresAts = await Promise.all([
-      this.memberCache.updateFromRestResponse(job.method, job.path, body, cacheMode),
-      this.guildRolesCache.updateFromRestResponse(job.method, job.path, body, cacheMode),
-    ]);
+    const expiresAts = yield* Effect.all(
+      [
+        this.memberCache.updateFromRestResponse(job.method, job.path, body, cacheMode),
+        this.guildRolesCache.updateFromRestResponse(job.method, job.path, body, cacheMode),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     const nextExpiry = expiresAts.reduce<number | undefined>(
       (next, expiresAt) => (expiresAt === undefined ? next : minTimestamp(next, expiresAt)),
@@ -523,116 +570,129 @@ export class DiscordRestDispatcher extends DurableObject<DiscordRestEnv> {
     );
 
     if (nextExpiry) {
-      await this.scheduleCleanupAlarm(nextExpiry);
+      yield* this.scheduleCleanupAlarm(nextExpiry);
     }
-  }
+  });
 
-  private async pruneExpiredJobs() {
-    const now = Date.now();
-    await pruneDurableStorageRecords<DiscordRestJob>(this.ctx.storage, {
+  private pruneExpiredJobs = Effect.fn("pruneExpiredJobs")(function* (this: DiscordRestDispatcher) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* pruneDurableStorageRecords<DiscordRestJob>(this.ctx.storage, {
       prefix: "job:",
       shouldPrune: (job) => job.expiresAt <= now,
     });
-  }
+  });
 
-  private async pruneExpiredRateLimits() {
-    const now = Date.now();
-    await pruneDurableStorageRecords<RateLimitState>(this.ctx.storage, {
+  private pruneExpiredRateLimits = Effect.fn("pruneExpiredRateLimits")(function* (
+    this: DiscordRestDispatcher,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* pruneDurableStorageRecords<RateLimitState>(this.ctx.storage, {
       prefix: "rate:",
       shouldPrune: (state) => state.resetAt <= now,
     });
-  }
+  });
 
-  private async pruneExpiredBucketAliases() {
-    const now = Date.now();
-    await pruneDurableStorageRecords<BucketAliasState>(this.ctx.storage, {
+  private pruneExpiredBucketAliases = Effect.fn("pruneExpiredBucketAliases")(function* (
+    this: DiscordRestDispatcher,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* pruneDurableStorageRecords<BucketAliasState>(this.ctx.storage, {
       prefix: "bucket-alias:",
       shouldPrune: (state) => state.expiresAt <= now,
     });
-  }
+  });
 
-  private async pruneExpiredGuildMemberCacheEntries() {
-    await this.memberCache.pruneExpired();
-  }
+  private pruneExpiredGuildMemberCacheEntries = Effect.fn("pruneExpiredGuildMemberCacheEntries")(
+    function* (this: DiscordRestDispatcher) {
+      yield* this.memberCache.pruneExpired();
+    },
+  );
 
-  private async pruneExpiredGuildRolesCacheEntries() {
-    await this.guildRolesCache.pruneExpired();
-  }
+  private pruneExpiredGuildRolesCacheEntries = Effect.fn("pruneExpiredGuildRolesCacheEntries")(
+    function* (this: DiscordRestDispatcher) {
+      yield* this.guildRolesCache.pruneExpired();
+    },
+  );
 
-  private async scheduleCleanupAlarm(timestamp: number) {
-    await this.enqueueAlarmUpdate(async () => {
-      const current = await this.ctx.storage.getAlarm();
+  private scheduleCleanupAlarm = Effect.fn("scheduleCleanupAlarm")(function* (
+    this: DiscordRestDispatcher,
+    timestamp: number,
+  ) {
+    yield* this.alarmUpdates.withPermit(
+      Effect.gen({ self: this }, function* () {
+        const current = yield* platform(() => this.ctx.storage.getAlarm());
 
-      if (!current || timestamp < current) {
-        await this.ctx.storage.setAlarm(timestamp);
-      }
-    });
-  }
-
-  private async scheduleNextAlarm() {
-    await this.enqueueAlarmUpdate(async () => {
-      const now = Date.now();
-      let next: number | undefined;
-
-      const jobs = await this.ctx.storage.list<DiscordRestJob>({
-        prefix: "job:",
-      });
-
-      for (const job of jobs.values()) {
-        if (job.expiresAt > now) {
-          next = minTimestamp(next, job.expiresAt);
+        if (!current || timestamp < current) {
+          yield* platform(() => this.ctx.storage.setAlarm(timestamp));
         }
-      }
-
-      const limits = await this.ctx.storage.list<RateLimitState>({
-        prefix: "rate:",
-      });
-
-      for (const state of limits.values()) {
-        if (state.resetAt > now) {
-          next = minTimestamp(next, state.resetAt);
-        }
-      }
-
-      const aliases = await this.ctx.storage.list<BucketAliasState>({
-        prefix: "bucket-alias:",
-      });
-
-      for (const alias of aliases.values()) {
-        if (alias.expiresAt > now) {
-          next = minTimestamp(next, alias.expiresAt);
-        }
-      }
-
-      const memberCacheExpiry = await this.memberCache.getNextExpiry(now);
-
-      if (memberCacheExpiry) {
-        next = minTimestamp(next, memberCacheExpiry);
-      }
-
-      const guildRolesCacheExpiry = await this.guildRolesCache.getNextExpiry(now);
-
-      if (guildRolesCacheExpiry) {
-        next = minTimestamp(next, guildRolesCacheExpiry);
-      }
-
-      if (next) {
-        await this.ctx.storage.setAlarm(next);
-      } else {
-        await this.ctx.storage.deleteAlarm();
-      }
-    });
-  }
-
-  private enqueueAlarmUpdate(task: () => Promise<void>) {
-    const run = this.alarmUpdates.catch(() => undefined).then(task);
-    this.alarmUpdates = run.then(
-      () => undefined,
-      () => undefined,
+      }),
     );
+  });
 
-    return run;
-  }
+  private scheduleNextAlarm = Effect.fn("scheduleNextAlarm")(function* (
+    this: DiscordRestDispatcher,
+  ) {
+    yield* this.alarmUpdates.withPermit(
+      Effect.gen({ self: this }, function* () {
+        const now = yield* Clock.currentTimeMillis;
+        let next: number | undefined;
+
+        const jobs = yield* platform(() =>
+          this.ctx.storage.list<DiscordRestJob>({
+            prefix: "job:",
+          }),
+        );
+
+        for (const job of jobs.values()) {
+          if (job.expiresAt > now) {
+            next = minTimestamp(next, job.expiresAt);
+          }
+        }
+
+        const limits = yield* platform(() =>
+          this.ctx.storage.list<RateLimitState>({
+            prefix: "rate:",
+          }),
+        );
+
+        for (const state of limits.values()) {
+          if (state.resetAt > now) {
+            next = minTimestamp(next, state.resetAt);
+          }
+        }
+
+        const aliases = yield* platform(() =>
+          this.ctx.storage.list<BucketAliasState>({
+            prefix: "bucket-alias:",
+          }),
+        );
+
+        for (const alias of aliases.values()) {
+          if (alias.expiresAt > now) {
+            next = minTimestamp(next, alias.expiresAt);
+          }
+        }
+
+        const memberCacheExpiry = yield* this.memberCache.getNextExpiry(now);
+
+        if (memberCacheExpiry) {
+          next = minTimestamp(next, memberCacheExpiry);
+        }
+
+        const guildRolesCacheExpiry = yield* this.guildRolesCache.getNextExpiry(now);
+
+        if (guildRolesCacheExpiry) {
+          next = minTimestamp(next, guildRolesCacheExpiry);
+        }
+
+        if (next) {
+          yield* platform(() => this.ctx.storage.setAlarm(next));
+        } else {
+          yield* platform(() => this.ctx.storage.deleteAlarm());
+        }
+      }),
+    );
+  });
 }
 
 export function getDiscordRestDispatcher(namespace: DurableObjectNamespace<DiscordRestDispatcher>) {
@@ -682,11 +742,33 @@ function base64ToBytes(base64: string) {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 }
 
-function sleep(ms: number) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
+const sendDiscordRestRequest = Effect.fn("sendDiscordRestRequest")(function* (
+  method: string,
+  input: DiscordRestRequest,
+  token: string,
+  deadline: number,
+) {
+  const remainingMs = Math.max(1, deadline - (yield* Clock.currentTimeMillis));
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const init = yield* Effect.try({
+        try: () => {
+          const headers = new Headers(input.headers);
+          headers.set("authorization", `Bot ${token}`);
+          const body = createDiscordRestBody(input);
+          if (body && typeof body !== "string") {
+            headers.delete("content-type");
+          }
+          return { method, headers, body };
+        },
+        catch: String,
+      });
+      const response = yield* fetchResponse(`${DISCORD_API_BASE}${input.path}`, init);
+      const body = yield* readResponseTextWithLimit(response, DISCORD_REST_RESPONSE_MAX_BYTES);
+      return { response, body };
+    }),
+  ).pipe(Effect.timeout(remainingMs));
+});
 
 function minTimestamp(current: number | undefined, next: number) {
   return current === undefined ? next : Math.min(current, next);

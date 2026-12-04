@@ -1,5 +1,5 @@
 import { defineDiscordTool } from "./definition";
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 import {
   AttachmentSelectionError,
   MAX_ATTACHMENT_BYTES,
@@ -8,13 +8,18 @@ import {
 import type { ArtifactFiles, ArtifactResolver, StoredResponseArtifact } from "../artifacts";
 import { getErrorMessage, logWarn } from "../logging";
 
-const artifactId = z.string().trim().min(1).max(256);
-const workspacePath = z.string().trim().min(1);
+const artifactId = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(256));
+const workspacePath = Schema.Trim.check(Schema.isMinLength(1));
 
 export type ArtifactToolOptions = {
   resolveArtifact?: ArtifactResolver;
-  getQueuedAttachments?: () => Promise<ReadonlyArray<StoredResponseArtifact> | undefined>;
-  queueAttachment?: (artifact: StoredResponseArtifact) => Promise<StoredResponseArtifact>;
+  getQueuedAttachments?: () => Effect.Effect<
+    ReadonlyArray<StoredResponseArtifact> | undefined,
+    Error
+  >;
+  queueAttachment?: (
+    artifact: StoredResponseArtifact,
+  ) => Effect.Effect<StoredResponseArtifact, Error>;
 };
 
 export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolOptions) {
@@ -23,88 +28,113 @@ export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolO
       recovery: "effect",
       description:
         "Queue a file for the final Discord reply. Use source.artifactId to send a frozen upload, generated image, or screenshot directly. Use source.path to send the current version of a workspace file.",
-      input: z.object({
-        source: z.union([
-          z.strictObject({ artifactId: artifactId.describe("ID of a saved artifact.") }),
-          z.strictObject({
-            path: workspacePath.describe("Absolute or workspace-relative file path."),
+      input: Schema.Struct({
+        source: Schema.Union([
+          Schema.Struct({
+            artifactId: artifactId.annotate({ description: "ID of a saved artifact." }),
+          }),
+          Schema.Struct({
+            path: workspacePath.annotate({
+              description: "Absolute or workspace-relative file path.",
+            }),
           }),
         ]),
-        filename: z.string().min(1).optional().describe("Optional Discord attachment filename."),
-        description: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Optional Discord attachment description."),
+        filename: Schema.optionalKey(
+          Schema.String.check(Schema.isMinLength(1)).annotate({
+            description: "Optional Discord attachment filename.",
+          }),
+        ),
+        description: Schema.optionalKey(
+          Schema.String.check(Schema.isMinLength(1)).annotate({
+            description: "Optional Discord attachment description.",
+          }),
+        ),
       }),
-      execute: async ({ source, filename, description }, abortSignal) => {
-        if (!options.queueAttachment) {
-          return { success: false, error: "File attachments are unavailable for this turn." };
-        }
-        try {
-          const artifact =
-            "artifactId" in source
-              ? await options.resolveArtifact?.(source.artifactId)
-              : await files.snapshot(source.path, {
-                  signal: abortSignal,
-                  queued: await options.getQueuedAttachments?.(),
-                });
+      execute: ({ source, filename, description }) =>
+        Effect.gen(function* () {
+          const { queueAttachment, resolveArtifact, getQueuedAttachments } = options;
+          if (!queueAttachment) {
+            return { success: false, error: "File attachments are unavailable for this turn." };
+          }
+          let artifact;
+          if ("artifactId" in source) {
+            const id = source.artifactId;
+            artifact = resolveArtifact ? yield* resolveArtifact(id) : undefined;
+          } else {
+            const path = source.path;
+            const queued = getQueuedAttachments ? yield* getQueuedAttachments() : undefined;
+            artifact = yield* files.snapshot(path, { queued });
+          }
           if (!artifact) {
             return {
               success: false,
               error: "This artifact is unavailable in the current channel.",
             };
           }
-          const sizeBytes = await files.attachmentSize(artifact);
+          const selected = artifact;
+          const sizeBytes = yield* files.attachmentSize(selected);
           if (sizeBytes === undefined) {
             return { success: false, error: "This artifact is unavailable." };
           }
           if (sizeBytes > MAX_ATTACHMENT_BYTES) {
             return { success: false, error: "The file exceeds the 20 MiB attachment limit." };
           }
-          abortSignal?.throwIfAborted();
-          const queued = await options.queueAttachment({
-            ...artifact,
+          const queued = yield* queueAttachment({
+            ...selected,
             filename: filename
-              ? sanitizeArtifactFilename(filename, artifact.filename)
-              : artifact.filename,
-            description: description ?? artifact.description,
+              ? sanitizeArtifactFilename(filename, selected.filename)
+              : selected.filename,
+            description: description ?? selected.description,
             sizeBytes,
           });
-          return { success: true, queued: true, artifactId: queued.id, filename: queued.filename };
-        } catch (error) {
-          if (error instanceof AttachmentSelectionError) {
-            return { success: false, error: error.message };
-          }
-          logWarn("Discord file could not be queued", { error: getErrorMessage(error) });
-          return { success: false, error: "The file could not be queued for this reply." };
-        }
-      },
+          return {
+            success: true,
+            queued: true,
+            artifactId: queued.id,
+            filename: queued.filename,
+          };
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              if (error instanceof AttachmentSelectionError) {
+                return { success: false, error: error.message };
+              }
+              logWarn("Discord file could not be queued", { error: getErrorMessage(error) });
+              return { success: false, error: "The file could not be queued for this reply." };
+            }),
+          ),
+        ),
     }),
     saveArtifact: defineDiscordTool({
       recovery: "effect",
       description:
         "Copy a frozen artifact into a new editable file under /workspace. Use this to work on the file in the workspace. Use attachFile directly with the artifact ID when sending the original.",
-      input: z.object({ artifactId, path: workspacePath }),
-      execute: async ({ artifactId: id, path }, abortSignal) => {
-        try {
-          const artifact = await options.resolveArtifact?.(id);
+      input: Schema.Struct({ artifactId, path: workspacePath }),
+      execute: ({ artifactId: id, path }) =>
+        Effect.gen(function* () {
+          const { resolveArtifact } = options;
+          const artifact = resolveArtifact ? yield* resolveArtifact(id) : undefined;
           if (!artifact) {
             return {
               success: false,
               error: "This artifact is unavailable in the current channel.",
             };
           }
-          const savedPath = await files.copyToWorkspace(artifact, path, abortSignal);
+          const savedPath = yield* files.copyToWorkspace(artifact, path);
           return { success: true, path: savedPath };
-        } catch (error) {
-          if (error instanceof AttachmentSelectionError) {
-            return { success: false, error: error.message };
-          }
-          logWarn("Artifact could not be saved to workspace", { error: getErrorMessage(error) });
-          return { success: false, error: "The artifact could not be saved to the workspace." };
-        }
-      },
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              if (error instanceof AttachmentSelectionError) {
+                return { success: false, error: error.message };
+              }
+              logWarn("Artifact could not be saved to workspace", {
+                error: getErrorMessage(error),
+              });
+              return { success: false, error: "The artifact could not be saved to the workspace." };
+            }),
+          ),
+        ),
     }),
   };
 }

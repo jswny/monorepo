@@ -1,3 +1,5 @@
+import { platform } from "../platform";
+import { Effect } from "effect";
 import {
   getDiscordGuildMemberSearchGuildId,
   getDiscordGuildMemberTarget,
@@ -28,24 +30,28 @@ export class DiscordGuildMemberCacheStore {
     private readonly ttlMs: number,
   ) {}
 
-  async get(target: DiscordGuildMemberTarget) {
+  get = Effect.fn("get")(function* (
+    this: DiscordGuildMemberCacheStore,
+    target: DiscordGuildMemberTarget,
+  ) {
     const key = getGuildMemberCacheKey(target.guildId, target.userId);
-    const cached = await this.storage.get<DiscordGuildMemberCacheState>(key);
+    const cached = yield* platform(() => this.storage.get<DiscordGuildMemberCacheState>(key));
 
     if (!cached) {
       return undefined;
     }
 
     if (cached.expiresAt <= Date.now()) {
-      await this.storage.delete(key);
+      yield* platform(() => this.storage.delete(key));
 
       return undefined;
     }
 
     return cached;
-  }
+  });
 
-  async updateFromRestResponse(
+  updateFromRestResponse = Effect.fn("updateFromRestResponse")(function* (
+    this: DiscordGuildMemberCacheStore,
     method: string,
     path: string,
     body: string,
@@ -58,7 +64,7 @@ export class DiscordGuildMemberCacheStore {
     const target = getDiscordGuildMemberTarget(method, path);
 
     if (target) {
-      return this.storeGuildMemberResponse(target.guildId, target.userId, body);
+      return yield* this.storeGuildMemberResponse(target.guildId, target.userId, body);
     }
 
     const searchGuildId = getDiscordGuildMemberSearchGuildId(method, path);
@@ -67,20 +73,28 @@ export class DiscordGuildMemberCacheStore {
       return undefined;
     }
 
-    return this.storeGuildMemberSearchResponse(searchGuildId, body);
-  }
+    return yield* this.storeGuildMemberSearchResponse(searchGuildId, body);
+  });
 
-  async pruneExpired(now = Date.now()) {
-    await pruneDurableStorageRecords<DiscordGuildMemberCacheState>(this.storage, {
+  pruneExpired = Effect.fn("pruneExpired")(function* (
+    this: DiscordGuildMemberCacheStore,
+    now: number = Date.now(),
+  ) {
+    yield* pruneDurableStorageRecords<DiscordGuildMemberCacheState>(this.storage, {
       prefix: DISCORD_GUILD_MEMBER_CACHE_PREFIX,
       shouldPrune: (state) => state.expiresAt <= now,
     });
-  }
+  });
 
-  async getNextExpiry(now = Date.now()) {
-    const entries = await this.storage.list<DiscordGuildMemberCacheState>({
-      prefix: DISCORD_GUILD_MEMBER_CACHE_PREFIX,
-    });
+  getNextExpiry = Effect.fn("getNextExpiry")(function* (
+    this: DiscordGuildMemberCacheStore,
+    now: number = Date.now(),
+  ) {
+    const entries = yield* platform(() =>
+      this.storage.list<DiscordGuildMemberCacheState>({
+        prefix: DISCORD_GUILD_MEMBER_CACHE_PREFIX,
+      }),
+    );
 
     let next: number | undefined;
 
@@ -91,16 +105,20 @@ export class DiscordGuildMemberCacheStore {
     }
 
     return next;
-  }
+  });
 
-  private async storeGuildMemberSearchResponse(guildId: string, body: string) {
+  private storeGuildMemberSearchResponse = Effect.fn("storeGuildMemberSearchResponse")(function* (
+    this: DiscordGuildMemberCacheStore,
+    guildId: string,
+    body: string,
+  ) {
     const members = parseGuildMemberSearchResponse(body);
 
     if (!members) {
       return undefined;
     }
 
-    const writes: Array<Promise<number>> = [];
+    const writes: Array<Effect.Effect<number, Error>> = [];
 
     for (const member of members) {
       const userId = getGuildMemberResponseUserId(member);
@@ -110,7 +128,7 @@ export class DiscordGuildMemberCacheStore {
       }
     }
 
-    const expiresAts = await Promise.all(writes);
+    const expiresAts = yield* Effect.all(writes, { concurrency: "unbounded" });
     let next: number | undefined;
 
     for (const expiresAt of expiresAts) {
@@ -118,21 +136,31 @@ export class DiscordGuildMemberCacheStore {
     }
 
     return next;
-  }
+  });
 
-  private async storeGuildMemberResponse(guildId: string, userId: string, body: string) {
+  private storeGuildMemberResponse = Effect.fn("storeGuildMemberResponse")(function* (
+    this: DiscordGuildMemberCacheStore,
+    guildId: string,
+    userId: string,
+    body: string,
+  ) {
     const member = parseGuildMemberResponse(body);
 
     if (!member || getGuildMemberResponseUserId(member) !== userId) {
-      await this.storage.delete(getGuildMemberCacheKey(guildId, userId));
+      yield* platform(() => this.storage.delete(getGuildMemberCacheKey(guildId, userId)));
 
       return undefined;
     }
 
-    return this.storeGuildMember(guildId, userId, body);
-  }
+    return yield* this.storeGuildMember(guildId, userId, body);
+  });
 
-  private async storeGuildMember(guildId: string, userId: string, body: string) {
+  private storeGuildMember = Effect.fn("storeGuildMember")(function* (
+    this: DiscordGuildMemberCacheStore,
+    guildId: string,
+    userId: string,
+    body: string,
+  ) {
     const now = Date.now();
 
     const entry = {
@@ -141,10 +169,10 @@ export class DiscordGuildMemberCacheStore {
       expiresAt: now + this.ttlMs,
     } satisfies DiscordGuildMemberCacheState;
 
-    await this.storage.put(getGuildMemberCacheKey(guildId, userId), entry);
+    yield* platform(() => this.storage.put(getGuildMemberCacheKey(guildId, userId), entry));
 
     return entry.expiresAt;
-  }
+  });
 }
 
 function getGuildMemberCacheKey(guildId: string, userId: string) {

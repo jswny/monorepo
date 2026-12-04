@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { Schema } from "effect";
 import type { LogContext } from "../logging";
 import type { DiscordApiEnv } from "./api";
 import { DiscordApiError } from "./api";
@@ -162,7 +162,7 @@ export function formatDiscordMemberActionError(
 
 function getDiscordValidationError(body: string, field: string) {
   try {
-    const parsed = discordValidationError.parse(JSON.parse(body));
+    const parsed = Schema.decodeUnknownSync(discordValidationError)(JSON.parse(body));
 
     const error = parsed.errors?.[field]?._errors?.find((item) => Boolean(item.message));
 
@@ -172,11 +172,15 @@ function getDiscordValidationError(body: string, field: string) {
   }
 }
 
-const discordValidationError = z.object({
-  errors: z
-    .record(
-      z.string(),
-      z.object({ _errors: z.array(z.object({ message: z.string().optional() })).optional() }),
-    )
-    .optional(),
+const discordValidationError = Schema.Struct({
+  errors: Schema.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        _errors: Schema.optional(
+          Schema.mutable(Schema.Array(Schema.Struct({ message: Schema.optional(Schema.String) }))),
+        ),
+      }),
+    ),
+  ),
 });

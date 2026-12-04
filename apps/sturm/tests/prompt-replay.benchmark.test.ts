@@ -1,39 +1,42 @@
-import { z } from "zod";
+import { Result, Schema } from "effect";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 
-type JsonValue = string | number | boolean | null | Array<JsonValue> | JsonObject;
-type JsonObject = { [key: string]: JsonValue };
-const jsonValue = z.custom<JsonValue>(isJsonValue);
-const replayRequest = z
-  .object({
-    messages: z.array(jsonValue),
-    tools: jsonValue.optional(),
-    tool_choice: jsonValue.optional(),
-    stream: jsonValue.optional(),
-  })
-  .catchall(jsonValue);
-const replayVariant = z.object({
-  name: z.string(),
-  disableTools: z.boolean().optional(),
-  appendSystem: z.string().optional(),
-  systemReplacements: z.array(z.object({ find: z.string(), replace: z.string() })).optional(),
+type JsonValue = Schema.Json;
+type JsonObject = Readonly<Record<string, JsonValue>>;
+const jsonValue = Schema.Json;
+const replayRequest = Schema.StructWithRest(
+  Schema.Struct({
+    messages: Schema.mutable(Schema.Array(jsonValue)),
+    tools: Schema.optional(jsonValue),
+    tool_choice: Schema.optional(jsonValue),
+    stream: Schema.optional(jsonValue),
+  }),
+  [Schema.Record(Schema.String, jsonValue)],
+);
+const replayVariant = Schema.Struct({
+  name: Schema.String,
+  disableTools: Schema.optional(Schema.Boolean),
+  appendSystem: Schema.optional(Schema.String),
+  systemReplacements: Schema.optional(
+    Schema.mutable(Schema.Array(Schema.Struct({ find: Schema.String, replace: Schema.String }))),
+  ),
 });
-const replayScoring = z.object({
-  includeAny: z.array(z.string()).optional(),
-  excludeAny: z.array(z.string()).optional(),
+const replayScoring = Schema.Struct({
+  includeAny: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+  excludeAny: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
 });
-const replayFixture = z.object({
-  model: z.string().min(1),
-  runs: z.number().optional(),
+const replayFixture = Schema.Struct({
+  model: Schema.String.check(Schema.isMinLength(1)),
+  runs: Schema.optional(Schema.Finite),
   request: replayRequest,
-  variants: z.array(replayVariant).optional(),
-  scoring: replayScoring.optional(),
+  variants: Schema.optional(Schema.mutable(Schema.Array(replayVariant))),
+  scoring: Schema.optional(replayScoring),
 });
-type PromptReplayRequest = z.infer<typeof replayRequest>;
-type PromptReplayVariant = z.infer<typeof replayVariant>;
-type PromptReplayScoring = z.infer<typeof replayScoring>;
-type PromptReplayFixture = z.infer<typeof replayFixture>;
+type PromptReplayRequest = typeof replayRequest.Type;
+type PromptReplayVariant = typeof replayVariant.Type;
+type PromptReplayScoring = typeof replayScoring.Type;
+type PromptReplayFixture = typeof replayFixture.Type;
 
 type AiBinding = {
   run(model: string, input: unknown, options?: unknown): Promise<JsonValue>;
@@ -125,7 +128,7 @@ async function runPromptReplayBenchmark(
 }
 
 function createReplayInput(request: PromptReplayRequest, variant: PromptReplayVariant) {
-  const input = structuredClone(request);
+  const input = { ...structuredClone(request) };
   input.stream = false;
 
   if (variant.disableTools) {
@@ -155,10 +158,7 @@ function appendMessageContent(message: JsonValue, suffix: string) {
     return message;
   }
 
-  return {
-    ...message,
-    content: `${message.content}\n${suffix}`,
-  };
+  return Object.assign({}, message, { content: `${message.content}\n${suffix}` });
 }
 
 function replaceMessageContent(message: JsonValue, replacement: { find: string; replace: string }) {
@@ -166,10 +166,9 @@ function replaceMessageContent(message: JsonValue, replacement: { find: string; 
     return message;
   }
 
-  return {
-    ...message,
+  return Object.assign({}, message, {
     content: message.content.replace(replacement.find, replacement.replace),
-  };
+  });
 }
 
 function extractAssistantText(result: JsonValue) {
@@ -222,26 +221,11 @@ function scoreAssistantText(text: string, scoring: PromptReplayScoring) {
 }
 
 function expectPromptReplayFixture(value: unknown, path: string): PromptReplayFixture {
-  const result = replayFixture.safeParse(value);
-  if (!result.success) {
-    throw new Error(`Invalid prompt replay fixture ${path}: ${result.error.message}`);
+  const result = Schema.decodeUnknownResult(replayFixture)(value);
+  if (Result.isFailure(result)) {
+    throw new Error(`Invalid prompt replay fixture ${path}: ${result.failure.message}`);
   }
-  return result.data;
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "boolean" ||
-    typeof value === "number"
-  ) {
-    return true;
-  }
-  if (Array.isArray(value)) {
-    return value.every(isJsonValue);
-  }
-  return typeof value === "object" && Object.values(value).every(isJsonValue);
+  return result.success;
 }
 
 function isRecord(value: JsonValue | undefined): value is JsonObject {

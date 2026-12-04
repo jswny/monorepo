@@ -1,3 +1,5 @@
+import { Data, Effect } from "effect";
+import { platform } from "./platform";
 import { DurableObject } from "cloudflare:workers";
 import { formatGuildMemoryContext } from "./guild-memory-formatter";
 
@@ -94,41 +96,48 @@ type StoredCommitRow = {
   result_json: string;
 };
 
+class GuildMemoryUnavailable extends Data.TaggedError("GuildMemoryUnavailable")<{
+  message: string;
+}> {}
+
 export class GuildMemoryProvider {
   constructor(
     private namespace: DurableObjectNamespace<GuildMemoryObject>,
     private getGuildId: () => string | undefined,
   ) {}
 
-  async get(): Promise<string> {
-    const catalog = await this.getCatalog();
-
-    return formatGuildMemoryContext(catalog.records);
+  get() {
+    return this.getCatalog().pipe(
+      Effect.map((catalog) => formatGuildMemoryContext(catalog.records)),
+    );
   }
 
-  async getCatalog() {
-    const guildId = this.requireGuildId();
-    return this.getObject(guildId).getMemoryCatalog();
+  getCatalog() {
+    return this.guildId().pipe(
+      Effect.flatMap((guildId) => listGuildMemory(this.namespace, guildId)),
+    );
   }
 
-  async commit(input: GuildMemoryCommitInput) {
-    const guildId = this.requireGuildId();
-
-    return this.getObject(guildId).commitMemoryChanges(input);
+  commit(input: GuildMemoryCommitInput) {
+    return this.guildId().pipe(
+      Effect.flatMap((guildId) =>
+        platform(async (): Promise<GuildMemoryCommitResult | GuildMemoryCommitConflict> => {
+          const result = await getGuildMemoryObject(this.namespace, guildId).commitMemoryChanges(
+            input,
+          );
+          return result;
+        }),
+      ),
+    );
   }
 
-  private getObject(guildId: string) {
-    return getGuildMemoryObject(this.namespace, guildId);
-  }
-
-  private requireGuildId() {
-    const guildId = this.getGuildId();
-
-    if (!guildId) {
-      throw new Error("Guild memory requires a guild-scoped Agent.");
-    }
-
-    return guildId;
+  private guildId() {
+    return Effect.suspend(() => {
+      const guildId = this.getGuildId();
+      return guildId
+        ? Effect.succeed(guildId)
+        : new GuildMemoryUnavailable({ message: "Guild memory requires a Discord guild ID." });
+    });
   }
 }
 
@@ -631,24 +640,33 @@ export function getGuildMemoryObject(
   return namespace.get(id);
 }
 
-export async function listGuildMemory(
+export function listGuildMemory(
   namespace: DurableObjectNamespace<GuildMemoryObject>,
   guildId: string,
 ) {
-  return getGuildMemoryObject(namespace, guildId).getMemoryCatalog();
+  return platform(async (): Promise<GuildMemoryCatalog> => {
+    const result = await getGuildMemoryObject(namespace, guildId).getMemoryCatalog();
+    return result;
+  });
 }
 
-export async function deleteGuildMemoryRecord(
+export function deleteGuildMemoryRecord(
   namespace: DurableObjectNamespace<GuildMemoryObject>,
   guildId: string,
   memoryId: string,
 ) {
-  return getGuildMemoryObject(namespace, guildId).deleteMemoryRecord(memoryId);
+  return platform(async (): Promise<GuildMemoryDeleteResult> => {
+    const result = await getGuildMemoryObject(namespace, guildId).deleteMemoryRecord(memoryId);
+    return result;
+  });
 }
 
-export async function resetGuildMemory(
+export function resetGuildMemory(
   namespace: DurableObjectNamespace<GuildMemoryObject>,
   guildId: string,
 ) {
-  return getGuildMemoryObject(namespace, guildId).resetMemory();
+  return platform(async (): Promise<GuildMemoryResetResult> => {
+    const result = await getGuildMemoryObject(namespace, guildId).resetMemory();
+    return result;
+  });
 }

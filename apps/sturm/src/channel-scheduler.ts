@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import type { Schedule } from "agents";
 import { PermissionFlagsBits } from "discord-api-types/v10";
 import { requireDiscordPermission } from "./discord/permissions";
@@ -35,14 +36,14 @@ export type ChannelSchedulerHost = {
   scheduleChannelTask(
     when: Date | string | number,
     payload: ScheduledChannelTaskPayload,
-  ): Promise<ScheduledChannelTaskSchedule>;
+  ): Effect.Effect<ScheduledChannelTaskSchedule, Error>;
   scheduleChannelTaskEvery(
     intervalSeconds: number,
     payload: ScheduledChannelTaskPayload,
-  ): Promise<ScheduledChannelTaskSchedule>;
-  listSchedules(): Promise<Array<Schedule<unknown>>>;
-  getScheduleById(scheduleId: string): Promise<Schedule<unknown> | undefined>;
-  cancelSchedule(scheduleId: string): Promise<boolean>;
+  ): Effect.Effect<ScheduledChannelTaskSchedule, Error>;
+  listSchedules(): Effect.Effect<Array<Schedule<unknown>>, Error>;
+  getScheduleById(scheduleId: string): Effect.Effect<Schedule<unknown> | undefined, Error>;
+  cancelSchedule(scheduleId: string): Effect.Effect<boolean, Error>;
 };
 
 export function createChannelScheduledTaskController(
@@ -50,19 +51,18 @@ export function createChannelScheduledTaskController(
   turn: DiscordChatRequest,
 ): ScheduledTaskController {
   return {
-    schedule: (input) => host.revisions.run(() => scheduleDiscordChannelTask(host, turn, input)),
-    list: () => host.revisions.run(() => listDiscordChannelTasks(host, turn)),
-    cancel: (scheduleId) =>
-      host.revisions.run(() => cancelDiscordChannelTask(host, turn, scheduleId)),
-    update: (input) => host.revisions.run(() => updateDiscordChannelTask(host, turn, input)),
+    schedule: (input) => host.revisions.run(scheduleDiscordChannelTask(host, turn, input)),
+    list: () => host.revisions.run(listDiscordChannelTasks(host, turn)),
+    cancel: (scheduleId) => host.revisions.run(cancelDiscordChannelTask(host, turn, scheduleId)),
+    update: (input) => host.revisions.run(updateDiscordChannelTask(host, turn, input)),
   };
 }
 
-async function scheduleDiscordChannelTask(
+const scheduleDiscordChannelTask = Effect.fn("scheduleDiscordChannelTask")(function* (
   host: ChannelSchedulerHost,
   turn: DiscordChatRequest,
   input: ScheduleChannelTaskInput,
-): Promise<ScheduleChannelTaskResult> {
+): Effect.fn.Return<ScheduleChannelTaskResult> {
   const instruction = input.instruction.trim();
 
   if (!instruction) {
@@ -87,38 +87,46 @@ async function scheduleDiscordChannelTask(
 
   const payload = createScheduledChannelTaskPayload(turn, instruction);
 
-  try {
-    const schedule = await createScheduledChannelTaskSchedule(host, when.value, payload);
+  return yield* Effect.gen(function* (): Effect.fn.Return<ScheduleChannelTaskResult, Error> {
+    const schedule = yield* createScheduledChannelTaskSchedule(host, when.value, payload);
 
-    await host.revisions.publish(payload.taskId, payload.revision);
+    yield* host.revisions.publish(payload.taskId, payload.revision);
     return createScheduleChannelTaskResult(schedule, payload);
-  } catch (error) {
-    logError("Scheduled channel task creation failed", error, {
-      agentName: host.agentName,
-      guildId: turn.guildId,
-      channelId: turn.channelId,
-      mode: input.mode,
-    });
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logError("Scheduled channel task creation failed", error, {
+          agentName: host.agentName,
+          guildId: turn.guildId,
+          channelId: turn.channelId,
+          mode: input.mode,
+        });
 
-    return {
-      ok: false,
-      error: getErrorMessage(error),
-    };
-  }
-}
+        return {
+          ok: false,
+          error: getErrorMessage(error),
+        };
+      }),
+    ),
+  );
+});
 
-async function listDiscordChannelTasks(
+const listDiscordChannelTasks = Effect.fn("listDiscordChannelTasks")(function* (
   host: ChannelSchedulerHost,
   turn: DiscordChatRequest,
-): Promise<ListScheduledChannelTasksResult> {
-  try {
-    const activeSchedules = await Promise.all(
-      (await host.listSchedules()).map(async (schedule) => {
-        const task = getScheduledChannelTaskPayload(schedule.payload);
-        if (task && (await host.revisions.isCurrent(task))) {
-          return summarizeScheduledChannelTask(schedule);
-        }
-      }),
+): Effect.fn.Return<ListScheduledChannelTasksResult> {
+  return yield* Effect.gen(function* (): Effect.fn.Return<ListScheduledChannelTasksResult, Error> {
+    const schedules = yield* host.listSchedules();
+    const activeSchedules = yield* Effect.forEach(
+      schedules,
+      (schedule) =>
+        Effect.gen(function* () {
+          const task = getScheduledChannelTaskPayload(schedule.payload);
+          if (task && (yield* host.revisions.isCurrent(task))) {
+            return summarizeScheduledChannelTask(schedule);
+          }
+        }),
+      { concurrency: "unbounded" },
     );
     const summaries = activeSchedules
       .filter((summary) => summary !== undefined)
@@ -129,25 +137,29 @@ async function listDiscordChannelTasks(
       ok: true,
       schedules: summaries,
     };
-  } catch (error) {
-    logError("Scheduled channel task listing failed", error, {
-      agentName: host.agentName,
-      guildId: turn.guildId,
-      channelId: turn.channelId,
-    });
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logError("Scheduled channel task listing failed", error, {
+          agentName: host.agentName,
+          guildId: turn.guildId,
+          channelId: turn.channelId,
+        });
 
-    return {
-      ok: false,
-      error: getErrorMessage(error),
-    };
-  }
-}
+        return {
+          ok: false,
+          error: getErrorMessage(error),
+        };
+      }),
+    ),
+  );
+});
 
-async function cancelDiscordChannelTask(
+const cancelDiscordChannelTask = Effect.fn("cancelDiscordChannelTask")(function* (
   host: ChannelSchedulerHost,
   turn: DiscordChatRequest,
   scheduleId: string,
-): Promise<CancelScheduledChannelTaskResult> {
+): Effect.fn.Return<CancelScheduledChannelTaskResult> {
   const preparedScheduleId = scheduleId.trim();
 
   if (!preparedScheduleId) {
@@ -158,8 +170,8 @@ async function cancelDiscordChannelTask(
     };
   }
 
-  try {
-    const schedule = await host.getScheduleById(preparedScheduleId);
+  return yield* Effect.gen(function* (): Effect.fn.Return<CancelScheduledChannelTaskResult, Error> {
+    const schedule = yield* host.getScheduleById(preparedScheduleId);
 
     if (!schedule) {
       return {
@@ -179,33 +191,37 @@ async function cancelDiscordChannelTask(
       };
     }
 
-    const cancelled = await host.revisions.isCurrent(target.payload);
+    const cancelled = yield* host.revisions.isCurrent(target.payload);
     if (cancelled) {
-      await host.revisions.publish(target.payload.taskId, null);
-      await removeInactiveSchedule(host, preparedScheduleId);
+      yield* host.revisions.publish(target.payload.taskId, null);
+      yield* removeInactiveSchedule(host, preparedScheduleId);
     }
     return { ok: true, scheduleId: preparedScheduleId, cancelled };
-  } catch (error) {
-    logError("Scheduled channel task cancellation failed", error, {
-      agentName: host.agentName,
-      guildId: turn.guildId,
-      channelId: turn.channelId,
-      scheduleId: preparedScheduleId,
-    });
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logError("Scheduled channel task cancellation failed", error, {
+          agentName: host.agentName,
+          guildId: turn.guildId,
+          channelId: turn.channelId,
+          scheduleId: preparedScheduleId,
+        });
 
-    return {
-      ok: false,
-      scheduleId: preparedScheduleId,
-      error: getErrorMessage(error),
-    };
-  }
-}
+        return {
+          ok: false,
+          scheduleId: preparedScheduleId,
+          error: getErrorMessage(error),
+        };
+      }),
+    ),
+  );
+});
 
-async function updateDiscordChannelTask(
+const updateDiscordChannelTask = Effect.fn("updateDiscordChannelTask")(function* (
   host: ChannelSchedulerHost,
   turn: DiscordChatRequest,
   input: UpdateScheduledChannelTaskInput,
-): Promise<UpdateScheduledChannelTaskResult> {
+): Effect.fn.Return<UpdateScheduledChannelTaskResult> {
   const preparedScheduleId = input.scheduleId.trim();
 
   if (!preparedScheduleId) {
@@ -216,8 +232,8 @@ async function updateDiscordChannelTask(
     };
   }
 
-  try {
-    const schedule = await host.getScheduleById(preparedScheduleId);
+  return yield* Effect.gen(function* (): Effect.fn.Return<UpdateScheduledChannelTaskResult, Error> {
+    const schedule = yield* host.getScheduleById(preparedScheduleId);
 
     if (!schedule) {
       return {
@@ -237,7 +253,7 @@ async function updateDiscordChannelTask(
       };
     }
 
-    if (!(await host.revisions.isCurrent(target.payload))) {
+    if (!(yield* host.revisions.isCurrent(target.payload))) {
       return { ok: true, scheduleId: preparedScheduleId, updated: false };
     }
 
@@ -258,7 +274,7 @@ async function updateDiscordChannelTask(
       };
     }
 
-    const replacementSchedule = await createScheduledChannelTaskSchedule(
+    const replacementSchedule = yield* createScheduledChannelTaskSchedule(
       host,
       replacement.when,
       replacement.payload,
@@ -269,8 +285,8 @@ async function updateDiscordChannelTask(
       replacement.payload,
     );
 
-    await host.revisions.publish(replacement.payload.taskId, replacement.payload.revision);
-    const oldScheduleCancelled = await removeInactiveSchedule(host, preparedScheduleId);
+    yield* host.revisions.publish(replacement.payload.taskId, replacement.payload.revision);
+    const oldScheduleCancelled = yield* removeInactiveSchedule(host, preparedScheduleId);
 
     return {
       ok: true,
@@ -281,21 +297,25 @@ async function updateDiscordChannelTask(
       oldScheduleCancelled,
       ...replacementFields,
     };
-  } catch (error) {
-    logError("Scheduled channel task replacement failed", error, {
-      agentName: host.agentName,
-      guildId: turn.guildId,
-      channelId: turn.channelId,
-      scheduleId: preparedScheduleId,
-    });
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logError("Scheduled channel task replacement failed", error, {
+          agentName: host.agentName,
+          guildId: turn.guildId,
+          channelId: turn.channelId,
+          scheduleId: preparedScheduleId,
+        });
 
-    return {
-      ok: false,
-      scheduleId: preparedScheduleId,
-      error: getErrorMessage(error),
-    };
-  }
-}
+        return {
+          ok: false,
+          scheduleId: preparedScheduleId,
+          error: getErrorMessage(error),
+        };
+      }),
+    ),
+  );
+});
 
 function getScheduleWhen(
   input: ScheduleTimingInput,
@@ -421,7 +441,7 @@ function createScheduledChannelTaskPayload(turn: DiscordChatRequest, instruction
   } satisfies ScheduledChannelTaskPayload;
 }
 
-async function createScheduledChannelTaskSchedule(
+function createScheduledChannelTaskSchedule(
   host: ChannelSchedulerHost,
   when: PreparedScheduleWhen,
   payload: ScheduledChannelTaskPayload,
@@ -641,17 +661,18 @@ function hasReplacementTimingFields(input: UpdateScheduledChannelTaskInput) {
   );
 }
 
-async function removeInactiveSchedule(host: ChannelSchedulerHost, scheduleId: string) {
-  try {
-    return await host.cancelSchedule(scheduleId);
-  } catch (error) {
-    logError("Inactive channel schedule cleanup failed", error, {
-      agentName: host.agentName,
-      scheduleId,
-    });
-
-    return false;
-  }
+function removeInactiveSchedule(host: ChannelSchedulerHost, scheduleId: string) {
+  return host.cancelSchedule(scheduleId).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logError("Inactive channel schedule cleanup failed", error, {
+          agentName: host.agentName,
+          scheduleId,
+        });
+        return false;
+      }),
+    ),
+  );
 }
 
 function getPositiveInteger(value: number | undefined) {

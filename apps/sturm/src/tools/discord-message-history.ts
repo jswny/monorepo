@@ -1,5 +1,5 @@
 import { defineDiscordTool } from "./definition";
-import { z } from "zod";
+import { Schema } from "effect";
 import {
   DISCORD_MESSAGE_HISTORY_PAGE_SIZE,
   readEarlierDiscordMessages,
@@ -13,25 +13,26 @@ import {
   formatDiscordRetrievedMessageOutput,
 } from "./discord-message-common";
 
-const discordMessageHistoryResponseSchema = z.object({
-  ok: z.boolean().describe("Whether the history read succeeded"),
-  guildId: z.string().optional(),
-  channelId: z.string().optional(),
-  startedFromLatest: z
-    .boolean()
-    .optional()
-    .describe(
-      "Whether the first call had to start from the latest messages because no snapshot cursor was available",
-    ),
-  nextBeforeMessageId: z
-    .string()
-    .optional()
-    .describe("Tool-only cursor to pass as beforeMessageId on the next call"),
-  messages: z.array(discordRetrievedMessageSchema).optional(),
-  error: z.string().optional(),
+const discordMessageHistoryResponseSchema = Schema.Struct({
+  ok: Schema.Boolean.annotate({ description: "Whether the history read succeeded" }),
+  guildId: Schema.optionalKey(Schema.String),
+  channelId: Schema.optionalKey(Schema.String),
+  startedFromLatest: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "Whether the first call had to start from the latest messages because no snapshot cursor was available",
+    }),
+  ),
+  nextBeforeMessageId: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Tool-only cursor to pass as beforeMessageId on the next call",
+    }),
+  ),
+  messages: Schema.optionalKey(Schema.mutable(Schema.Array(discordRetrievedMessageSchema))),
+  error: Schema.optionalKey(Schema.String),
 });
 
-type DiscordMessageHistoryToolResponse = z.infer<typeof discordMessageHistoryResponseSchema>;
+type DiscordMessageHistoryToolResponse = typeof discordMessageHistoryResponseSchema.Type;
 
 export function createDiscordMessageHistoryTools(
   env: DiscordMessageHistoryEnv,
@@ -41,15 +42,15 @@ export function createDiscordMessageHistoryTools(
     readEarlierDiscordMessages: defineDiscordTool({
       recovery: "read",
       description: `Read a chronological page of up to ${DISCORD_MESSAGE_HISTORY_PAGE_SIZE} messages older than the live Discord channel transcript snapshot. This is limited to the current channel. Results include full formatted content for user and Sturm messages plus message links. On the first call, omit beforeMessageId to start immediately before the oldest message retained in the snapshot; if the snapshot did not provide a cursor, the tool starts from the latest available messages and reports that fallback. A full page may have older messages; if more context is needed, call again with the returned nextBeforeMessageId as beforeMessageId. A partial or empty page means there are no older messages. Stop paging as soon as there is enough context to answer. Use searchDiscordMessages instead when looking for specific content, authors, mentions, attachments, or pinned messages. Cursor IDs are tool-only and must not appear in the final response.`,
-      input: z.object({
-        beforeMessageId: z
-          .string()
-          .optional()
-          .describe(
-            "Tool-only pagination cursor. Omit on the first call; on later calls, pass nextBeforeMessageId from the previous result.",
-          ),
+      input: Schema.Struct({
+        beforeMessageId: Schema.optionalKey(
+          Schema.String.annotate({
+            description:
+              "Tool-only pagination cursor. Omit on the first call; on later calls, pass nextBeforeMessageId from the previous result.",
+          }),
+        ),
       }),
-      execute: async (input) => readEarlierDiscordMessages(env, context, input),
+      execute: (input) => readEarlierDiscordMessages(env, context, input),
       format: formatDiscordMessageHistoryOutput,
     }),
   };

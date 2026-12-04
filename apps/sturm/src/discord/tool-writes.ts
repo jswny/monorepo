@@ -1,3 +1,5 @@
+import { Effect } from "effect";
+import { platform } from "../platform";
 import { createHash } from "node:crypto";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 
@@ -9,11 +11,11 @@ type DiscordToolWrite = {
 
 type DiscordToolWriteReceipt = { output: string; operationFailed?: boolean };
 
-export async function executeDiscordToolWrite(
+export const executeDiscordToolWrite = Effect.fnUntraced(function* (
   storage: DurableObjectStorage,
   write: DiscordToolWrite,
-  execute: () => Promise<DiscordToolWriteReceipt>,
-): Promise<ToolExecutionResult> {
+  execute: Effect.Effect<DiscordToolWriteReceipt, unknown>,
+): Effect.fn.Return<ToolExecutionResult, unknown> {
   const args = JSON.stringify(write.input, (_key, item: unknown) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
       return item;
@@ -42,13 +44,13 @@ export async function executeDiscordToolWrite(
 
   // Flush the intent before sending the write. A missing receipt is ambiguous after a crash.
   storage.kv.put(key, {});
-  await storage.sync();
-  const receipt = await execute();
+  yield* platform(() => storage.sync());
+  const receipt = yield* execute;
   storage.kv.put(key, receipt);
   return toToolResult(receipt.output, receipt.operationFailed);
-}
+}, Effect.uninterruptible);
 
-export async function pruneDiscordToolWriteReceipts(
+export const pruneDiscordToolWriteReceipts = Effect.fn("pruneDiscordToolWriteReceipts")(function* (
   transaction: DurableObjectTransaction,
   correlationId: string,
 ) {
@@ -56,15 +58,15 @@ export async function pruneDiscordToolWriteReceipts(
   const limit = 128;
   let startAfter: string | undefined;
   do {
-    const entries = await transaction.list({ prefix, limit, startAfter });
+    const entries = yield* platform(() => transaction.list({ prefix, limit, startAfter }));
     const keys = Array.from(entries.keys());
     const receipts = keys.filter((key) => /^[^:]+:[a-f0-9]{64}$/.test(key.slice(prefix.length)));
     if (receipts.length > 0) {
-      await transaction.delete(receipts);
+      yield* platform(() => transaction.delete(receipts));
     }
     startAfter = keys.length === limit ? keys.at(-1) : undefined;
   } while (startAfter);
-}
+});
 
 function receiptPrefix(correlationId: string) {
   return `sturm:pi:write:${correlationId}:`;

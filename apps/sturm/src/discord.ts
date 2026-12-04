@@ -1,3 +1,5 @@
+import { Data, Effect, Result } from "effect";
+import { platform } from "./platform";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -51,11 +53,11 @@ type DiscordEnv = Env & {
 
 const DISCORD_INTERACTION_MAX_BYTES = 1024 * 1024;
 
-export async function handleDiscordRequest(
+export const handleDiscordRequest = Effect.fn("handleDiscordRequest")(function* (
   request: Request,
   env: DiscordEnv,
   ctx: ExecutionContext,
-): Promise<Response | null> {
+) {
   const url = new URL(request.url);
 
   if (url.pathname !== "/discord" && url.pathname !== "/discord/") {
@@ -66,22 +68,19 @@ export async function handleDiscordRequest(
     return json({ error: "Method not allowed" }, { status: 405 });
   }
 
-  let body: string;
-
-  try {
-    body = await readRequestTextWithLimit(request, DISCORD_INTERACTION_MAX_BYTES);
-  } catch (error) {
+  const requestBody = yield* Effect.result(
+    readRequestTextWithLimit(request, DISCORD_INTERACTION_MAX_BYTES),
+  );
+  if (Result.isFailure(requestBody)) {
+    const error = requestBody.failure;
     if (!(error instanceof BodyTooLargeError)) {
-      throw error;
+      return yield* Effect.fail(error);
     }
-    logWarn("Discord interaction request was too large", {
-      maxBytes: error.maxBytes,
-    });
-
+    logWarn("Discord interaction request was too large", { maxBytes: error.maxBytes });
     return json({ error: "Request body too large" }, { status: 413 });
   }
-
-  const verified = await verifyDiscordRequest(request, body, env);
+  const body = requestBody.success;
+  const verified = yield* verifyDiscordRequest(request, body, env);
 
   if (!verified) {
     logWarn("Discord request verification failed", {
@@ -93,26 +92,30 @@ export async function handleDiscordRequest(
     return new Response("Bad request signature.", { status: 401 });
   }
 
-  let interaction: APIInteraction;
-
-  try {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Discord signs the payload before it is parsed using the official interaction type.
-    interaction = JSON.parse(body) as APIInteraction;
-  } catch (error) {
+  const decoded = yield* Effect.result(
+    Effect.try({
+      try: () => {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Discord signs the payload before it is parsed using the official interaction type.
+        return JSON.parse(body) as APIInteraction;
+      },
+      catch: getErrorMessage,
+    }),
+  );
+  if (Result.isFailure(decoded)) {
     logWarn("Discord interaction JSON parse failed", {
       bodyLength: body.length,
-      error: error instanceof Error ? error.message : String(error),
+      error: decoded.failure,
     });
-
     return json({ error: "Invalid JSON" }, { status: 400 });
   }
+  const interaction = decoded.success;
 
   if (interaction.type === InteractionType.Ping) {
     return interactionJson({ type: InteractionResponseType.Pong });
   }
 
   if (isMessageComponentInteraction(interaction)) {
-    return handleMessageComponentInteraction(interaction, env);
+    return yield* handleMessageComponentInteraction(interaction, env);
   }
 
   if (interaction.type !== InteractionType.ApplicationCommand) {
@@ -161,7 +164,7 @@ export async function handleDiscordRequest(
       return guildOnlyInteractionResponse();
     }
 
-    return acceptDiscordInteraction(interaction, () => enqueueCommand(interaction, text, env));
+    return yield* acceptDiscordInteraction(interaction, enqueueCommand(interaction, text, env));
   }
 
   if (interaction.data.name === RESET_COMMAND.name) {
@@ -169,7 +172,11 @@ export async function handleDiscordRequest(
       return guildOnlyInteractionResponse();
     }
 
-    return acceptDiscordInteraction(interaction, () => enqueueResetCommand(interaction, env), true);
+    return yield* acceptDiscordInteraction(
+      interaction,
+      enqueueResetCommand(interaction, env),
+      true,
+    );
   }
 
   if (interaction.data.name === MEMORY_COMMAND.name) {
@@ -179,7 +186,10 @@ export async function handleDiscordRequest(
       return guildOnlyInteractionResponse();
     }
 
-    deferDiscordWork(ctx, interaction, "Discord /memory command failed", () =>
+    deferDiscordWork(
+      ctx,
+      interaction,
+      "Discord /memory command failed",
       runMemoryCommand(interaction, env, location.guildId, location.channelId),
     );
 
@@ -199,9 +209,9 @@ export async function handleDiscordRequest(
     },
     { status: 200 },
   );
-}
+});
 
-async function handleMessageComponentInteraction(
+const handleMessageComponentInteraction = Effect.fn("handleMessageComponentInteraction")(function* (
   interaction: APIMessageComponentInteraction,
   env: Env,
 ) {
@@ -225,29 +235,35 @@ async function handleMessageComponentInteraction(
   }
 
   const conversationName = getDiscordGuildChannelConversationName(location);
-  const agent = await getAgentByName(env.ChatAgent, conversationName);
+  const agent = yield* platform(() => getAgentByName(env.ChatAgent, conversationName));
 
-  try {
-    const result = await agent.handleDiscordComponentPromptInteraction({
-      promptId: parsed.promptId,
-      optionId,
-      interactionId: interaction.id,
-      guildId: location.guildId,
-      channelId: location.channelId,
-      messageId: interaction.message.id,
-      ...createDiscordRuntimeContext(interaction),
-      userId: getUserId(interaction),
-      user: createPendingDiscordUserSnapshot(interaction),
-      userPermissions: interaction.member?.permissions,
-    });
-
-    return interactionJson(createComponentPromptInteractionResponse(result));
-  } catch (error) {
-    logDiscordCommandError("Discord component prompt handling failed", error, interaction);
-
+  const selection = yield* Effect.result(
+    platform(async (): Promise<ComponentPromptSelectionResult> => {
+      const result = await agent.handleDiscordComponentPromptInteraction({
+        promptId: parsed.promptId,
+        optionId,
+        interactionId: interaction.id,
+        guildId: location.guildId,
+        channelId: location.channelId,
+        messageId: interaction.message.id,
+        ...createDiscordRuntimeContext(interaction),
+        userId: getUserId(interaction),
+        user: createPendingDiscordUserSnapshot(interaction),
+        userPermissions: interaction.member?.permissions,
+      });
+      return result;
+    }),
+  );
+  if (Result.isFailure(selection)) {
+    logDiscordCommandError(
+      "Discord component prompt handling failed",
+      selection.failure,
+      interaction,
+    );
     return ephemeralInteractionResponse("Sorry, I could not handle that selection.");
   }
-}
+  return interactionJson(createComponentPromptInteractionResponse(selection.success));
+});
 
 function createComponentPromptInteractionResponse(
   result: ComponentPromptSelectionResult,
@@ -277,59 +293,60 @@ function createComponentPromptInteractionResponse(
   }
 }
 
-async function acceptDiscordInteraction(
+const acceptDiscordInteraction = Effect.fn("acceptDiscordInteraction")(function* (
   interaction: APIChatInputApplicationCommandInteraction,
-  accept: () => Promise<void>,
+  accept: Effect.Effect<void, Error>,
   ephemeral = false,
 ) {
-  try {
-    await accept();
+  const result = yield* Effect.result(accept);
+  if (Result.isSuccess(result)) {
     return interactionJson({
       type: InteractionResponseType.DeferredChannelMessageWithSource,
       data: ephemeral ? { flags: MessageFlags.Ephemeral } : undefined,
     });
-  } catch (error) {
-    if (getErrorMessage(error) === DISCORD_CHANNEL_RESETTING) {
-      return ephemeralInteractionResponse(DISCORD_CHANNEL_RESETTING);
-    }
-    logDiscordCommandError("Discord request admission failed", error, interaction);
-    return ephemeralInteractionResponse("Sorry, I could not queue that request.");
   }
-}
+  const error = result.failure;
+  if (getErrorMessage(error) === DISCORD_CHANNEL_RESETTING) {
+    return ephemeralInteractionResponse(DISCORD_CHANNEL_RESETTING);
+  }
+  logDiscordCommandError("Discord request admission failed", error, interaction);
+  return ephemeralInteractionResponse("Sorry, I could not queue that request.");
+});
 
 function deferDiscordWork(
   ctx: ExecutionContext,
   interaction: APIChatInputApplicationCommandInteraction,
   failureLogMessage: string,
-  work: () => Promise<void>,
+  work: Effect.Effect<void, Error>,
 ) {
   ctx.waitUntil(
-    (async () => {
-      try {
-        await work();
-      } catch (error) {
-        const resetting = getErrorMessage(error) === DISCORD_CHANNEL_RESETTING;
-        if (!resetting) {
-          logDiscordCommandError(failureLogMessage, error, interaction);
-        }
-        await deliverDeferredInteractionFailure(
-          interaction,
-          resetting ? DISCORD_CHANNEL_RESETTING : "Sorry, I could not queue that request.",
-        );
-      }
-    })(),
+    Effect.runPromise(
+      work.pipe(
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            const resetting = getErrorMessage(error) === DISCORD_CHANNEL_RESETTING;
+            if (!resetting) {
+              logDiscordCommandError(failureLogMessage, error, interaction);
+            }
+            yield* editOriginalInteractionResponse(
+              getResponseTarget(interaction),
+              resetting ? DISCORD_CHANNEL_RESETTING : "Sorry, I could not queue that request.",
+            ).pipe(
+              Effect.catch((error) =>
+                Effect.sync(() => {
+                  logDiscordCommandError(
+                    "Discord deferred enqueue failure response failed",
+                    error,
+                    interaction,
+                  );
+                }),
+              ),
+            );
+          }),
+        ),
+      ),
+    ),
   );
-}
-
-async function deliverDeferredInteractionFailure(
-  interaction: APIChatInputApplicationCommandInteraction,
-  message: string,
-) {
-  try {
-    await editOriginalInteractionResponse(getResponseTarget(interaction), message);
-  } catch (error) {
-    logDiscordCommandError("Discord deferred enqueue failure response failed", error, interaction);
-  }
 }
 
 function isChatInputApplicationCommandInteraction(
@@ -350,7 +367,11 @@ function isMessageComponentInteraction(
   );
 }
 
-async function enqueueCommand(
+class DiscordChannelRequired extends Data.TaggedError("DiscordChannelRequired")<{
+  message: string;
+}> {}
+
+const enqueueCommand = Effect.fn("enqueueCommand")(function* (
   interaction: APIChatInputApplicationCommandInteraction,
   text: string,
   env: Env,
@@ -358,50 +379,58 @@ async function enqueueCommand(
   const location = getGuildChannelLocation(interaction);
 
   if (!location) {
-    throw new Error("Discord interaction did not include a guild channel.");
+    return yield* new DiscordChannelRequired({
+      message: "Discord interaction did not include a guild channel.",
+    });
   }
 
   const conversationName = getDiscordGuildChannelConversationName(location);
-  const agent = await getAgentByName(env.ChatAgent, conversationName);
-  await agent.acceptDiscordChat({
-    responseTarget: getResponseTarget(interaction),
-    request: {
-      correlationId: interaction.id,
-      discordInteractionId: interaction.id,
-      text,
-      guildId: location.guildId,
-      channelId: location.channelId,
-      ...createDiscordRuntimeContext(interaction),
-      attachments: getAttachmentOption(interaction, "image"),
-      userId: getUserId(interaction),
-      user: createPendingDiscordUserSnapshot(interaction),
-      userPermissions: interaction.member?.permissions,
-    },
-  });
-}
+  const agent = yield* platform(() => getAgentByName(env.ChatAgent, conversationName));
+  yield* platform(() =>
+    agent.acceptDiscordChat({
+      responseTarget: getResponseTarget(interaction),
+      request: {
+        correlationId: interaction.id,
+        discordInteractionId: interaction.id,
+        text,
+        guildId: location.guildId,
+        channelId: location.channelId,
+        ...createDiscordRuntimeContext(interaction),
+        attachments: getAttachmentOption(interaction, "image"),
+        userId: getUserId(interaction),
+        user: createPendingDiscordUserSnapshot(interaction),
+        userPermissions: interaction.member?.permissions,
+      },
+    }),
+  );
+});
 
-async function enqueueResetCommand(
+const enqueueResetCommand = Effect.fn("enqueueResetCommand")(function* (
   interaction: APIChatInputApplicationCommandInteraction,
   env: Env,
 ) {
   const location = getGuildChannelLocation(interaction);
 
   if (!location) {
-    throw new Error("Discord interaction did not include a guild channel.");
+    return yield* new DiscordChannelRequired({
+      message: "Discord interaction did not include a guild channel.",
+    });
   }
 
   const conversationName = getDiscordGuildChannelConversationName(location);
-  const agent = await getAgentByName(env.ChatAgent, conversationName);
-  await agent.acceptDiscordReset({
-    correlationId: interaction.id,
-    discordInteractionId: interaction.id,
-    guildId: location.guildId,
-    channelId: location.channelId,
-    userId: getUserId(interaction),
-    user: createDiscordUserIdentitySnapshot(interaction),
-    responseTarget: getResponseTarget(interaction),
-  });
-}
+  const agent = yield* platform(() => getAgentByName(env.ChatAgent, conversationName));
+  yield* platform(() =>
+    agent.acceptDiscordReset({
+      correlationId: interaction.id,
+      discordInteractionId: interaction.id,
+      guildId: location.guildId,
+      channelId: location.channelId,
+      userId: getUserId(interaction),
+      user: createDiscordUserIdentitySnapshot(interaction),
+      responseTarget: getResponseTarget(interaction),
+    }),
+  );
+});
 
 type DiscordRoutedInteraction =
   | APIChatInputApplicationCommandInteraction
@@ -487,26 +516,32 @@ function getResponseTarget(
   };
 }
 
-async function verifyDiscordRequest(request: Request, body: string, env: DiscordEnv) {
+const verifyDiscordRequest = Effect.fn("verifyDiscordRequest")(function* (
+  request: Request,
+  body: string,
+  env: DiscordEnv,
+) {
   const signature = request.headers.get("x-signature-ed25519");
   const timestamp = request.headers.get("x-signature-timestamp");
+  const publicKey = env.DISCORD_PUBLIC_KEY;
 
-  if (!signature || !timestamp || !env.DISCORD_PUBLIC_KEY) {
+  if (!signature || !timestamp || !publicKey) {
     return false;
   }
 
-  try {
-    return await verifyKey(body, signature, timestamp, env.DISCORD_PUBLIC_KEY);
-  } catch (error) {
-    logError("Discord request verification threw", error, {
-      hasSignature: Boolean(signature),
-      hasTimestamp: Boolean(timestamp),
-      hasPublicKey: Boolean(env.DISCORD_PUBLIC_KEY),
-    });
-
-    return false;
-  }
-}
+  return yield* platform(() => verifyKey(body, signature, timestamp, publicKey)).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logError("Discord request verification threw", error, {
+          hasSignature: true,
+          hasTimestamp: true,
+          hasPublicKey: true,
+        });
+        return false;
+      }),
+    ),
+  );
+});
 
 function json(body: unknown, init?: ResponseInit) {
   const headers = new Headers(init?.headers);

@@ -1,5 +1,11 @@
 # Sturm
 
+## Effect
+
+- Compose app-owned I/O workflows with Effect and return Effects across store, transport, and workflow interfaces. Run Effects at Worker, RPC, Agents SDK, and Pi callback boundaries. Adapt native Promise calls where they enter an Effect workflow, forward cancellation where supported, and keep `transactionSync` callbacks synchronous.
+- Use Effect fibers, interruption, and timeouts for in-flight work. Use Pi checkpoints, Cloudflare managed fibers and alarms, and Discord write receipts for recovery across invocations. Keep shared delivery running if an individual observer cancels its wait.
+- Keep persisted records and SDK payload contracts stable when changing how the app executes them.
+
 ## Discord ingress and authorization
 
 - Keep Sturm guild-only and use a separate conversation identity for each guild channel. Use `/c` for conversational capabilities and reserve standalone slash commands for ephemeral administrative workflows.
@@ -39,7 +45,7 @@
 - Use the native Pi browser tool with Cloudflare Browser Run. Reuse browser state within a turn and clear it before another turn starts. Close the browser on `/reset` so channel users do not inherit a previous user's tabs, cookies, or logins.
 - Register app tools in Pi’s registry with their recovery policy. Allow Pi to replay safe reads. Keep side-effecting tools out of automatic replay and use operation receipts for Discord writes and schedule mutations.
 - Record Discord write intent durably before executing. After interruption, report an uncertain outcome when a receipt is missing. Deduplicate the same action within a turn even if the model gives it a fresh tool call ID.
-- Put general behavior in the base prompt, tool-specific guidance in descriptions, and input enforcement in Zod schemas and runtime authorization. Keep outputs compact, with enough detail to tell the model which action took effect. Keep research retrieval separate from web search and surface provider rate limits.
+- Put general behavior in the base prompt, tool-specific guidance in descriptions, and input enforcement in Effect Schema and runtime authorization. Keep outputs compact, with enough detail to tell the model which action took effect. Keep research retrieval separate from web search and surface provider rate limits.
 - Keep frozen originals and selected workspace versions in R2. Give each snapshot its own immutable object, scoped with its catalog entry to the channel and reset generation. After an accepted Pi compaction, resolve only references carried in the summary or retained turns. Reclaim unreferenced snapshots after active turns and Discord delivery drain. Let Pi record native visual outputs. Queue an existing artifact directly and freeze a workspace file when selected. Use workspace copies for editable files. Reset retires the catalog immediately and retries deletion of the retired R2 objects.
 - Run supported attachment summaries as optional Pi background work. Enrich retained transcript entries with completed summaries and let Discord delivery proceed independently.
 

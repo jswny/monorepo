@@ -1,3 +1,4 @@
+import { Data, Effect } from "effect";
 import { env, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import type { APIMessage } from "discord-api-types/v10";
@@ -12,11 +13,13 @@ vi.mock("../src/discord/api", async (importOriginal) => {
   return { ...actual, getChannelMessages: vi.fn(actual.getChannelMessages) };
 });
 
+class ObserverTestFailure extends Data.TaggedError("ObserverTestFailure")<{ message: string }> {}
+
 type ObserverInternals = {
-  reflectNextReadyAmbientChannel(guildId: string): Promise<void>;
+  reflectNextReadyAmbientChannel(guildId: string): Effect.Effect<void, Error>;
   reflectChannelEvidence(input: {
     evidence: Array<GuildMemoryChannelMessageEvidence>;
-  }): Promise<{ status: "completed"; reflection: null }>;
+  }): Effect.Effect<{ status: "completed"; reflection: null }, Error>;
   insertBackfillEvidence(
     backfillId: string,
     evidence: GuildMemoryChannelMessageEvidence,
@@ -60,20 +63,23 @@ describe("guild memory observer", () => {
       });
       const read = vi
         .mocked(getChannelMessages)
-        .mockImplementation(async (_env, _channelId, options) =>
-          transcript
-            .filter((message) =>
-              options.beforeMessageId
-                ? Number(message.id) < Number(options.beforeMessageId)
-                : Number(message.id) > Number(options.afterMessageId),
-            )
-            .slice(0, options.limit),
+        .mockImplementation((_env, _channelId, options) =>
+          Effect.sync(() =>
+            transcript
+              .filter((message) =>
+                options.beforeMessageId
+                  ? Number(message.id) < Number(options.beforeMessageId)
+                  : Number(message.id) > Number(options.afterMessageId),
+              )
+              .slice(0, options.limit),
+          ),
         );
       const reflected: Array<string> = [];
-      observerInternals(instance).reflectChannelEvidence = async ({ evidence }) => {
-        reflected.push(...evidence.map((message) => message.messageId));
-        return { status: "completed", reflection: null };
-      };
+      observerInternals(instance).reflectChannelEvidence = ({ evidence }) =>
+        Effect.sync(() => {
+          reflected.push(...evidence.map((message) => message.messageId));
+          return { status: "completed", reflection: null } as const;
+        });
       try {
         await instance.pollMemorySources();
         expect(read).toHaveBeenCalledTimes(10);
@@ -238,23 +244,24 @@ describe("guild memory observer", () => {
 
         const internals = observerInternals(instance);
         const calls: Array<string> = [];
-        internals.reflectChannelEvidence = async (input) => {
-          const channelId = input.evidence[0]?.channelId;
+        internals.reflectChannelEvidence = (input) =>
+          Effect.suspend(() => {
+            const channelId = input.evidence[0]?.channelId;
 
-          if (!channelId) {
-            throw new Error("Missing ambient test evidence.");
-          }
-          calls.push(channelId);
+            if (!channelId) {
+              return new ObserverTestFailure({ message: "Missing ambient test evidence." });
+            }
+            calls.push(channelId);
 
-          if (channelId === failingChannelId) {
-            throw new Error("Permanent ambient test failure.");
-          }
+            if (channelId === failingChannelId) {
+              return new ObserverTestFailure({ message: "Permanent ambient test failure." });
+            }
 
-          return { status: "completed", reflection: null };
-        };
+            return Effect.succeed({ status: "completed", reflection: null } as const);
+          });
 
-        await internals.reflectNextReadyAmbientChannel(guildId);
-        await internals.reflectNextReadyAmbientChannel(guildId);
+        await Effect.runPromise(internals.reflectNextReadyAmbientChannel(guildId));
+        await Effect.runPromise(internals.reflectNextReadyAmbientChannel(guildId));
 
         const retry = state.storage.sql
           .exec<{ failure_count: number; retry_after_utc: string }>(
@@ -301,13 +308,14 @@ describe("guild memory observer", () => {
 
         const internals = observerInternals(instance);
         let callCount = 0;
-        internals.reflectChannelEvidence = async () => {
-          callCount += 1;
-          throw new Error("Permanent ambient test failure.");
-        };
+        internals.reflectChannelEvidence = () =>
+          Effect.suspend(() => {
+            callCount += 1;
+            return new ObserverTestFailure({ message: "Permanent ambient test failure." });
+          });
 
         for (let attempt = 1; attempt <= 3; attempt++) {
-          await internals.reflectNextReadyAmbientChannel(guildId);
+          await Effect.runPromise(internals.reflectNextReadyAmbientChannel(guildId));
 
           if (attempt < 3) {
             state.storage.sql.exec(

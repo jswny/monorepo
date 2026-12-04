@@ -1,5 +1,5 @@
 import { defineDiscordTool } from "./definition";
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 import {
   GUILD_MEMBER_SEARCH_DEFAULT_LIMIT,
   GUILD_MEMBER_SEARCH_MAX_LIMIT,
@@ -10,43 +10,45 @@ import {
 } from "../nickname";
 import type { NicknameEnv, NicknameRequestContext } from "../nickname";
 
-const nicknameResponseSchema = z.object({
-  ok: z.boolean().describe("Whether the nickname operation succeeded"),
-  action: z.enum(["set", "cleared"]),
-  guildId: z.string().optional(),
-  callerUserId: z.string().optional(),
-  targetUserId: z.string().optional(),
-  oldNickname: z.string().optional(),
-  baseNickname: z.string().optional(),
-  postfix: z.string().optional(),
-  convertedPostfix: z.string().optional(),
-  newNickname: z.string().optional(),
-  changed: z.boolean().optional(),
-  error: z.string().optional(),
+const nicknameResponseSchema = Schema.Struct({
+  ok: Schema.Boolean.annotate({ description: "Whether the nickname operation succeeded" }),
+  action: Schema.Literals(["set", "cleared"]),
+  guildId: Schema.optionalKey(Schema.String),
+  callerUserId: Schema.optionalKey(Schema.String),
+  targetUserId: Schema.optionalKey(Schema.String),
+  oldNickname: Schema.optionalKey(Schema.String),
+  baseNickname: Schema.optionalKey(Schema.String),
+  postfix: Schema.optionalKey(Schema.String),
+  convertedPostfix: Schema.optionalKey(Schema.String),
+  newNickname: Schema.optionalKey(Schema.String),
+  changed: Schema.optionalKey(Schema.Boolean),
+  error: Schema.optionalKey(Schema.String),
 });
 
-const guildMemberSearchResponseSchema = z.object({
-  ok: z.boolean().describe("Whether the guild member search succeeded"),
-  guildId: z.string().optional(),
-  query: z.string(),
-  results: z
-    .array(
-      z.object({
-        id: z.string().describe("Discord user ID"),
-        username: z.string(),
-        globalName: z.string().optional(),
-        nickname: z.string().optional(),
-        displayName: z.string(),
-        bot: z.boolean(),
-      }),
-    )
-    .optional(),
-  error: z.string().optional(),
+const guildMemberSearchResponseSchema = Schema.Struct({
+  ok: Schema.Boolean.annotate({ description: "Whether the guild member search succeeded" }),
+  guildId: Schema.optionalKey(Schema.String),
+  query: Schema.String,
+  results: Schema.optionalKey(
+    Schema.mutable(
+      Schema.Array(
+        Schema.Struct({
+          id: Schema.String.annotate({ description: "Discord user ID" }),
+          username: Schema.String,
+          globalName: Schema.optionalKey(Schema.String),
+          nickname: Schema.optionalKey(Schema.String),
+          displayName: Schema.String,
+          bot: Schema.Boolean,
+        }),
+      ),
+    ),
+  ),
+  error: Schema.optionalKey(Schema.String),
 });
 
-type NicknameToolResponse = z.infer<typeof nicknameResponseSchema>;
+type NicknameToolResponse = typeof nicknameResponseSchema.Type;
 
-type GuildMemberSearchToolResponse = z.infer<typeof guildMemberSearchResponseSchema>;
+type GuildMemberSearchToolResponse = typeof guildMemberSearchResponseSchema.Type;
 
 export function createNicknameTools(env: NicknameEnv, context: NicknameRequestContext) {
   return {
@@ -54,35 +56,36 @@ export function createNicknameTools(env: NicknameEnv, context: NicknameRequestCo
       recovery: "read",
       description:
         "Search for Discord guild members in the current server by username or nickname prefix. Use this to resolve a person's name into a Discord user ID before calling nickname or moderation tools. If there are multiple plausible matches, ask the user which member they meant.",
-      input: z.object({
-        query: z.string().min(1).describe("Username or guild nickname prefix to search for"),
-        limit: z
-          .number()
-          .int()
-          .min(GUILD_MEMBER_SEARCH_MIN_LIMIT)
-          .max(GUILD_MEMBER_SEARCH_MAX_LIMIT)
-          .default(GUILD_MEMBER_SEARCH_DEFAULT_LIMIT)
-          .describe(
-            `Maximum number of matches to return, from ${GUILD_MEMBER_SEARCH_MIN_LIMIT} to ${GUILD_MEMBER_SEARCH_MAX_LIMIT} inclusive`,
-          ),
+      input: Schema.Struct({
+        query: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description: "Username or guild nickname prefix to search for",
+        }),
+        limit: Schema.Int.check(
+          Schema.isGreaterThanOrEqualTo(GUILD_MEMBER_SEARCH_MIN_LIMIT),
+          Schema.isLessThanOrEqualTo(GUILD_MEMBER_SEARCH_MAX_LIMIT),
+        )
+          .annotate({
+            description: `Maximum number of matches to return, from ${GUILD_MEMBER_SEARCH_MIN_LIMIT} to ${GUILD_MEMBER_SEARCH_MAX_LIMIT} inclusive`,
+          })
+          .pipe(Schema.withDecodingDefaultKey(Effect.succeed(GUILD_MEMBER_SEARCH_DEFAULT_LIMIT))),
       }),
-      execute: async ({ query, limit }) => searchGuildMembers(env, context, query, limit),
+      execute: ({ query, limit }) => searchGuildMembers(env, context, query, limit),
       format: formatGuildMemberSearchOutput,
     }),
     setNicknamePostfix: defineDiscordTool({
       recovery: "receiptedWrite",
       description:
         "Set or replace the managed Discord nickname postfix for a guild member. The tool preserves the member's base nickname and replaces any existing managed postfix with the requested postfix; it does not stack multiple postfixes. Requires the /c caller to have Discord's Manage Nicknames permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
-      input: z.object({
-        targetUserId: z.string().min(1).describe("Discord user ID to edit"),
-        postfix: z
-          .string()
-          .min(1)
-          .describe(
+      input: Schema.Struct({
+        targetUserId: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description: "Discord user ID to edit",
+        }),
+        postfix: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description:
             "The managed nickname postfix to set. Replaces any existing managed postfix while preserving the user's base nickname.",
-          ),
+        }),
       }),
-      execute: async ({ targetUserId, postfix }) =>
+      execute: ({ targetUserId, postfix }) =>
         setNicknamePostfix(env, context, targetUserId, postfix),
       format: formatNicknameOutput,
     }),
@@ -90,10 +93,12 @@ export function createNicknameTools(env: NicknameEnv, context: NicknameRequestCo
       recovery: "receiptedWrite",
       description:
         "Clear a Discord nickname postfix for a guild member. Requires the /c caller to have Discord's Manage Nicknames permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
-      input: z.object({
-        targetUserId: z.string().min(1).describe("Discord user ID to edit"),
+      input: Schema.Struct({
+        targetUserId: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description: "Discord user ID to edit",
+        }),
       }),
-      execute: async ({ targetUserId }) => clearNicknamePostfix(env, context, targetUserId),
+      execute: ({ targetUserId }) => clearNicknamePostfix(env, context, targetUserId),
       format: formatNicknameOutput,
     }),
   };

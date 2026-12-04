@@ -1,10 +1,10 @@
-import { z } from "zod";
+import { Schema } from "effect";
 import type { DiscordRetrievedMessage } from "../discord/message-format";
 
-export const discordRetrievedMessageSchema = z.object({
-  id: z.string(),
-  formattedText: z.string(),
-  url: z.string(),
+export const discordRetrievedMessageSchema = Schema.Struct({
+  id: Schema.String,
+  formattedText: Schema.String,
+  url: Schema.String,
 });
 
 export function formatDiscordRetrievedMessageOutput(message: DiscordRetrievedMessage) {

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 import { hydrateStoredArtifacts } from "../artifacts";
 import type { ArtifactFiles, ResponseArtifact, StoredResponseArtifact } from "../artifacts";
 import { stripModelThinkingTraces } from "../model-output";
@@ -9,10 +9,10 @@ export const MAX_DISCORD_RESPONSE_ARTIFACTS = 10;
 export const MAX_DISCORD_RESPONSE_ARTIFACT_BYTES = 24 * 1024 * 1024;
 
 export type DiscordSessionMemory = {
-  getPathLength(): Promise<number>;
-  clearMessages(): Promise<void>;
-  clearWorkspace?(): Promise<number>;
-  clearChannelContext?(): Promise<boolean>;
+  getPathLength(): Effect.Effect<number, Error>;
+  clearMessages(): Effect.Effect<void, Error>;
+  clearWorkspace?(): Effect.Effect<number, Error>;
+  clearChannelContext?(): Effect.Effect<boolean, Error>;
 };
 
 export function createDiscordResponseAttachments(artifacts: Array<ResponseArtifact>) {
@@ -30,28 +30,28 @@ export function createAssistantHistoryText(text: string, artifacts: Array<Stored
   return formatAssistantMessageText(stripModelThinkingTraces(text), artifacts);
 }
 
-export async function hydrateStoredResponseArtifacts(
+export function hydrateStoredResponseArtifacts(
   files: ArtifactFiles,
   storedArtifacts: Array<StoredResponseArtifact> = [],
-): Promise<Array<ResponseArtifact>> {
+) {
   return hydrateStoredArtifacts(files, storedArtifacts, {
     maxArtifacts: MAX_DISCORD_RESPONSE_ARTIFACTS,
     maxTotalBytes: MAX_DISCORD_RESPONSE_ARTIFACT_BYTES,
   });
 }
 
-export async function clearDiscordSession(
+export const clearDiscordSession = Effect.fn("clearDiscordSession")(function* (
   session: DiscordSessionMemory,
-): Promise<DiscordChatResponse> {
-  const messageCount = await session.getPathLength();
-  await session.clearMessages();
-  const workspaceRootEntries = await session.clearWorkspace?.();
-  const channelContextCleared = await session.clearChannelContext?.();
+): Effect.fn.Return<DiscordChatResponse, Error> {
+  const messageCount = yield* session.getPathLength();
+  yield* session.clearMessages();
+  const workspaceRootEntries = yield* session.clearWorkspace?.() ?? Effect.undefined;
+  const channelContextCleared = yield* session.clearChannelContext?.() ?? Effect.undefined;
 
   return {
     content: formatResetResponse(messageCount, workspaceRootEntries, channelContextCleared),
   };
-}
+});
 
 function formatResetResponse(
   messageCount: number,
@@ -91,51 +91,51 @@ function formatAttachmentDescription(artifact: ResponseArtifact) {
 }
 
 const artifactFields = {
-  id: z.string(),
-  filename: z.string(),
-  mimeType: z.string(),
-  artifactKey: z.string(),
-  sha256: z.string(),
-  sizeBytes: z.number().nonnegative(),
-  description: z.string().optional(),
-  visualSummary: z.string().optional(),
+  id: Schema.String,
+  filename: Schema.String,
+  mimeType: Schema.String,
+  artifactKey: Schema.String,
+  sha256: Schema.String,
+  sizeBytes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  description: Schema.optional(Schema.String),
+  visualSummary: Schema.optional(Schema.String),
 };
-export const storedArtifactSchema = z.discriminatedUnion("source", [
-  z.object({
+export const storedArtifactSchema = Schema.Union([
+  Schema.Struct({
     ...artifactFields,
-    source: z.literal("discord_attachment"),
-    metadata: z.object({
-      guildId: z.string().optional(),
-      channelId: z.string().optional(),
-      correlationId: z.string(),
-      discordInteractionId: z.string().optional(),
-      discordAttachmentId: z.string(),
-      sourceUrl: z.string(),
-      width: z.number().optional(),
-      height: z.number().optional(),
+    source: Schema.Literal("discord_attachment"),
+    metadata: Schema.Struct({
+      guildId: Schema.optional(Schema.String),
+      channelId: Schema.optional(Schema.String),
+      correlationId: Schema.String,
+      discordInteractionId: Schema.optional(Schema.String),
+      discordAttachmentId: Schema.String,
+      sourceUrl: Schema.String,
+      width: Schema.optional(Schema.Finite),
+      height: Schema.optional(Schema.Finite),
     }),
   }),
-  z.object({
+  Schema.Struct({
     ...artifactFields,
-    source: z.literal("image_generation"),
-    metadata: z.object({
-      prompt: z.string(),
-      model: z.string(),
-      width: z.number().optional(),
-      height: z.number().optional(),
-      aspectRatio: z.string().optional(),
-      outputFormat: z.string().optional(),
-      resolution: z.string().optional(),
+    source: Schema.Literal("image_generation"),
+    metadata: Schema.Struct({
+      prompt: Schema.String,
+      model: Schema.String,
+      width: Schema.optional(Schema.Finite),
+      height: Schema.optional(Schema.Finite),
+      aspectRatio: Schema.optional(Schema.String),
+      outputFormat: Schema.optional(Schema.String),
+      resolution: Schema.optional(Schema.String),
     }),
   }),
-  z.object({
+  Schema.Struct({
     ...artifactFields,
-    source: z.literal("browser_screenshot"),
-    metadata: z.object({ correlationId: z.string() }),
+    source: Schema.Literal("browser_screenshot"),
+    metadata: Schema.Struct({ correlationId: Schema.String }),
   }),
-  z.object({
+  Schema.Struct({
     ...artifactFields,
-    source: z.literal("workspace_export"),
-    metadata: z.object({ workspacePath: z.string() }),
+    source: Schema.Literal("workspace_export"),
+    metadata: Schema.Struct({ workspacePath: Schema.String }),
   }),
 ]);

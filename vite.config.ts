@@ -15,6 +15,10 @@ export default defineConfig({
         plugins: recommended.plugins,
         overrides: [
           {
+            files: ["apps/sturm/**"],
+            rules: recommended.rules,
+          },
+          {
             files: [
               "apps/trajan/**",
               "packages/code-mode/**",

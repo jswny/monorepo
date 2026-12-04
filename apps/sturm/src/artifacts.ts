@@ -1,3 +1,5 @@
+import { Clock, Data, Effect } from "effect";
+import { durableTransaction, platform } from "./platform";
 import { WORKSPACE_ROOT } from "@cloudflare/computer";
 import type { Workspace } from "@cloudflare/computer";
 import { posix } from "node:path";
@@ -73,9 +75,14 @@ export type ResponseArtifact<Source extends ResponseArtifactSource = ResponseArt
       }
     : never;
 
-export type ArtifactResolver = (artifactId: string) => Promise<StoredResponseArtifact | undefined>;
+export type ArtifactResolver = (
+  artifactId: string,
+) => Effect.Effect<StoredResponseArtifact | undefined, Error>;
 
-export class AttachmentSelectionError extends Error {}
+export class AttachmentSelectionError extends Data.TaggedError("AttachmentSelectionError")<{
+  message: string;
+}> {}
+class ArtifactStorageError extends Data.TaggedError("ArtifactStorageError")<{ message: string }> {}
 
 type StoreArtifactInput<Source extends ResponseArtifactSource = ResponseArtifactSource> =
   Source extends ResponseArtifactSource
@@ -98,29 +105,37 @@ export class ArtifactFiles {
     private channel: string,
   ) {}
 
-  async generation() {
-    return (await this.storage.get<number>(GENERATION_KEY)) ?? 0;
+  generation() {
+    return platform(() => this.storage.get<number>(GENERATION_KEY)).pipe(
+      Effect.map((generation) => generation ?? 0),
+    );
   }
 
   save<Input extends StoreArtifactInput>(
     input: Input,
-    options?: { generation?: number; signal?: AbortSignal },
-  ): Promise<StoredResponseArtifact<Input["source"]>>;
-  async save(
-    input: StoreArtifactInput,
-    options: { generation?: number; signal?: AbortSignal } = {},
-  ) {
-    const generation = options.generation ?? (await this.generation());
-    return this.writeSnapshot(input, await hashSha256(input.bytes), generation, options.signal);
+    options?: { generation?: number },
+  ): Effect.Effect<StoredResponseArtifact<Input["source"]>, Error>;
+  save(input: StoreArtifactInput, options: { generation?: number } = {}) {
+    return this.saveSnapshot(input, options.generation);
   }
 
-  private async writeSnapshot(
+  private saveSnapshot = Effect.fn("saveArtifactSnapshot")(function* (
+    this: ArtifactFiles,
+    input: StoreArtifactInput,
+    requestedGeneration?: number,
+  ) {
+    const generation = requestedGeneration ?? (yield* this.generation());
+    const hash = yield* hashSha256(input.bytes);
+    return yield* this.writeSnapshot(input, hash, generation);
+  });
+
+  private writeSnapshot = Effect.fn("writeSnapshotArtifact")(function* (
+    this: ArtifactFiles,
     { bytes, ...metadata }: StoreArtifactInput,
     sha256: string,
     generation: number,
-    signal?: AbortSignal,
   ) {
-    const id = `${Date.now()}-${crypto.randomUUID()}`;
+    const id = `${yield* Clock.currentTimeMillis}-${crypto.randomUUID()}`;
     const artifactKey = `${this.objectPrefix(generation)}${id}`;
     const artifact = {
       ...metadata,
@@ -131,59 +146,70 @@ export class ArtifactFiles {
       sizeBytes: bytes.byteLength,
     };
 
-    signal?.throwIfAborted();
-    if (generation !== (await this.generation())) {
-      throw new AttachmentSelectionError("This channel was reset while saving the file.");
+    if (generation !== (yield* this.generation())) {
+      return yield* new AttachmentSelectionError({
+        message: "This channel was reset while saving the file.",
+      });
     }
 
     // Content and storage identity stay fixed. Names and MIME types live in the catalog.
-    const written = await this.bucket.put(artifactKey, bytes, {
-      onlyIf: { etagDoesNotMatch: "*" },
-    });
+    const written = yield* platform(() =>
+      this.bucket.put(artifactKey, bytes, {
+        onlyIf: { etagDoesNotMatch: "*" },
+      }),
+    );
     if (!written) {
-      throw new Error("Snapshot object already exists.");
+      return yield* new ArtifactStorageError({ message: "Snapshot object already exists." });
     }
-    const accepted = await this.storage.transaction(async (txn) => {
-      if (generation !== ((await txn.get<number>(GENERATION_KEY)) ?? 0)) {
-        await txn.put(`${RETIRED_PREFIX}${generation}`, Date.now() + RETIRE_GRACE_MS);
-        return false;
-      }
-      if (signal?.aborted) {
-        return false;
-      }
-      await txn.put(`${catalogPrefix(generation)}${artifact.id}`, artifact);
-      return true;
-    });
+    const accepted = yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen(function* () {
+        const current = yield* platform(() => txn.get<number>(GENERATION_KEY));
+        if (generation !== (current ?? 0)) {
+          const retiredUntil = (yield* Clock.currentTimeMillis) + RETIRE_GRACE_MS;
+          yield* platform(() => txn.put(`${RETIRED_PREFIX}${generation}`, retiredUntil));
+          return false;
+        }
+        yield* platform(() => txn.put(`${catalogPrefix(generation)}${artifact.id}`, artifact));
+        return true;
+      }),
+    );
     if (!accepted) {
-      signal?.throwIfAborted();
-      throw new AttachmentSelectionError("This channel was reset while saving the file.");
+      return yield* new AttachmentSelectionError({
+        message: "This channel was reset while saving the file.",
+      });
     }
     return artifact;
-  }
+  });
 
-  async find(id: string) {
-    const generation = await this.generation();
-    const artifact = await this.storage.get<StoredResponseArtifact>(
-      `${catalogPrefix(generation)}${id}`,
+  find = Effect.fn("findArtifact")(function* (this: ArtifactFiles, id: string) {
+    const generation = yield* this.generation();
+    const artifact = yield* platform(() =>
+      this.storage.get<StoredResponseArtifact>(`${catalogPrefix(generation)}${id}`),
     );
-    return generation === (await this.generation()) ? artifact : undefined;
-  }
+    return generation === (yield* this.generation()) ? artifact : undefined;
+  });
 
-  async pruneCompacted(head: number, retainedIds: ReadonlySet<string>) {
-    const generation = await this.generation();
+  pruneCompacted = Effect.fn("pruneCompactedArtifact")(function* (
+    this: ArtifactFiles,
+    head: number,
+    retainedIds: ReadonlySet<string>,
+  ) {
+    const generation = yield* this.generation();
     const prefix = catalogPrefix(generation);
-    const progress = await this.storage.get<{ generation: number; head: number; cursor?: string }>(
-      COMPACTION_KEY,
+    const progress = yield* platform(() =>
+      this.storage.get<{ generation: number; head: number; cursor?: string }>(COMPACTION_KEY),
     );
     const sameCompaction = progress?.generation === generation && progress.head === head;
     if (sameCompaction && progress.cursor === undefined) {
       return false;
     }
-    const entries = await this.storage.list<StoredResponseArtifact>({
-      prefix,
-      startAfter: sameCompaction ? progress.cursor : undefined,
-      limit: CLEANUP_PAGE_SIZE,
-    });
+    const entries = yield* platform(() =>
+      this.storage.list<StoredResponseArtifact>({
+        prefix,
+        startAfter: sameCompaction ? progress.cursor : undefined,
+        limit: CLEANUP_PAGE_SIZE,
+      }),
+    );
     const removed = [...entries].filter(([, artifact]) => !retainedIds.has(artifact.id));
     if (removed.length) {
       // Earlier snapshots can share a content-keyed object. Protect any key
@@ -191,8 +217,10 @@ export class ArtifactFiles {
       const retainedKeys = new Set<string>();
       const catalogKeys = [...retainedIds].map((id) => `${prefix}${id}`);
       for (let index = 0; index < catalogKeys.length; index += CLEANUP_PAGE_SIZE) {
-        const retained = await this.storage.get<StoredResponseArtifact>(
-          catalogKeys.slice(index, index + CLEANUP_PAGE_SIZE),
+        const retained = yield* platform(() =>
+          this.storage.get<StoredResponseArtifact>(
+            catalogKeys.slice(index, index + CLEANUP_PAGE_SIZE),
+          ),
         );
         for (const artifact of retained.values()) {
           retainedKeys.add(artifact.artifactKey);
@@ -205,85 +233,104 @@ export class ArtifactFiles {
         }
       }
       if (objects.size) {
-        await this.bucket.delete([...objects]);
+        yield* platform(() => this.bucket.delete([...objects]));
       }
-      await this.storage.delete(removed.map(([key]) => key));
+      yield* platform(() => this.storage.delete(removed.map(([key]) => key)));
     }
     const cursor = entries.size === CLEANUP_PAGE_SIZE ? [...entries.keys()].at(-1) : undefined;
-    await this.storage.put(COMPACTION_KEY, { generation, head, cursor });
+    yield* platform(() => this.storage.put(COMPACTION_KEY, { generation, head, cursor }));
     return cursor !== undefined;
-  }
+  });
 
-  async retire(resetSequence: number) {
-    await this.storage.transaction(async (txn) => {
-      const generation = (await txn.get<number>(GENERATION_KEY)) ?? 0;
-      if (resetSequence <= generation) {
-        return;
-      }
-      await txn.put(GENERATION_KEY, resetSequence);
-      await txn.put(`${RETIRED_PREFIX}${generation}`, Date.now() + RETIRE_GRACE_MS);
-    });
-  }
+  retire = Effect.fn("retireArtifact")(function* (this: ArtifactFiles, resetSequence: number) {
+    yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen(function* () {
+        const generation = (yield* platform(() => txn.get<number>(GENERATION_KEY))) ?? 0;
+        if (resetSequence <= generation) {
+          return;
+        }
+        const retiredUntil = (yield* Clock.currentTimeMillis) + RETIRE_GRACE_MS;
+        yield* platform(() => txn.put(GENERATION_KEY, resetSequence));
+        yield* platform(() => txn.put(`${RETIRED_PREFIX}${generation}`, retiredUntil));
+      }),
+    );
+  });
 
-  async pruneRetired() {
+  pruneRetired = Effect.fn("pruneRetiredArtifact")(function* (this: ArtifactFiles) {
     // Limit cleanup per alarm. A marker survives failed or partial cleanup.
-    const retired = await this.storage.list<number>({ prefix: RETIRED_PREFIX, limit: 8 });
+    const retired = yield* platform(() =>
+      this.storage.list<number>({ prefix: RETIRED_PREFIX, limit: 8 }),
+    );
     for (const [key, completeAfter] of retired) {
       const generation = Number(key.slice(RETIRED_PREFIX.length));
-      const catalog = await this.storage.list({
-        prefix: catalogPrefix(generation),
-        limit: CLEANUP_PAGE_SIZE,
-      });
-      const objects = await this.bucket.list({
-        prefix: this.objectPrefix(generation),
-        limit: CLEANUP_PAGE_SIZE,
-      });
+      const catalog = yield* platform(() =>
+        this.storage.list({
+          prefix: catalogPrefix(generation),
+          limit: CLEANUP_PAGE_SIZE,
+        }),
+      );
+      const objects = yield* platform(() =>
+        this.bucket.list({
+          prefix: this.objectPrefix(generation),
+          limit: CLEANUP_PAGE_SIZE,
+        }),
+      );
       if (objects.objects.length) {
-        await this.bucket.delete(objects.objects.map((object) => object.key));
+        yield* platform(() => this.bucket.delete(objects.objects.map((object) => object.key)));
       }
       if (catalog.size) {
-        await this.storage.delete([...catalog.keys()]);
+        yield* platform(() => this.storage.delete([...catalog.keys()]));
       }
       if (!objects.truncated && catalog.size < CLEANUP_PAGE_SIZE && completeAfter <= Date.now()) {
-        await this.storage.transaction(async (txn) => {
-          if ((await txn.get<number>(key)) === completeAfter) {
-            await txn.delete(key);
-          }
-        });
+        yield* durableTransaction(this.storage, (txn) =>
+          Effect.gen(function* () {
+            const retirement = yield* platform(() => txn.get<number>(key));
+            if (retirement === completeAfter) {
+              yield* platform(() => txn.delete(key));
+            }
+          }),
+        );
       }
     }
-    return (await this.storage.list({ prefix: RETIRED_PREFIX, limit: 1 })).size > 0;
-  }
+    return (
+      (yield* platform(() => this.storage.list({ prefix: RETIRED_PREFIX, limit: 1 }))).size > 0
+    );
+  });
 
-  async snapshot(
+  snapshot = Effect.fn("snapshotArtifact")(function* (
+    this: ArtifactFiles,
     inputPath: string,
-    { signal, queued }: { signal?: AbortSignal; queued?: ReadonlyArray<StoredResponseArtifact> },
+    { queued }: { queued?: ReadonlyArray<StoredResponseArtifact> },
   ) {
-    const generation = await this.generation();
+    const generation = yield* this.generation();
     const path = resolveWorkspaceFilePath(inputPath);
     if (!path) {
-      throw new AttachmentSelectionError("Choose a file path under /workspace.");
+      return yield* new AttachmentSelectionError({
+        message: "Choose a file path under /workspace.",
+      });
     }
-    const opened = await this.openWorkspace(path);
+    const opened = yield* this.openWorkspace(path);
     if (!opened) {
-      throw new AttachmentSelectionError("Workspace file was not found.");
+      return yield* new AttachmentSelectionError({ message: "Workspace file was not found." });
     }
     const { body, size } = opened;
     if (size > MAX_ATTACHMENT_BYTES) {
-      await body.cancel();
-      throw new AttachmentSelectionError("The file exceeds the 20 MiB attachment limit.");
+      yield* platform(() => body.cancel());
+      return yield* new AttachmentSelectionError({
+        message: "The file exceeds the 20 MiB attachment limit.",
+      });
     }
-    let bytes: Uint8Array;
-    try {
-      bytes = await readResponseBytesWithLimit(new Response(body), MAX_ATTACHMENT_BYTES);
-    } catch (error) {
-      if (error instanceof BodyTooLargeError) {
-        throw new AttachmentSelectionError("The file exceeds the 20 MiB attachment limit.");
-      }
-      throw error;
-    }
+    const bytes = yield* readResponseBytesWithLimit(new Response(body), MAX_ATTACHMENT_BYTES).pipe(
+      Effect.mapError((error) =>
+        error instanceof BodyTooLargeError
+          ? new AttachmentSelectionError({
+              message: "The file exceeds the 20 MiB attachment limit.",
+            })
+          : error,
+      ),
+    );
 
-    const sha256 = await hashSha256(bytes);
+    const sha256 = yield* hashSha256(bytes);
     const matchingVersion = queued?.find(
       (artifact) =>
         artifact.source === "workspace_export" &&
@@ -291,14 +338,14 @@ export class ArtifactFiles {
         artifact.sha256 === sha256,
     );
     if (matchingVersion) {
-      const original = await this.find(matchingVersion.id);
+      const original = yield* this.find(matchingVersion.id);
       if (original) {
         return original;
       }
     }
 
     const filename = posix.basename(path);
-    return this.writeSnapshot(
+    return yield* this.writeSnapshot(
       {
         source: "workspace_export",
         filename,
@@ -308,77 +355,96 @@ export class ArtifactFiles {
       },
       sha256,
       generation,
-      signal,
     );
-  }
+  });
 
-  async copyToWorkspace(artifact: StoredResponseArtifact, inputPath: string, signal?: AbortSignal) {
+  copyToWorkspace = Effect.fn("copyToWorkspaceArtifact")(function* (
+    this: ArtifactFiles,
+    artifact: StoredResponseArtifact,
+    inputPath: string,
+  ) {
     const path = resolveWorkspaceFilePath(inputPath);
     if (!path) {
-      throw new AttachmentSelectionError("Choose a file path under /workspace.");
+      return yield* new AttachmentSelectionError({
+        message: "Choose a file path under /workspace.",
+      });
     }
-    const opened = await this.open(artifact);
+    const opened = yield* this.open(artifact);
     if (!opened) {
-      throw new AttachmentSelectionError("This artifact is unavailable.");
+      return yield* new AttachmentSelectionError({ message: "This artifact is unavailable." });
     }
-    try {
-      signal?.throwIfAborted();
-      const bytes = signal
-        ? opened.body.pipeThrough(new TransformStream(), { signal })
-        : opened.body;
-      await this.workspace.writeFile(path, bytes, { exclusive: true });
-    } catch (error) {
-      if (!opened.body.locked) {
-        await opened.body.cancel().catch(() => undefined);
-      }
-      if (hasFileErrorCode(error, "EEXIST")) {
-        throw new AttachmentSelectionError("That file already exists. Choose another path.");
-      }
-      throw error;
-    }
+    yield* platform((signal) =>
+      this.workspace.writeFile(path, opened.body.pipeThrough(new TransformStream(), { signal }), {
+        exclusive: true,
+      }),
+    ).pipe(
+      Effect.mapError((error) =>
+        hasFileErrorCode(error, "EEXIST")
+          ? new AttachmentSelectionError({
+              message: "That file already exists. Choose another path.",
+            })
+          : error,
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (!opened.body.locked) {
+            void opened.body.cancel().catch(() => undefined);
+          }
+        }),
+      ),
+    );
     return path;
-  }
+  });
 
-  async attachmentSize(artifact: StoredResponseArtifact) {
-    if (!(await this.canRead(artifact.artifactKey))) {
+  attachmentSize = Effect.fn("attachmentSizeArtifact")(function* (
+    this: ArtifactFiles,
+    artifact: StoredResponseArtifact,
+  ) {
+    if (!(yield* this.canRead(artifact.artifactKey))) {
       return undefined;
     }
     return artifact.sizeBytes;
-  }
+  });
 
-  async open(
+  open = Effect.fn("openArtifact")(function* (
+    this: ArtifactFiles,
     artifact: Pick<StoredResponseArtifact, "artifactKey">,
-  ): Promise<OpenArtifact | undefined> {
-    if (!(await this.canRead(artifact.artifactKey))) {
+  ): Effect.fn.Return<OpenArtifact | undefined, Error> {
+    if (!(yield* this.canRead(artifact.artifactKey))) {
       return undefined;
     }
-    const object = await this.bucket.get(artifact.artifactKey);
+    const object = yield* platform(() => this.bucket.get(artifact.artifactKey));
     if (object) {
       return { body: object.body, size: object.size, mimeType: object.httpMetadata?.contentType };
     }
-  }
+  });
 
-  private async canRead(key: string) {
-    return key.startsWith(this.objectPrefix(await this.generation()));
-  }
+  private canRead = Effect.fn("canReadArtifact")(function* (this: ArtifactFiles, key: string) {
+    return key.startsWith(this.objectPrefix(yield* this.generation()));
+  });
 
   private objectPrefix(generation: number) {
     return `${MANAGED_OBJECTS}${this.channel}/${generation}/`;
   }
 
-  private async openWorkspace(path: string): Promise<OpenArtifact | undefined> {
-    try {
-      const stat = await this.workspace.stat(path);
+  private openWorkspace = Effect.fn("openWorkspaceArtifact")(function* (
+    this: ArtifactFiles,
+    path: string,
+  ): Effect.fn.Return<OpenArtifact | undefined, Error> {
+    return yield* Effect.gen({ self: this }, function* () {
+      const stat = yield* platform(() => this.workspace.stat(path));
       if (!stat.isFile) {
         return undefined;
       }
-      return { body: await this.workspace.readFile(path), size: stat.size };
-    } catch (error) {
-      if (!hasFileErrorCode(error, "ENOENT")) {
-        throw error;
-      }
-    }
-  }
+      const body = yield* platform(() => this.workspace.readFile(path));
+      return { body, size: stat.size };
+    }).pipe(
+      Effect.catchIf(
+        (error) => hasFileErrorCode(error, "ENOENT"),
+        () => Effect.undefined,
+      ),
+    );
+  });
 }
 
 export function resolveWorkspaceFilePath(value: string) {
@@ -394,38 +460,42 @@ function hasFileErrorCode(error: unknown, code: string) {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-export async function hydrateStoredArtifacts(
+export const hydrateStoredArtifacts = Effect.fn("hydrateStoredArtifacts")(function* (
   files: ArtifactFiles,
   storedArtifacts: Array<StoredResponseArtifact>,
   limits: { maxArtifacts: number; maxTotalBytes: number },
-): Promise<Array<ResponseArtifact>> {
+): Effect.fn.Return<Array<ResponseArtifact>, Error> {
   if (storedArtifacts.length > limits.maxArtifacts) {
-    throw new Error(
-      `Response has ${storedArtifacts.length} artifacts; the limit is ${limits.maxArtifacts}.`,
-    );
+    return yield* new ArtifactStorageError({
+      message: `Response has ${storedArtifacts.length} artifacts; the limit is ${limits.maxArtifacts}.`,
+    });
   }
 
   const artifacts: Array<ResponseArtifact> = [];
   let remaining = limits.maxTotalBytes;
 
   for (const stored of storedArtifacts) {
-    const object = await files.open(stored);
+    const object = yield* files.open(stored);
 
     if (!object) {
-      throw new Error(`Missing response file ${stored.filename}.`);
+      return yield* new ArtifactStorageError({
+        message: `Missing response file ${stored.filename}.`,
+      });
     }
     if (object.size > remaining) {
-      await object.body.cancel();
-      throw new Error(`Response artifacts exceed the ${limits.maxTotalBytes} byte limit.`);
+      yield* platform(() => object.body.cancel());
+      return yield* new ArtifactStorageError({
+        message: `Response artifacts exceed the ${limits.maxTotalBytes} byte limit.`,
+      });
     }
 
-    const bytes = await readResponseBytesWithLimit(new Response(object.body), remaining);
+    const bytes = yield* readResponseBytesWithLimit(new Response(object.body), remaining);
     remaining -= bytes.byteLength;
     artifacts.push({ ...stored, base64: bytesToBase64(bytes) });
   }
 
   return artifacts;
-}
+});
 
 export function sanitizeArtifactFilename(filename: string, fallback: string) {
   const basename = getBasename(filename.trim()) || fallback;
@@ -458,15 +528,15 @@ export function base64ToBytes(base64: string) {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 }
 
-export async function hashSha256(bytes: Uint8Array) {
+export const hashSha256 = Effect.fn("hashArtifactSha256")(function* (bytes: Uint8Array) {
   const digestInput = Uint8Array.from(bytes);
 
-  const digest = await crypto.subtle.digest("SHA-256", digestInput.buffer);
+  const digest = yield* platform(() => crypto.subtle.digest("SHA-256", digestInput.buffer));
 
   return Array.from(new Uint8Array(digest))
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
-}
+});
 
 function inferMimeType(filename: string) {
   switch (filename.toLowerCase().split(".").at(-1)) {

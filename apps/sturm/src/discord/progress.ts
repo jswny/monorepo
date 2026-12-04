@@ -1,4 +1,4 @@
-import { setTimeout as delay } from "node:timers/promises";
+import { Clock, Deferred, Effect, Result } from "effect";
 import {
   DISCORD_DEFERRED_RESPONSE_SETTLE_MS,
   DiscordApiError,
@@ -30,8 +30,8 @@ export type DiscordProgressEvent =
     };
 
 export type DiscordProgressReporter = {
-  report(event: DiscordProgressEvent): void;
-  close(): Promise<void>;
+  report(event: DiscordProgressEvent): Effect.Effect<void>;
+  close(): Effect.Effect<void>;
 };
 
 type DiscordProgressOptions = {
@@ -53,11 +53,12 @@ export function createDiscordProgressReporter(
 }
 
 class DiscordInteractionProgressReporter implements DiscordProgressReporter {
-  private readonly closed = new AbortController();
+  private readonly closed = Deferred.makeUnsafe<void>();
+  private closing = false;
   private nextEditAt: number;
   private lines: Array<ProgressLine> = [];
   private dirty = false;
-  private editing?: Promise<void>;
+  private editing?: Deferred.Deferred<void>;
 
   constructor(
     private readonly target: DiscordWebhookResponseTarget,
@@ -68,46 +69,67 @@ class DiscordInteractionProgressReporter implements DiscordProgressReporter {
       (Number.isFinite(createdAt) ? createdAt : Date.now()) + DISCORD_DEFERRED_RESPONSE_SETTLE_MS;
   }
 
-  report(event: DiscordProgressEvent) {
-    if (!this.closed.signal.aborted && this.upsertLine(renderProgressEvent(event))) {
+  report = Effect.fn("reportDiscordProgress")(function* (
+    this: DiscordInteractionProgressReporter,
+    event: DiscordProgressEvent,
+  ) {
+    if (!this.closing && this.upsertLine(renderProgressEvent(event))) {
       this.dirty = true;
-      this.flushIfNeeded();
+      yield* this.flushIfNeeded();
     }
-  }
+  });
 
-  async close() {
-    // Cancel the pending cooldown and drain an edit already sent before final delivery.
-    this.closed.abort();
-    await this.editing;
-  }
+  close = Effect.fn("closeDiscordProgress")(function* (this: DiscordInteractionProgressReporter) {
+    // Interrupt the cooldown and let an edit already sent settle before final delivery.
+    this.closing = true;
+    yield* Deferred.succeed(this.closed, undefined);
+    if (this.editing) {
+      yield* Effect.exit(Deferred.await(this.editing));
+    }
+  });
 
-  private flushIfNeeded() {
-    if (this.editing || !this.dirty || this.closed.signal.aborted) {
+  private flushIfNeeded = Effect.fn("startDiscordProgressFlush")(function* (
+    this: DiscordInteractionProgressReporter,
+  ): Effect.fn.Return<void> {
+    if (this.editing || !this.dirty || this.closing) {
       return;
     }
-    this.editing = this.flush().finally(() => {
-      this.editing = undefined;
-      this.flushIfNeeded();
-    });
-    this.options.waitUntil(this.editing);
-  }
+    const editing = Deferred.makeUnsafe<void>();
+    this.editing = editing;
+    const run = Effect.runPromiseWith(yield* Effect.context<never>());
+    const flush = Effect.yieldNow.pipe(
+      Effect.andThen(this.flush()),
+      Effect.ensuring(
+        Effect.sync(() => {
+          this.editing = undefined;
+        }).pipe(Effect.andThen(this.flushIfNeeded())),
+      ),
+      Deferred.into(editing),
+      Effect.andThen(Deferred.await(editing)),
+    );
+    this.options.waitUntil(run(flush));
+  }, Effect.uninterruptible);
 
-  private async flush() {
-    const { signal } = this.closed;
-    while (this.dirty && !signal.aborted) {
-      const wait = this.nextEditAt - Date.now();
+  private flush = Effect.fn("flushDiscordProgress")(function* (
+    this: DiscordInteractionProgressReporter,
+  ) {
+    while (this.dirty && !this.closing) {
+      const wait = this.nextEditAt - (yield* Clock.currentTimeMillis);
       if (wait > 0) {
-        // Closing the reporter is the only way this delay can reject.
-        await delay(wait, undefined, { signal }).catch(() => undefined);
+        yield* Deferred.await(this.closed).pipe(
+          Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.void }),
+        );
       }
-      if (signal.aborted) {
+      if (this.closing) {
         return;
       }
       this.dirty = false;
+      const edit = yield* Effect.result(
+        editOriginalInteractionProgress(this.target, this.render()),
+      );
       let cooldown = DISCORD_PROGRESS_MIN_EDIT_INTERVAL_MS;
-      try {
-        await editOriginalInteractionProgress(this.target, this.render());
-      } catch (error) {
+      if (Result.isFailure(edit)) {
+        const error = edit.failure;
         if (error instanceof DiscordApiError && error.status === 429) {
           cooldown = Math.max(cooldown, error.retryAfterMs ?? 0);
         }
@@ -116,12 +138,12 @@ class DiscordInteractionProgressReporter implements DiscordProgressReporter {
           correlationId: this.options.correlationId,
           status: error instanceof DiscordApiError ? error.status : undefined,
           code: error instanceof DiscordApiError ? error.code : undefined,
-          errorName: error instanceof Error ? error.name : undefined,
+          errorName: error.name,
         });
       }
-      this.nextEditAt = Date.now() + cooldown;
+      this.nextEditAt = (yield* Clock.currentTimeMillis) + cooldown;
     }
-  }
+  });
 
   private upsertLine(line: ProgressLine) {
     if (line.key) {

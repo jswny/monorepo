@@ -1,3 +1,4 @@
+import { Cause, Clock, Effect } from "effect";
 import { PermissionFlagsBits } from "discord-api-types/v10";
 import { modifyGuildMemberTimeout } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
@@ -66,22 +67,24 @@ type ModerationOperation<Action extends ModerationAction> = {
   responseFields?: Pick<MuteResponse, "durationSeconds" | "communicationDisabledUntil">;
 };
 
-export async function muteGuildMember(
+export const muteGuildMember = Effect.fn("muteGuildMember")(function* (
   env: ModerationEnv,
   context: ModerationRequestContext,
   targetUserId: string,
   durationSeconds: number,
   reason: string,
-): Promise<MuteResponse> {
+): Effect.fn.Return<MuteResponse> {
   const guard = validateTemporaryMuteContext(env, context, targetUserId, reason);
 
   if (guard.error) {
     return moderationFailure("muted", context, guard.targetUserId, guard.error);
   }
 
-  const communicationDisabledUntil = new Date(Date.now() + durationSeconds * 1000).toISOString();
+  const communicationDisabledUntil = new Date(
+    (yield* Clock.currentTimeMillis) + durationSeconds * 1000,
+  ).toISOString();
 
-  return applyGuildMemberTimeoutChange(env, context, {
+  return yield* applyGuildMemberTimeoutChange(env, context, {
     action: "muted",
     targetUserId: guard.targetUserId,
     reason: guard.reason,
@@ -96,21 +99,21 @@ export async function muteGuildMember(
       communicationDisabledUntil,
     },
   });
-}
+});
 
-export async function unmuteGuildMember(
+export const unmuteGuildMember = Effect.fn("unmuteGuildMember")(function* (
   env: ModerationEnv,
   context: ModerationRequestContext,
   targetUserId: string,
   reason: string,
-): Promise<UnmuteResponse> {
+): Effect.fn.Return<UnmuteResponse> {
   const guard = validateUnmuteContext(env, context, targetUserId, reason);
 
   if (guard.error) {
     return moderationFailure("unmuted", context, guard.targetUserId, guard.error);
   }
 
-  return applyGuildMemberTimeoutChange(env, context, {
+  return yield* applyGuildMemberTimeoutChange(env, context, {
     action: "unmuted",
     targetUserId: guard.targetUserId,
     reason: guard.reason,
@@ -120,7 +123,7 @@ export async function unmuteGuildMember(
     operationLogMessage: "Discord unmute operation failed",
     formatError: formatUnmuteError,
   });
-}
+});
 
 function validateTemporaryMuteContext(
   env: ModerationEnv,
@@ -228,15 +231,17 @@ function validateModerationReason(
   return { reason: preparedReason.slice(0, MODERATION_REASON_MAX_CHARS) };
 }
 
-async function applyGuildMemberTimeoutChange<Action extends ModerationAction>(
+const applyGuildMemberTimeoutChange = Effect.fn("applyGuildMemberTimeoutChange")(function* <
+  Action extends ModerationAction,
+>(
   env: ModerationEnv,
   context: ModerationRequestContext,
   operation: ModerationOperation<Action>,
-): Promise<ModerationResponse<Action>> {
+): Effect.fn.Return<ModerationResponse<Action>> {
   const guildId = context.guildId ?? "";
 
-  try {
-    const member = await modifyGuildMemberTimeout(
+  return yield* Effect.gen(function* (): Effect.fn.Return<ModerationResponse<Action>, Error> {
+    const member = yield* modifyGuildMemberTimeout(
       env,
       guildId,
       operation.targetUserId,
@@ -254,17 +259,22 @@ async function applyGuildMemberTimeoutChange<Action extends ModerationAction>(
       reason: operation.reason,
       ...operation.responseFields,
     };
-  } catch (error) {
-    logModerationFailure(error, context, operation);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        const error = Cause.squash(cause);
+        logModerationFailure(error, context, operation);
 
-    return moderationFailure(
-      operation.action,
-      context,
-      operation.targetUserId,
-      operation.formatError(error),
-    );
-  }
-}
+        return moderationFailure(
+          operation.action,
+          context,
+          operation.targetUserId,
+          operation.formatError(error),
+        );
+      }),
+    ),
+  );
+});
 
 function createModerationAuditLogReason<Action extends ModerationAction>(
   context: ModerationRequestContext,

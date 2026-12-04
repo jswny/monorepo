@@ -1,40 +1,40 @@
-import { z } from "zod";
+import { Schema } from "effect";
 
-export const discordChannelContextSchema = z.object({
-  id: z.string(),
-  guildId: z.string().optional(),
-  name: z.string().optional(),
-  type: z.number().optional(),
-  typeName: z.string().optional(),
-  topic: z.string().optional(),
-  parentId: z.string().optional(),
-  nsfw: z.boolean().optional(),
-  slowmodeSeconds: z.number().optional(),
+export const discordChannelContextSchema = Schema.Struct({
+  id: Schema.String,
+  guildId: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  type: Schema.optional(Schema.Finite),
+  typeName: Schema.optional(Schema.String),
+  topic: Schema.optional(Schema.String),
+  parentId: Schema.optional(Schema.String),
+  nsfw: Schema.optional(Schema.Boolean),
+  slowmodeSeconds: Schema.optional(Schema.Finite),
 });
 
-export const discordUserIdentitySchema = z.object({
-  id: z.string(),
-  displayName: z.string().optional(),
+export const discordUserIdentitySchema = Schema.Struct({
+  id: Schema.String,
+  displayName: Schema.optional(Schema.String),
 });
 
-export const discordAppContextSchema = z.object({
-  applicationId: z.string().optional(),
-  botUserId: z.string().optional(),
+export const discordAppContextSchema = Schema.Struct({
+  applicationId: Schema.optional(Schema.String),
+  botUserId: Schema.optional(Schema.String),
 });
 
-export const discordPermissionContextSchema = z.object({
-  raw: z.string(),
-  names: z.array(z.string()),
+export const discordPermissionContextSchema = Schema.Struct({
+  raw: Schema.String,
+  names: Schema.mutable(Schema.Array(Schema.String)),
 });
 
-export const discordAttachmentSchema = z.object({
-  id: z.string(),
-  filename: z.string(),
-  sizeBytes: z.number(),
-  url: z.string(),
-  artifactId: z.string().optional(),
-  mimeType: z.string().optional(),
-  width: z.number().optional(),
-  height: z.number().optional(),
-  description: z.string().optional(),
+export const discordAttachmentSchema = Schema.Struct({
+  id: Schema.String,
+  filename: Schema.String,
+  sizeBytes: Schema.Finite,
+  url: Schema.String,
+  artifactId: Schema.optional(Schema.String),
+  mimeType: Schema.optional(Schema.String),
+  width: Schema.optional(Schema.Finite),
+  height: Schema.optional(Schema.Finite),
+  description: Schema.optional(Schema.String),
 });

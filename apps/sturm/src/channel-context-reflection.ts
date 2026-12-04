@@ -1,6 +1,8 @@
 import { defineTask } from "@earendil-works/pi-durable";
 import type { createAI } from "agents/models/pi-ai";
-import { z } from "zod";
+import { Cause, Clock, Data, Effect, Result, Schema } from "effect";
+import { platform } from "./platform";
+import { emptyToolInput, toolParameters } from "./tools/definition";
 import type { ChannelContextStore } from "./channel-context";
 import {
   CHANNEL_CONTEXT_MAX_CHARS,
@@ -14,21 +16,24 @@ import { CHAT_AI_GATEWAY_FLOWS, createChatAiGatewayMetadata } from "./model";
 
 const CHANNEL_CONTEXT_REFLECTION_ATTEMPTS = 2;
 
-const replaceChannelContextInputSchema = z.object({
-  content: z.string().min(1).max(CHANNEL_CONTEXT_MAX_CHARS),
+const replaceChannelContextInputSchema = Schema.Struct({
+  content: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CHANNEL_CONTEXT_MAX_CHARS),
+  ),
 });
-const noChannelContextUpdateInputSchema = z.strictObject({});
+const noChannelContextUpdateInputSchema = emptyToolInput;
 const decisionTools = [
   {
     name: "replaceChannelContext",
     description: `Replace the complete current-channel context brief when the new discussion materially improves durable channel context. The replacement must be at most ${CHANNEL_CONTEXT_MAX_CHARS} characters.`,
-    parameters: z.toJSONSchema(replaceChannelContextInputSchema, { target: "draft-07" }),
+    parameters: toolParameters(replaceChannelContextInputSchema),
   },
   {
     name: "noChannelContextUpdate",
     description:
       "Record that the current channel context is already sufficient or the new discussion is transient, sensitive, unsupported, or not durable.",
-    parameters: z.toJSONSchema(noChannelContextUpdateInputSchema, { target: "draft-07" }),
+    parameters: toolParameters(noChannelContextUpdateInputSchema),
   },
 ];
 
@@ -54,6 +59,10 @@ type ReflectionPhase =
   | { phase: "reflect"; attempt: number }
   | { phase: "apply"; attempt: number; proposal: ReflectionProposal };
 
+class InvalidChannelContextReflection extends Data.TaggedError("InvalidChannelContextReflection")<{
+  message: string;
+}> {}
+
 function retryReflection(attempt: number, error: unknown, correlationId: string) {
   if (attempt < CHANNEL_CONTEXT_REFLECTION_ATTEMPTS) {
     return { status: "running", checkpoint: { phase: "reflect", attempt: attempt + 1 } } as const;
@@ -68,12 +77,106 @@ export function createChannelContextReflectionTask(options: {
   ai: ReturnType<typeof createAI>;
   modelConfig: Env["STURM_REFLECTION_MODEL"];
   store: ChannelContextStore;
-  loadSnapshot: (correlationId: string) => Promise<ChannelContextReflectionSnapshot | undefined>;
+  loadSnapshot: (
+    correlationId: string,
+  ) => Effect.Effect<ChannelContextReflectionSnapshot | undefined, Error>;
   affinity: () => string | undefined;
 }) {
   const { ai, modelConfig, store, loadSnapshot, affinity } = options;
   const model = ai(`openai/${modelConfig.id}`);
   const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+
+  const propose = Effect.fn("proposeChannelContextReflection")(function* (
+    channelContextEpoch: number,
+    correlationId: string,
+  ): Effect.fn.Return<ReflectionProposal | undefined, Error | Schema.SchemaError> {
+    const current = yield* store.get();
+    if (
+      current.epoch !== channelContextEpoch ||
+      current.lastReflectionCorrelationId === correlationId
+    ) {
+      return;
+    }
+
+    const snapshot = yield* loadSnapshot(correlationId);
+    if (
+      !snapshot ||
+      isChannelContextReflectionStale(
+        current.lastProcessedMessageId,
+        snapshot.lastProcessedMessageId,
+      )
+    ) {
+      return;
+    }
+
+    const timestamp = yield* Clock.currentTimeMillis;
+    const reply = yield* platform((signal) =>
+      ai.completeSimple(
+        model,
+        {
+          systemPrompt: CHANNEL_CONTEXT_REFLECTION_SYSTEM_PROMPT,
+          tools: decisionTools,
+          messages: [
+            {
+              role: "user",
+              content: createChannelContextReflectionPrompt({
+                currentContext: current.content,
+                snapshot,
+              }),
+              timestamp,
+            },
+          ],
+        },
+        {
+          reasoning: modelConfig.reasoning,
+          disableContinuation: true,
+          sessionId: affinity(),
+          signal,
+          samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
+          metadata: createChatAiGatewayMetadata(
+            CHAT_AI_GATEWAY_FLOWS.channelContextReflection,
+            snapshot.request,
+          ),
+        },
+      ),
+    );
+    if (reply.stopReason === "error" || reply.stopReason === "aborted") {
+      return yield* new InvalidChannelContextReflection({
+        message: reply.errorMessage ?? "Channel context model call failed.",
+      });
+    }
+
+    const calls = reply.content.filter((part) => part.type === "toolCall");
+    const call = calls[0];
+    if (!call || calls.length !== 1) {
+      return yield* new InvalidChannelContextReflection({
+        message: `Channel context reflection expected exactly one tool call, received ${calls.length}.`,
+      });
+    }
+
+    let content = current.content;
+    switch (call.name) {
+      case "replaceChannelContext":
+        content = (yield* Schema.decodeUnknownEffect(replaceChannelContextInputSchema)(
+          call.arguments,
+        )).content;
+        break;
+      case "noChannelContextUpdate":
+        yield* Schema.decodeUnknownEffect(noChannelContextUpdateInputSchema, {
+          onExcessProperty: "error",
+        })(call.arguments);
+        break;
+      default:
+        return yield* new InvalidChannelContextReflection({
+          message: "Channel context reflection returned an unknown decision tool.",
+        });
+    }
+    return {
+      baseVersion: current.version,
+      content,
+      lastProcessedMessageId: snapshot.lastProcessedMessageId,
+    };
+  });
 
   return defineTask<ChannelContextReflectionInput, ReflectionPhase, null>({
     name: "sturm.channel-context-reflection",
@@ -82,134 +185,78 @@ export function createChannelContextReflectionTask(options: {
     abort: (_task, runtime, context) =>
       runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
     phases: {
-      reflect: async (task, runtime, context) => {
-        const { channelContextEpoch, correlationId } = task.input;
-        const { attempt } = task.state.checkpoint;
-
-        try {
-          const current = await store.get();
-          if (
-            current.epoch !== channelContextEpoch ||
-            current.lastReflectionCorrelationId === correlationId
-          ) {
-            await runtime.commit(() => completed, context);
-            return;
-          }
-
-          const snapshot = await loadSnapshot(correlationId);
-          if (
-            !snapshot ||
-            isChannelContextReflectionStale(
-              current.lastProcessedMessageId,
-              snapshot.lastProcessedMessageId,
-            )
-          ) {
-            await runtime.commit(() => completed, context);
-            return;
-          }
-
-          const reply = await ai.completeSimple(
-            model,
-            {
-              systemPrompt: CHANNEL_CONTEXT_REFLECTION_SYSTEM_PROMPT,
-              tools: decisionTools,
-              messages: [
-                {
-                  role: "user",
-                  content: createChannelContextReflectionPrompt({
-                    currentContext: current.content,
-                    snapshot,
-                  }),
-                  timestamp: Date.now(),
-                },
-              ],
-            },
-            {
-              reasoning: modelConfig.reasoning,
-              disableContinuation: true,
-              sessionId: affinity(),
-              signal: runtime.signal,
-              samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
-              metadata: createChatAiGatewayMetadata(
-                CHAT_AI_GATEWAY_FLOWS.channelContextReflection,
-                snapshot.request,
+      reflect: (task, runtime, context) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { channelContextEpoch, correlationId } = task.input;
+            const { attempt } = task.state.checkpoint;
+            yield* Effect.gen(function* () {
+              const proposal = yield* propose(channelContextEpoch, correlationId);
+              yield* platform(() =>
+                runtime.commit(
+                  () =>
+                    proposal
+                      ? { status: "running", checkpoint: { phase: "apply", attempt, proposal } }
+                      : completed,
+                  context,
+                ),
+              );
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : platform(() =>
+                      runtime.commit(
+                        () => retryReflection(attempt, Cause.squash(cause), correlationId),
+                        context,
+                      ),
+                    ),
               ),
-            },
-          );
-          if (reply.stopReason === "error" || reply.stopReason === "aborted") {
-            throw new Error(reply.errorMessage ?? "Channel context model call failed.");
-          }
-
-          const calls = reply.content.filter((part) => part.type === "toolCall");
-          const call = calls[0];
-          if (!call || calls.length !== 1) {
-            throw new Error(
-              `Channel context reflection expected exactly one tool call, received ${calls.length}.`,
             );
-          }
+          }),
+          { signal: runtime.signal },
+        ),
+      apply: (task, runtime, context) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { channelContextEpoch, correlationId } = task.input;
+            const { attempt, proposal } = task.state.checkpoint;
+            const result = yield* Effect.result(
+              store
+                .completeReflection({
+                  ...proposal,
+                  baseEpoch: channelContextEpoch,
+                  correlationId,
+                })
+                .pipe(Effect.sandbox),
+            );
 
-          let content = current.content;
-          switch (call.name) {
-            case "replaceChannelContext":
-              content = replaceChannelContextInputSchema.parse(call.arguments).content;
-              break;
-            case "noChannelContextUpdate":
-              noChannelContextUpdateInputSchema.parse(call.arguments);
-              break;
-            default:
-              throw new Error("Channel context reflection returned an unknown decision tool.");
-          }
-
-          await runtime.commit(
-            () => ({
-              status: "running",
-              checkpoint: {
-                phase: "apply",
-                attempt,
-                proposal: {
-                  baseVersion: current.version,
-                  content,
-                  lastProcessedMessageId: snapshot.lastProcessedMessageId,
-                },
-              },
-            }),
-            context,
-          );
-        } catch (error) {
-          runtime.signal.throwIfAborted();
-          await runtime.commit(() => retryReflection(attempt, error, correlationId), context);
-        }
-      },
-      apply: async (task, runtime, context) => {
-        const { channelContextEpoch, correlationId } = task.input;
-        const { attempt, proposal } = task.state.checkpoint;
-        try {
-          runtime.signal.throwIfAborted();
-          const result = await store.completeReflection({
-            ...proposal,
-            baseEpoch: channelContextEpoch,
-            correlationId,
-          });
-          if (result.changed) {
-            logInfo("Channel context reflection updated context", {
-              correlationId,
-              attempts: attempt,
-            });
-          }
-        } catch (error) {
-          runtime.signal.throwIfAborted();
-          if (
-            !(
-              error instanceof ChannelContextEpochChangedError ||
-              error instanceof ChannelContextStaleReflectionError
-            )
-          ) {
-            await runtime.commit(() => retryReflection(attempt, error, correlationId), context);
-            return;
-          }
-        }
-        await runtime.commit(() => completed, context);
-      },
+            if (Result.isFailure(result)) {
+              if (Cause.hasInterruptsOnly(result.failure)) {
+                return yield* Effect.interrupt;
+              }
+              const error = Cause.squash(result.failure);
+              if (
+                !(
+                  error instanceof ChannelContextEpochChangedError ||
+                  error instanceof ChannelContextStaleReflectionError
+                )
+              ) {
+                yield* platform(() =>
+                  runtime.commit(() => retryReflection(attempt, error, correlationId), context),
+                );
+                return;
+              }
+            } else if (result.success.changed) {
+              logInfo("Channel context reflection updated context", {
+                correlationId,
+                attempts: attempt,
+              });
+            }
+            yield* platform(() => runtime.commit(() => completed, context));
+          }),
+          { signal: runtime.signal },
+        ),
     },
   });
 }

@@ -1,3 +1,5 @@
+import { platform } from "../platform";
+import { Effect } from "effect";
 import { describeMemoryChannel } from "../guild-memory-channel-evidence";
 import { ApplicationCommandOptionType, PermissionFlagsBits } from "discord-api-types/v10";
 import type { APIEmbed, APIChatInputApplicationCommandInteraction } from "discord-api-types/v10";
@@ -24,7 +26,7 @@ import type {
 
 type MemoryCommandEnv = Env;
 
-export async function runMemoryCommand(
+export const runMemoryCommand = Effect.fn("runMemoryCommand")(function* (
   interaction: APIChatInputApplicationCommandInteraction,
   env: MemoryCommandEnv,
   guildId: string,
@@ -33,7 +35,7 @@ export async function runMemoryCommand(
   const responseTarget = getResponseTarget(interaction);
 
   if (!hasDiscordPermission(interaction.member?.permissions, PermissionFlagsBits.ManageGuild)) {
-    await editOriginalInteractionResponse(
+    yield* editOriginalInteractionResponse(
       responseTarget,
       "You need Manage Server permission to use /memory.",
     );
@@ -46,11 +48,14 @@ export async function runMemoryCommand(
 
   if (subcommandGroup === "source") {
     const sourceCommand = getNestedSubcommandName(interaction);
-    const observer = await getGuildMemoryObserver(env, guildId);
+    const observer = yield* getGuildMemoryObserver(env, guildId);
 
     if (sourceCommand === "view") {
-      const sources = await observer.listSources(guildId);
-      await deliverMemorySourceView(responseTarget, sources);
+      const sources = yield* platform(async () => {
+        const response = await observer.listSources(guildId);
+        return response;
+      });
+      yield* deliverMemorySourceView(responseTarget, sources);
 
       return;
     }
@@ -66,10 +71,16 @@ export async function runMemoryCommand(
 
       const result =
         sourceCommand === "enable"
-          ? await observer.enableSource(input)
-          : await observer.disableSource(input);
+          ? yield* platform(async () => {
+              const response = await observer.enableSource(input);
+              return response;
+            })
+          : yield* platform(async () => {
+              const response = await observer.disableSource(input);
+              return response;
+            });
 
-      await editOriginalInteractionResponse(
+      yield* editOriginalInteractionResponse(
         responseTarget,
         formatMemorySourceMutationResult(result),
       );
@@ -83,25 +94,28 @@ export async function runMemoryCommand(
       const messageLimit =
         getNestedIntegerOption(interaction, "messages") ?? MEMORY_BACKFILL_DEFAULT_MESSAGE_LIMIT;
 
-      const result = await observer.startBackfill({
-        guildId,
-        ...describeMemoryChannel(channel.id, channel.name),
-        messageLimit,
+      const result = yield* platform(async () => {
+        const response = await observer.startBackfill({
+          guildId,
+          ...describeMemoryChannel(channel.id, channel.name),
+          messageLimit,
+        });
+        return response;
       });
 
-      await editOriginalInteractionResponse(responseTarget, formatMemoryBackfillResult(result));
+      yield* editOriginalInteractionResponse(responseTarget, formatMemoryBackfillResult(result));
 
       return;
     }
 
-    await editOriginalInteractionResponse(responseTarget, "Unknown memory source subcommand.");
+    yield* editOriginalInteractionResponse(responseTarget, "Unknown memory source subcommand.");
 
     return;
   }
 
   if (subcommand === "view") {
-    const result = await listGuildMemory(env.GuildMemory, guildId);
-    await deliverMemoryCommandResult(responseTarget, formatMemoryView(result));
+    const result = yield* listGuildMemory(env.GuildMemory, guildId);
+    yield* deliverMemoryCommandResult(responseTarget, formatMemoryView(result));
 
     return;
   }
@@ -110,32 +124,35 @@ export async function runMemoryCommand(
     const memoryId = getStringSubcommandOption(interaction, "id");
 
     if (!memoryId) {
-      await editOriginalInteractionResponse(responseTarget, "Missing memory ID.");
+      yield* editOriginalInteractionResponse(responseTarget, "Missing memory ID.");
 
       return;
     }
 
-    const result = await deleteGuildMemoryRecord(env.GuildMemory, guildId, memoryId);
+    const result = yield* deleteGuildMemoryRecord(env.GuildMemory, guildId, memoryId);
 
-    await deliverMemoryCommandResult(responseTarget, formatMemoryDeleteResult(result));
+    yield* deliverMemoryCommandResult(responseTarget, formatMemoryDeleteResult(result));
 
     return;
   }
 
   if (subcommand === "reset") {
-    const observer = await getGuildMemoryObserver(env, guildId);
-    await observer.resetObservationBoundary({
-      guildId,
-      boundarySnowflake: interaction.id,
+    const observer = yield* getGuildMemoryObserver(env, guildId);
+    yield* platform(async () => {
+      const response = await observer.resetObservationBoundary({
+        guildId,
+        boundarySnowflake: interaction.id,
+      });
+      return response;
     });
-    const result = await resetGuildMemory(env.GuildMemory, guildId);
-    await editOriginalInteractionResponse(responseTarget, formatMemoryResetResult(result));
+    const result = yield* resetGuildMemory(env.GuildMemory, guildId);
+    yield* editOriginalInteractionResponse(responseTarget, formatMemoryResetResult(result));
 
     return;
   }
 
-  await editOriginalInteractionResponse(responseTarget, "Unknown memory subcommand.");
-}
+  yield* editOriginalInteractionResponse(responseTarget, "Unknown memory subcommand.");
+});
 
 function getSubcommandName(interaction: APIChatInputApplicationCommandInteraction) {
   return getSubcommandOption(interaction)?.name ?? "";
@@ -219,9 +236,14 @@ function getNestedIntegerOption(
   return option.value;
 }
 
-async function getGuildMemoryObserver(env: Env, guildId: string) {
-  return getAgentByName(env.GuildMemoryObserver, getGuildMemoryObserverName(guildId));
-}
+const getGuildMemoryObserver = Effect.fn("getGuildMemoryObserver")(function* (
+  env: Env,
+  guildId: string,
+) {
+  return yield* platform(() =>
+    getAgentByName(env.GuildMemoryObserver, getGuildMemoryObserverName(guildId)),
+  );
+});
 
 function getResponseTarget(
   interaction: APIChatInputApplicationCommandInteraction,
@@ -233,14 +255,17 @@ function getResponseTarget(
   };
 }
 
-async function deliverMemoryCommandResult(target: DiscordWebhookResponseTarget, content: string) {
+const deliverMemoryCommandResult = Effect.fn("deliverMemoryCommandResult")(function* (
+  target: DiscordWebhookResponseTarget,
+  content: string,
+) {
   if (content.length <= 1900) {
-    await editOriginalInteractionResponse(target, content);
+    yield* editOriginalInteractionResponse(target, content);
 
     return;
   }
 
-  await editOriginalInteractionResponse(target, createMemoryAttachmentSummary(), [
+  yield* editOriginalInteractionResponse(target, createMemoryAttachmentSummary(), [
     {
       filename: "guild-memory.txt",
       mimeType: "text/plain;charset=utf-8",
@@ -248,21 +273,21 @@ async function deliverMemoryCommandResult(target: DiscordWebhookResponseTarget, 
       description: "Guild memory entries",
     } satisfies DiscordResponseAttachment,
   ]);
-}
+});
 
-async function deliverMemorySourceView(
+const deliverMemorySourceView = Effect.fn("deliverMemorySourceView")(function* (
   target: DiscordWebhookResponseTarget,
   sources: Array<GuildMemorySourceStatus>,
 ) {
   const embed = formatMemorySourceViewEmbed(sources);
 
   if ((embed.fields?.length ?? 0) <= 25 && getEmbedTextLength(embed) <= 6000) {
-    await editOriginalInteractionResponseWithEmbeds(target, [embed]);
+    yield* editOriginalInteractionResponseWithEmbeds(target, [embed]);
 
     return;
   }
 
-  await editOriginalInteractionResponse(
+  yield* editOriginalInteractionResponse(
     target,
     "There are too many memory sources to fit in one embed. The full source status is attached.",
     [
@@ -274,7 +299,7 @@ async function deliverMemorySourceView(
       } satisfies DiscordResponseAttachment,
     ],
   );
-}
+});
 
 function formatMemoryView(result: GuildMemoryCatalog) {
   const lines = [

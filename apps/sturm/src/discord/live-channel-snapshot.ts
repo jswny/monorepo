@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import type { APIMessage } from "discord-api-types/v10";
 import { getChannelMessages } from "./api";
 import type { DiscordApiEnv } from "./api";
@@ -19,38 +20,41 @@ export type LiveDiscordChannelSnapshot = {
   };
 };
 
-export async function createLiveDiscordChannelSnapshot(
-  env: DiscordLiveChannelSnapshotEnv,
-  request: DiscordChatRequest,
-): Promise<LiveDiscordChannelSnapshot | undefined> {
-  if (!request.channelId || !isDiscordSnowflake(request.channelId)) {
-    return undefined;
-  }
+export const createLiveDiscordChannelSnapshot = Effect.fn("createLiveDiscordChannelSnapshot")(
+  function* (
+    env: DiscordLiveChannelSnapshotEnv,
+    request: DiscordChatRequest,
+  ): Effect.fn.Return<LiveDiscordChannelSnapshot | undefined, Error> {
+    const { channelId } = request;
+    if (!channelId || !isDiscordSnowflake(channelId)) {
+      return undefined;
+    }
 
-  const messages = await getChannelMessages(env, request.channelId, {
-    limit: LIVE_CHANNEL_MESSAGE_LIMIT,
-    maxWaitMs: LIVE_CHANNEL_SNAPSHOT_MAX_WAIT_MS,
-  });
+    const messages = yield* getChannelMessages(env, channelId, {
+      limit: LIVE_CHANNEL_MESSAGE_LIMIT,
+      maxWaitMs: LIVE_CHANNEL_SNAPSHOT_MAX_WAIT_MS,
+    });
 
-  const memberDisplayNames = await resolveDiscordMessageAuthorDisplayNames(
-    env,
-    request.guildId,
-    messages,
-    LIVE_CHANNEL_SNAPSHOT_MAX_WAIT_MS,
-  );
+    const memberDisplayNames = yield* resolveDiscordMessageAuthorDisplayNames(
+      env,
+      request.guildId,
+      messages,
+      LIVE_CHANNEL_SNAPSHOT_MAX_WAIT_MS,
+    );
 
-  return {
-    messages,
-    formatContext: {
-      app: {
-        ...request.app,
-        applicationId: env.DISCORD_APPLICATION_ID?.trim() ?? request.app?.applicationId,
+    return {
+      messages,
+      formatContext: {
+        app: {
+          ...request.app,
+          applicationId: env.DISCORD_APPLICATION_ID?.trim() ?? request.app?.applicationId,
+        },
+        currentInteractionId: request.discordInteractionId,
+        memberDisplayNames,
       },
-      currentInteractionId: request.discordInteractionId,
-      memberDisplayNames,
-    },
-  };
-}
+    };
+  },
+);
 
 function isDiscordSnowflake(value: string) {
   return /^\d{8,}$/.test(value);

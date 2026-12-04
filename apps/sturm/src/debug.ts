@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { platform } from "./platform";
+import { Data, Effect, Schema } from "effect";
 import {
   discordAttachmentSchema,
   discordChannelContextSchema,
@@ -20,49 +21,47 @@ type DebugEnv = Env & {
   STURM_DEBUG_ENABLED?: string;
 };
 
-const debugLocation = z.object({
-  type: z.literal("guild_channel"),
-  guildId: z.string(),
-  channelId: z.string(),
+const debugLocation = Schema.Struct({
+  type: Schema.Literal("guild_channel"),
+  guildId: Schema.String,
+  channelId: Schema.String,
 });
-const debugLocationRequest = z.object({
+const debugLocationRequest = Schema.Struct({
   surface: debugLocation,
-  correlationId: z.string().optional(),
+  correlationId: Schema.optional(Schema.String),
 });
-const debugChatRequest = debugLocationRequest.extend({
+const debugChatRequest = Schema.Struct({
+  ...debugLocationRequest.fields,
   user: discordUserIdentitySchema,
-  text: z.string(),
-  channel: discordChannelContextSchema.partial().optional(),
-  attachments: z.array(discordAttachmentSchema).optional(),
-  permissions: z
-    .object({
-      user: z.string().optional(),
-      app: z.string().optional(),
-      appNames: z.array(z.string()).optional(),
-    })
-    .optional(),
+  text: Schema.String,
+  channel: Schema.optional(
+    Schema.Struct({ ...discordChannelContextSchema.fields, id: Schema.optional(Schema.String) }),
+  ),
+  attachments: Schema.optional(Schema.mutable(Schema.Array(discordAttachmentSchema))),
+  permissions: Schema.optional(
+    Schema.Struct({
+      user: Schema.optional(Schema.String),
+      app: Schema.optional(Schema.String),
+      appNames: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+    }),
+  ),
 });
-type DebugSurface = z.infer<typeof debugLocation>;
-type DebugChatPayload = z.infer<typeof debugChatRequest>;
-type DebugResetPayload = z.infer<typeof debugLocationRequest>;
+type DebugSurface = typeof debugLocation.Type;
+type DebugChatPayload = typeof debugChatRequest.Type;
+type DebugResetPayload = typeof debugLocationRequest.Type;
 type DebugStatusPayload = DebugResetPayload;
 
-class DebugRequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-    this.name = "DebugRequestError";
-  }
-}
+class DebugRequestError extends Data.TaggedError("DebugRequestError")<{
+  message: string;
+  status: number;
+}> {}
 
 const DEBUG_REQUEST_MAX_BYTES = 1024 * 1024;
 
-export async function handleDebugRequest(
+export const handleDebugRequest = Effect.fn("handleDebugRequest")(function* (
   request: Request,
   env: DebugEnv,
-): Promise<Response | null> {
+): Effect.fn.Return<Response | null, Error> {
   const url = new URL(request.url);
 
   if (!url.pathname.startsWith("/debug/")) {
@@ -77,33 +76,33 @@ export async function handleDebugRequest(
     return json({ error: "Method not allowed" }, { status: 405 });
   }
 
-  try {
-    if (url.pathname === "/debug/chat") {
-      return await replyToDebugChat(await readJson(request, debugChatRequest), env);
+  return yield* Effect.gen(function* () {
+    switch (url.pathname) {
+      case "/debug/chat":
+        return yield* replyToDebugChat(yield* readJson(request, debugChatRequest), env);
+      case "/debug/reset":
+        return yield* replyToDebugReset(yield* readJson(request, debugLocationRequest), env);
+      case "/debug/status":
+        return yield* replyToDebugStatus(yield* readJson(request, debugLocationRequest), env);
+      default:
+        return json({ error: "Unknown debug endpoint" }, { status: 404 });
     }
-
-    if (url.pathname === "/debug/reset") {
-      return await replyToDebugReset(await readJson(request, debugLocationRequest), env);
-    }
-
-    if (url.pathname === "/debug/status") {
-      return await replyToDebugStatus(await readJson(request, debugLocationRequest), env);
-    }
-  } catch (error) {
-    if (error instanceof DebugRequestError) {
-      return json({ error: error.message }, { status: error.status });
-    }
-    throw error;
-  }
-
-  return json({ error: "Unknown debug endpoint" }, { status: 404 });
-}
+  }).pipe(
+    Effect.catchIf(
+      (error) => error instanceof DebugRequestError,
+      (error) => Effect.succeed(json({ error: error.message }, { status: error.status })),
+    ),
+  );
+});
 
 function isDebugEnabled(env: DebugEnv) {
   return env.STURM_DEBUG_ENABLED?.trim().toLowerCase() === "true";
 }
 
-async function replyToDebugChat(payload: DebugChatPayload, env: DebugEnv) {
+const replyToDebugChat = Effect.fn("replyToDebugChat")(function* (
+  payload: DebugChatPayload,
+  env: DebugEnv,
+) {
   const error = validateDebugChatPayload(payload);
 
   if (error) {
@@ -112,22 +111,24 @@ async function replyToDebugChat(payload: DebugChatPayload, env: DebugEnv) {
 
   const conversationName = getDiscordGuildChannelConversationName(payload.surface);
 
-  const agent = await getAgentByName(env.ChatAgent, conversationName);
+  const agent = yield* platform(() => getAgentByName(env.ChatAgent, conversationName));
   const correlationId = getPayloadCorrelationId(payload) ?? crypto.randomUUID();
 
-  const response = await agent.runDebugQueuedDiscordChat({
-    correlationId,
-    text: payload.text.trim(),
-    guildId: payload.surface.guildId,
-    channelId: payload.surface.channelId,
-    channel: createDebugChannelContext(payload),
-    attachments: payload.attachments,
-    app: createDebugAppContext(env),
-    appPermissions: createDebugAppPermissions(payload),
-    userId: payload.user.id,
-    user: payload.user,
-    userPermissions: payload.permissions?.user,
-  });
+  const response = yield* platform(() =>
+    agent.runDebugQueuedDiscordChat({
+      correlationId,
+      text: payload.text.trim(),
+      guildId: payload.surface.guildId,
+      channelId: payload.surface.channelId,
+      channel: createDebugChannelContext(payload),
+      attachments: payload.attachments,
+      app: createDebugAppContext(env),
+      appPermissions: createDebugAppPermissions(payload),
+      userId: payload.user.id,
+      user: payload.user,
+      userPermissions: payload.permissions?.user,
+    }),
+  );
 
   return json({
     ok: true,
@@ -145,9 +146,12 @@ async function replyToDebugChat(payload: DebugChatPayload, env: DebugEnv) {
       dataUrl: `data:${attachment.mimeType};base64,${attachment.base64}`,
     })),
   });
-}
+});
 
-async function replyToDebugReset(payload: DebugResetPayload, env: DebugEnv) {
+const replyToDebugReset = Effect.fn("replyToDebugReset")(function* (
+  payload: DebugResetPayload,
+  env: DebugEnv,
+) {
   const error = validateDebugSurface(payload.surface);
 
   if (error) {
@@ -156,14 +160,16 @@ async function replyToDebugReset(payload: DebugResetPayload, env: DebugEnv) {
 
   const conversationName = getDiscordGuildChannelConversationName(payload.surface);
 
-  const agent = await getAgentByName(env.ChatAgent, conversationName);
+  const agent = yield* platform(() => getAgentByName(env.ChatAgent, conversationName));
   const correlationId = getPayloadCorrelationId(payload) ?? crypto.randomUUID();
 
-  const response = await agent.runDebugQueuedDiscordReset({
-    correlationId,
-    guildId: payload.surface.guildId,
-    channelId: payload.surface.channelId,
-  });
+  const response = yield* platform(() =>
+    agent.runDebugQueuedDiscordReset({
+      correlationId,
+      guildId: payload.surface.guildId,
+      channelId: payload.surface.channelId,
+    }),
+  );
 
   return json({
     ok: true,
@@ -172,9 +178,12 @@ async function replyToDebugReset(payload: DebugResetPayload, env: DebugEnv) {
     queued: true,
     response: response.content,
   });
-}
+});
 
-async function replyToDebugStatus(payload: DebugStatusPayload, env: DebugEnv) {
+const replyToDebugStatus = Effect.fn("replyToDebugStatus")(function* (
+  payload: DebugStatusPayload,
+  env: DebugEnv,
+) {
   const error = validateDebugStatusPayload(payload);
 
   if (error) {
@@ -183,14 +192,14 @@ async function replyToDebugStatus(payload: DebugStatusPayload, env: DebugEnv) {
 
   const conversationName = getDiscordGuildChannelConversationName(payload.surface);
 
-  const agent = await getAgentByName(env.ChatAgent, conversationName);
+  const agent = yield* platform(() => getAgentByName(env.ChatAgent, conversationName));
   const correlationId = getPayloadCorrelationId(payload);
 
   if (!correlationId) {
     return json({ error: "Missing correlationId." }, { status: 400 });
   }
 
-  const status = await agent.getDebugDiscordStatus(correlationId);
+  const status = yield* platform(() => agent.getDebugDiscordStatus(correlationId));
 
   return json({
     ok: true,
@@ -198,39 +207,32 @@ async function replyToDebugStatus(payload: DebugStatusPayload, env: DebugEnv) {
     correlationId,
     ...status,
   });
-}
+});
 
-async function readJson<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
-  let body: string;
-
-  try {
-    body = await readRequestTextWithLimit(request, DEBUG_REQUEST_MAX_BYTES);
-  } catch (error) {
-    if (error instanceof BodyTooLargeError) {
-      logWarn("Debug request body was too large", {
-        maxBytes: error.maxBytes,
-      });
-      throw new DebugRequestError("Request body too large", 413);
-    }
-
-    throw error;
-  }
-
-  let value: unknown;
-  try {
-    value = JSON.parse(body);
-  } catch (error) {
-    logWarn("Debug request JSON parse failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    throw new DebugRequestError("Invalid JSON", 400);
-  }
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    throw new DebugRequestError("Invalid debug request body.", 400);
-  }
-  return parsed.data;
-}
+const readJson = Effect.fn("readDebugRequest")(function* <
+  S extends Schema.ConstraintDecoder<unknown>,
+>(request: Request, schema: S) {
+  const body = yield* readRequestTextWithLimit(request, DEBUG_REQUEST_MAX_BYTES).pipe(
+    Effect.mapError((error) => {
+      if (error instanceof BodyTooLargeError) {
+        logWarn("Debug request body was too large", { maxBytes: error.maxBytes });
+        return new DebugRequestError({ message: "Request body too large", status: 413 });
+      }
+      return error;
+    }),
+  );
+  const value = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(body).pipe(
+    Effect.mapError((error) => {
+      logWarn("Debug request JSON parse failed", { error: error.message });
+      return new DebugRequestError({ message: "Invalid JSON", status: 400 });
+    }),
+  );
+  return yield* Schema.decodeUnknownEffect(schema)(value).pipe(
+    Effect.mapError(
+      () => new DebugRequestError({ message: "Invalid debug request body.", status: 400 }),
+    ),
+  );
+});
 
 function validateDebugChatPayload(payload: DebugChatPayload) {
   if (!payload || typeof payload !== "object") {

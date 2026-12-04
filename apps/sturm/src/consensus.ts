@@ -1,44 +1,42 @@
-import { z } from "zod";
-import { readResponseTextWithLimit } from "./http";
-import { logError, logInfo, logWarn } from "./logging";
+import { Clock, Effect, Result, Schema } from "effect";
+import { logInfo, logWarn } from "./logging";
+import { requestProviderJson } from "./provider-http";
 
 export const CONSENSUS_QUERY_MAX_LENGTH = 500;
 export const CONSENSUS_RESULT_COUNT = 5;
 
 export type ConsensusEnv = Partial<Pick<Env, "CONSENSUS_API_KEY">>;
 
-const paperSchema = z.object({
-  title: z.string(),
-  url: z.url(),
-  author: z.string().optional(),
-  year: z.number().int().optional(),
-  journal: z.string().optional(),
-  takeaway: z.string().optional(),
-  abstract: z.string().optional(),
-});
+export type ConsensusSearchResponse = {
+  ok: boolean;
+  query: string;
+  retrieved_at_utc: string;
+  results: Array<{
+    title: string;
+    url: string;
+    author?: string;
+    year?: number;
+    journal?: string;
+    takeaway?: string;
+    abstract?: string;
+  }>;
+  notices?: Array<string>;
+  retryAfterSeconds?: number;
+  error?: string;
+};
 
-export const consensusSearchResponseSchema = z.object({
-  ok: z.boolean(),
-  query: z.string(),
-  retrieved_at_utc: z.string(),
-  results: z.array(paperSchema),
-  notices: z.array(z.string()).optional(),
-  retryAfterSeconds: z.number().optional(),
-  error: z.string().optional(),
-});
-
-export type ConsensusSearchResponse = z.infer<typeof consensusSearchResponseSchema>;
-
-const providerResponseSchema = z.object({
-  results: z.array(
-    z.object({
-      title: z.string(),
-      url: z.url(),
-      authors: z.array(z.string()).nullish(),
-      publish_year: z.number().int().nullish(),
-      journal_name: z.string().nullish(),
-      takeaway: z.string().nullish(),
-      abstract: z.string().nullish(),
+const providerResponseSchema = Schema.Struct({
+  results: Schema.Array(
+    Schema.Struct({
+      title: Schema.String,
+      url: Schema.String.check(
+        Schema.makeFilter((value) => URL.canParse(value) || "Expected a valid URL"),
+      ),
+      authors: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+      publish_year: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      journal_name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      takeaway: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      abstract: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ),
 });
@@ -48,11 +46,12 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 const EVIDENCE_MAX_CHARACTERS = 40_000;
 
-export async function searchConsensus(
+export const searchConsensus = Effect.fn("searchConsensus")(function* (
   env: ConsensusEnv,
   query: string,
-): Promise<ConsensusSearchResponse> {
-  const retrieved_at_utc = new Date().toISOString();
+): Effect.fn.Return<ConsensusSearchResponse> {
+  const now = yield* Clock.currentTimeMillis;
+  const retrieved_at_utc = new Date(now).toISOString();
 
   const failure = (error: string): ConsensusSearchResponse => ({
     ok: false,
@@ -75,95 +74,84 @@ export async function searchConsensus(
   url.searchParams.set("exclude_preprints", "true");
   url.searchParams.set("include_full_text_chunks", "false");
 
-  try {
-    const response = await fetch(url, {
-      headers: { Accept: "application/json", "x-api-key": apiKey },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+  const result = yield* Effect.result(
+    requestProviderJson(
+      url,
+      { headers: { Accept: "application/json", "x-api-key": apiKey } },
+      providerResponseSchema,
+      { timeoutMs: REQUEST_TIMEOUT_MS, maxBytes: RESPONSE_MAX_BYTES },
+    ),
+  );
 
-    if (!response.ok) {
-      logWarn("Consensus search returned an error", {
-        provider: "consensus",
-        endpoint: "search",
-        status: response.status,
-      });
-      await response.body?.cancel();
-
-      return {
-        ...failure(describeSearchError(response.status)),
-        retryAfterSeconds: parseRetryAfter(response.headers.get("retry-after")),
-      };
-    }
-
-    const payload = providerResponseSchema.safeParse(
-      JSON.parse(await readResponseTextWithLimit(response, RESPONSE_MAX_BYTES)),
-    );
-
-    if (!payload.success) {
-      logWarn("Consensus search returned an unexpected response", {
-        provider: "consensus",
-        endpoint: "search",
-      });
-
-      return failure("Consensus search returned an unexpected response.");
-    }
-
-    let remainingCharacters = EVIDENCE_MAX_CHARACTERS;
-    let evidenceTruncated = false;
-
-    const boundEvidence = (text: string | null | undefined) => {
-      if (!text) {
-        return undefined;
-      }
-
-      const excerpt = text.slice(0, remainingCharacters);
-      remainingCharacters -= excerpt.length;
-
-      if (excerpt.length < text.length) {
-        evidenceTruncated = true;
-      }
-
-      return excerpt || undefined;
-    };
-
-    const results = payload.data.results.slice(0, CONSENSUS_RESULT_COUNT).map((paper) => ({
-      title: paper.title,
-      url: paper.url,
-      author: paper.authors?.[0],
-      year: paper.publish_year ?? undefined,
-      journal: paper.journal_name ?? undefined,
-      takeaway: boundEvidence(paper.takeaway),
-      abstract: boundEvidence(paper.abstract),
-    }));
-
-    logInfo("Consensus search completed", {
+  if (Result.isFailure(result)) {
+    const error = result.failure;
+    logWarn("Consensus search failed", {
       provider: "consensus",
       endpoint: "search",
-      resultCount: results.length,
+      errorType: error._tag,
+      status: error._tag === "ProviderStatusError" ? error.status : undefined,
     });
-
-    return {
-      ok: true,
-      query,
-      retrieved_at_utc,
-      results,
-      notices: evidenceTruncated
-        ? [
-            "Paper evidence was truncated to fit the response budget. Narrow the query for more detail.",
-          ]
-        : undefined,
-    };
-  } catch (error) {
-    // Fetch errors can include the query URL; keep private research queries out of logs.
-    logError("Consensus search request failed", undefined, {
-      provider: "consensus",
-      endpoint: "search",
-      errorType: error instanceof Error ? error.name : "UnknownError",
-    });
-
-    return failure("Consensus search could not complete. Try again later.");
+    switch (error._tag) {
+      case "ProviderStatusError":
+        return {
+          ...failure(describeSearchError(error.status)),
+          retryAfterSeconds: parseRetryAfter(error.retryAfter, now),
+        };
+      case "ProviderResponseError":
+        return failure("Consensus search returned an unexpected response.");
+      case "TimeoutError":
+        return failure("Consensus search timed out.");
+      case "ProviderTransportError":
+        return failure("Consensus search could not complete. Try again later.");
+    }
   }
-}
+
+  let remainingCharacters = EVIDENCE_MAX_CHARACTERS;
+  let evidenceTruncated = false;
+
+  const boundEvidence = (text: string | null | undefined) => {
+    if (!text) {
+      return undefined;
+    }
+
+    const excerpt = text.slice(0, remainingCharacters);
+    remainingCharacters -= excerpt.length;
+
+    if (excerpt.length < text.length) {
+      evidenceTruncated = true;
+    }
+
+    return excerpt || undefined;
+  };
+
+  const results = result.success.results.slice(0, CONSENSUS_RESULT_COUNT).map((paper) => ({
+    title: paper.title,
+    url: paper.url,
+    author: paper.authors?.[0],
+    year: paper.publish_year ?? undefined,
+    journal: paper.journal_name ?? undefined,
+    takeaway: boundEvidence(paper.takeaway),
+    abstract: boundEvidence(paper.abstract),
+  }));
+
+  logInfo("Consensus search completed", {
+    provider: "consensus",
+    endpoint: "search",
+    resultCount: results.length,
+  });
+
+  return {
+    ok: true,
+    query,
+    retrieved_at_utc,
+    results,
+    notices: evidenceTruncated
+      ? [
+          "Paper evidence was truncated to fit the response budget. Narrow the query for more detail.",
+        ]
+      : undefined,
+  };
+});
 
 function describeSearchError(status: number) {
   switch (status) {
@@ -180,7 +168,7 @@ function describeSearchError(status: number) {
   }
 }
 
-function parseRetryAfter(value: string | null) {
+function parseRetryAfter(value: string | null, now: number) {
   if (!value) {
     return undefined;
   }
@@ -191,7 +179,5 @@ function parseRetryAfter(value: string | null) {
   }
   const timestamp = Date.parse(value);
 
-  return Number.isNaN(timestamp)
-    ? undefined
-    : Math.max(0, Math.ceil((timestamp - Date.now()) / 1000));
+  return Number.isNaN(timestamp) ? undefined : Math.max(0, Math.ceil((timestamp - now) / 1000));
 }

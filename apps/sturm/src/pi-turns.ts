@@ -1,3 +1,5 @@
+import { Cause, Data, Effect, Result, Schema } from "effect";
+import { platform } from "./platform";
 import type { Workspace } from "@cloudflare/computer";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
@@ -31,7 +33,6 @@ import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { Browser } from "agents/browser";
 import { browserTool } from "agents/browser/pi";
 import { PiHarness } from "agents/harness/pi";
-import { z } from "zod";
 import type { ChannelContextStore } from "./channel-context";
 import { createChannelContextReflectionTask } from "./channel-context-reflection";
 import type {
@@ -73,9 +74,13 @@ const STURM_MAX_STEPS = 10;
 const TURN_ENTRY = "sturm.discord";
 const HISTORY_ENTRY = "sturm.history";
 const MAX_VISUAL_TOOL_BYTES = 1024 * 1024;
-const toolArtifactDetails = z.object({ artifact: storedArtifactSchema });
-const failedToolDetails = z.object({ operationFailed: z.literal(true) });
-const turnEntryData = z.object({ correlationId: z.string() });
+class DiscordToolUnavailable extends Data.TaggedError("DiscordToolUnavailable")<{
+  message: string;
+}> {}
+
+const toolArtifactDetails = Schema.Struct({ artifact: storedArtifactSchema });
+const failedToolDetails = Schema.Struct({ operationFailed: Schema.Literal(true) });
+const turnEntryData = Schema.Struct({ correlationId: Schema.String });
 const channelContextReflectionReceipt = defineBackgroundTaskReceipt(
   "sturm.channel-context-reflection-receipt",
 );
@@ -116,19 +121,21 @@ type PiTurnHost = {
   files: ArtifactFiles;
   browser: Browser;
   definitions: () => DiscordTools;
-  prepare: (correlationId: string) => Promise<TurnContext | undefined>;
-  loadArtifactSummaryRequest: (correlationId: string) => Promise<DiscordChatRequest | undefined>;
-  progress: (correlationId: string) => Promise<DiscordProgressReporter | undefined>;
+  prepare: (correlationId: string) => Effect.Effect<TurnContext | undefined, Error>;
+  loadArtifactSummaryRequest: (
+    correlationId: string,
+  ) => Effect.Effect<DiscordChatRequest | undefined, Error>;
+  progress: (correlationId: string) => Effect.Effect<DiscordProgressReporter | undefined, Error>;
   affinity: () => string | undefined;
-  deliver: (correlationId: string) => Promise<void>;
-  scheduleArtifactCleanup: () => Promise<void>;
+  deliver: (correlationId: string) => Effect.Effect<void, Error>;
+  scheduleArtifactCleanup: () => Effect.Effect<void, Error>;
   channelContext: ChannelContextStore;
   guildMemoryReflection: (
     ai: ReturnType<typeof createSturmPiAI>,
   ) => Parameters<typeof createGuildMemoryReflectionTask>[0];
   loadChannelContextReflectionSnapshot: (
     correlationId: string,
-  ) => Promise<ChannelContextReflectionSnapshot | undefined>;
+  ) => Effect.Effect<ChannelContextReflectionSnapshot | undefined, Error>;
 };
 
 export class PiTurns {
@@ -136,7 +143,7 @@ export class PiTurns {
   private readonly channelContextReflection: ReturnType<typeof createChannelContextReflectionTask>;
   private readonly guildMemoryReflection: ReturnType<typeof createGuildMemoryReflectionTask>;
   private storage?: SqliteStorage;
-  private prepared?: { id: string; turn: Promise<TurnContext | undefined> };
+  private prepared?: { id: string; turn: Effect.Effect<TurnContext | undefined, Error> };
 
   constructor(private readonly host: PiTurnHost) {
     const ai = createSturmPiAI(host.env);
@@ -193,20 +200,38 @@ export class PiTurns {
           abort: (_task, runtime, context) =>
             runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
           phases: {
-            deliver: async (task, runtime, context) => {
+            deliver: (task, runtime, context) => {
               const { id } = task.input;
-              await Promise.all([
-                host.deliver(id),
-                host.browser.close().catch((error: unknown) => {
-                  logWarn("Discord turn browser cleanup failed", {
-                    correlationId: id,
-                    error: getErrorMessage(error),
-                  });
-                }),
-              ]);
-              await runtime.commit(
-                () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-                context,
+              return Effect.runPromise(
+                Effect.all(
+                  [
+                    host.deliver(id),
+                    platform(() => host.browser.close()).pipe(
+                      Effect.catch((error) =>
+                        Effect.sync(() => {
+                          logWarn("Discord turn browser cleanup failed", {
+                            correlationId: id,
+                            error: getErrorMessage(error),
+                          });
+                        }),
+                      ),
+                    ),
+                  ],
+                  { concurrency: "unbounded" },
+                ).pipe(
+                  Effect.andThen(
+                    platform(() =>
+                      runtime.commit(
+                        () => ({
+                          status: "terminal",
+                          outcome: { status: "completed", result: null },
+                        }),
+                        context,
+                      ),
+                    ),
+                  ),
+                ),
+                { signal: runtime.signal },
               );
             },
           },
@@ -233,82 +258,125 @@ export class PiTurns {
           ],
           hooks: [
             hook(CompactionTask, {
-              beforeCompact: async () => {
-                await host.scheduleArtifactCleanup().catch((error: unknown) => {
-                  logWarn("Could not schedule compacted artifact cleanup", {
-                    error: getErrorMessage(error),
-                  });
-                });
-              },
+              beforeCompact: () =>
+                Effect.runPromise(
+                  host.scheduleArtifactCleanup().pipe(
+                    Effect.catch((error) =>
+                      Effect.sync(() => {
+                        logWarn("Could not schedule compacted artifact cleanup", {
+                          error: getErrorMessage(error),
+                        });
+                      }),
+                    ),
+                    Effect.as(undefined),
+                  ),
+                ),
             }),
             hook(ToolTask, {
               beforeTool: (call, api, context) =>
-                this.reportToolProgress(call, api, context, "started"),
-              afterTool: async (call, result, api, context) => {
-                const replacement = await this.retainBrowserScreenshot(call, result, api, context);
-                const outcome = replacement ?? result;
-                const failed =
-                  outcome.isError || failedToolDetails.safeParse(outcome.details).success;
-                await this.reportToolProgress(call, api, context, failed ? "failed" : "finished");
-                return replacement;
-              },
+                Effect.runPromise(this.reportToolProgress(call, api, context, "started"), {
+                  signal: context.abortSignal,
+                }),
+              afterTool: (call, result, api, context) =>
+                Effect.runPromise(
+                  Effect.gen({ self: this }, function* () {
+                    const replacement = yield* this.retainBrowserScreenshot(
+                      call,
+                      result,
+                      api,
+                      context,
+                    );
+                    const outcome = replacement ?? result;
+                    const failed = outcome.isError || Schema.is(failedToolDetails)(outcome.details);
+                    yield* this.reportToolProgress(
+                      call,
+                      api,
+                      context,
+                      failed ? "failed" : "finished",
+                    );
+                    return replacement;
+                  }),
+                  { signal: context.abortSignal },
+                ),
             }),
             hook(GenerationTask, {
-              beforeRequest: async ({ messages }, api, context) => {
-                const live = await api.snapshot(LiveDoc, api.conversationId, context);
-                const { first, turns } = live?.run ?? {};
-                const id =
-                  first === undefined
-                    ? undefined
-                    : readCorrelation(await api.entry(first, context));
-                if (!id || turns === undefined) {
-                  throw new Error("Sturm turn is missing its Discord delivery identity.");
-                }
-                const turn = await this.prepare(id);
-                if (!turn) {
-                  throw new Error("Sturm turn is missing its Discord delivery context.");
-                }
-                if (turns === 0 && needsDiscordArtifactSummary(turn.request)) {
-                  try {
-                    await this.enqueueBackgroundTask(artifactSummaryReceipt, artifactSummary, {
-                      correlationId: id,
-                    });
-                  } catch (error) {
-                    logWarn("Discord image summary could not be queued", {
-                      correlationId: id,
-                      error: getErrorMessage(error),
-                    });
-                  }
-                }
-                request = turn.request;
-                turn.progress?.report({
-                  type: "phase",
-                  phase:
-                    turns >= STURM_MAX_STEPS - 1
-                      ? "final_response"
-                      : turns === 0
-                        ? "initial_request"
-                        : "tool_results",
-                });
-                return { messages: await this.modelMessages(messages, turn) };
-              },
-              beforeProviderRequest: async ({ model, payload }, api, context) => {
-                if (model.api !== "openai-responses") {
-                  return;
-                }
-                const request = z.record(z.string(), z.unknown()).safeParse(payload);
-                if (!request.success) {
-                  return;
-                }
-                const live = await api.snapshot(LiveDoc, api.conversationId, context);
-                const next = { ...request.data, text: { verbosity: "low" } };
-                return {
-                  payload:
-                    (live?.run?.turns ?? 0) >= STURM_MAX_STEPS - 1
-                      ? { ...next, tools: [], tool_choice: "none" }
-                      : next,
-                };
-              },
+              beforeRequest: ({ messages }, api, context) =>
+                Effect.runPromise(
+                  Effect.gen({ self: this }, function* () {
+                    const live = yield* platform(() =>
+                      api.snapshot(LiveDoc, api.conversationId, context),
+                    );
+                    const { first, turns } = live?.run ?? {};
+                    const id =
+                      first === undefined
+                        ? undefined
+                        : readCorrelation(yield* platform(() => api.entry(first, context)));
+                    if (!id || turns === undefined) {
+                      return yield* new DiscordToolUnavailable({
+                        message: "Sturm turn is missing its Discord delivery identity.",
+                      });
+                    }
+                    const turn = yield* this.prepare(id);
+                    if (!turn) {
+                      return yield* new DiscordToolUnavailable({
+                        message: "Sturm turn is missing its Discord delivery context.",
+                      });
+                    }
+                    if (turns === 0 && needsDiscordArtifactSummary(turn.request)) {
+                      yield* this.enqueueBackgroundTask(artifactSummaryReceipt, artifactSummary, {
+                        correlationId: id,
+                      }).pipe(
+                        Effect.catch((error) =>
+                          Effect.sync(() => {
+                            logWarn("Discord image summary could not be queued", {
+                              correlationId: id,
+                              error: getErrorMessage(error),
+                            });
+                          }),
+                        ),
+                      );
+                    }
+                    request = turn.request;
+                    yield* (
+                      turn.progress?.report({
+                        type: "phase",
+                        phase:
+                          turns >= STURM_MAX_STEPS - 1
+                            ? "final_response"
+                            : turns === 0
+                              ? "initial_request"
+                              : "tool_results",
+                      }) ?? Effect.void
+                    );
+                    return { messages: yield* this.modelMessages(messages, turn) };
+                  }),
+                  { signal: context.abortSignal },
+                ),
+              beforeProviderRequest: ({ model, payload }, api, context) =>
+                Effect.runPromise(
+                  Effect.gen(function* () {
+                    if (model.api !== "openai-responses") {
+                      return;
+                    }
+                    const request = Schema.decodeUnknownResult(
+                      Schema.Record(Schema.String, Schema.Unknown),
+                    )(payload);
+                    if (Result.isFailure(request)) {
+                      return;
+                    }
+                    const live = yield* platform(() =>
+                      api.snapshot(LiveDoc, api.conversationId, context),
+                    );
+                    const next = { ...request.success, text: { verbosity: "low" } };
+                    return {
+                      payload:
+                        (live?.run?.turns ?? 0) >= STURM_MAX_STEPS - 1
+                          ? { ...next, tools: [], tool_choice: "none" }
+                          : next,
+                    };
+                  }),
+                  { signal: context.abortSignal },
+                ),
               afterResponse: (message) => {
                 message.content = message.content.map((part) =>
                   part.type === "text"
@@ -316,12 +384,16 @@ export class PiTurns {
                     : part,
                 );
               },
-              afterRun: async ({ first }, api, context) => {
-                const id = readCorrelation(await api.entry(first, context));
-                if (id) {
-                  return { tasks: [hookTask(deliver, { id })] };
-                }
-              },
+              afterRun: ({ first }, api, context) =>
+                Effect.runPromise(
+                  platform(() => api.entry(first, context)).pipe(
+                    Effect.map((entry) => {
+                      const id = readCorrelation(entry);
+                      return id ? { tasks: [hookTask(deliver, { id })] } : undefined;
+                    }),
+                  ),
+                  { signal: context.abortSignal },
+                ),
             }),
           ],
         });
@@ -374,35 +446,52 @@ export class PiTurns {
     return this.inspectReflection(guildMemoryReflectionReceipt, correlationId);
   }
 
-  private async enqueueBackgroundTask<
+  private enqueueBackgroundTask = Effect.fn("enqueueBackgroundTask")(function* <
     I extends { correlationId: string },
     S extends { phase: string },
     H extends object,
   >(
+    this: PiTurns,
     receiptToken: ReturnType<typeof defineBackgroundTaskReceipt>,
     task: Task<I, S, null, H>,
     input: I,
   ) {
-    const pi = await this.harness.pi();
-    await pi.commit(async (tx) => {
-      const receipt = await tx.doc(receiptToken, input.correlationId, null);
-      if (receipt.taskId === null) {
-        receipt.taskId = await tx.createTask(task, input, {
-          conversationId: ROOT_CONVERSATION_ID,
-          ownership: { kind: "conversation" },
-          background: true,
-        });
-      }
-    }, BG);
-  }
+    const pi = yield* platform(() => this.harness.pi());
+    const run = Effect.runPromiseWith(yield* Effect.context<never>());
+    yield* platform((signal) =>
+      pi.commit(
+        (tx) =>
+          run(
+            Effect.gen(function* () {
+              const receipt = yield* platform(() =>
+                tx.doc(receiptToken, input.correlationId, null),
+              );
+              if (receipt.taskId === null) {
+                receipt.taskId = yield* platform(() =>
+                  tx.createTask(task, input, {
+                    conversationId: ROOT_CONVERSATION_ID,
+                    ownership: { kind: "conversation" },
+                    background: true,
+                  }),
+                );
+              }
+            }),
+            { signal },
+          ),
+        BG,
+      ),
+    );
+  });
 
-  private async inspectReflection(
+  private inspectReflection = Effect.fn("inspectReflection")(function* (
+    this: PiTurns,
     receiptToken: ReturnType<typeof defineBackgroundTaskReceipt>,
     correlationId: string,
   ) {
-    const pi = await this.harness.pi();
-    const receipt = await pi.snapshot(receiptToken, correlationId, BG);
-    const task = receipt?.taskId ? await pi.getTask(receipt.taskId, BG) : undefined;
+    const pi = yield* platform(() => this.harness.pi());
+    const receipt = yield* platform(() => pi.snapshot(receiptToken, correlationId, BG));
+    const receiptTaskId = receipt?.taskId;
+    const task = receiptTaskId ? yield* platform(() => pi.getTask(receiptTaskId, BG)) : undefined;
     if (!task) {
       return null;
     }
@@ -416,22 +505,29 @@ export class PiTurns {
       startedAt: task.startedAt === undefined ? undefined : new Date(task.startedAt).toISOString(),
       settledAt: task.endedAt === undefined ? undefined : new Date(task.endedAt).toISOString(),
     };
-  }
+  });
 
-  async submit(request: DiscordChatRequest) {
-    return this.harness.submit(discordUserText(request), {
-      operationId: request.correlationId,
-      whenBusy: "followUp",
-      entry: {
-        kind: TURN_ENTRY,
-        data: { correlationId: request.correlationId },
-      },
-    });
-  }
+  submit = Effect.fn("submit")(function* (this: PiTurns, request: DiscordChatRequest) {
+    return yield* platform(() =>
+      this.harness.submit(discordUserText(request), {
+        operationId: request.correlationId,
+        whenBusy: "followUp",
+        entry: {
+          kind: TURN_ENTRY,
+          data: { correlationId: request.correlationId },
+        },
+      }),
+    );
+  });
 
-  async inspect(id: string): Promise<SturmSubmission | null> {
-    await this.harness.pi();
-    const record = await this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG);
+  inspect = Effect.fn("inspect")(function* (
+    this: PiTurns,
+    id: string,
+  ): Effect.fn.Return<SturmSubmission | null, Error> {
+    yield* platform(() => this.harness.pi());
+    const record = yield* platform(async () =>
+      this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG),
+    );
     if (!record) {
       return null;
     }
@@ -447,35 +543,39 @@ export class PiTurns {
       status: status[record.status],
       error: record.reason,
     };
-  }
+  });
 
-  async waitForAnswer(
+  waitForAnswer = Effect.fn("waitForAnswer")(function* (
+    this: PiTurns,
     id: string,
-    signal?: AbortSignal,
-  ): Promise<DiscordAnswer | { error: string }> {
-    const result = await this.harness.wait(id, { signal });
-    const record = await this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG);
+  ): Effect.fn.Return<DiscordAnswer | { error: string }, Error> {
+    const result = yield* platform((signal) => this.harness.wait(id, { signal }));
+    const record = yield* platform(async () =>
+      this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, id, BG),
+    );
     if (result.status !== "done" && result.reason !== "turn_limit") {
       return { error: result.reason ?? "Pi turn ended without an answer." };
     }
     const text = stripModelThinkingTraces(result.text ?? "");
     const live = text
       ? undefined
-      : await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BG);
+      : yield* platform(() => this.harness.pi()).pipe(
+          Effect.flatMap((pi) => platform(() => pi.snapshot(LiveDoc, ROOT_CONVERSATION_ID, BG))),
+        );
     const reachedWorkLimit =
       result.reason === "turn_limit" ||
       (live?.run?.first === record?.entry && (live?.run?.turns ?? 0) >= STURM_MAX_STEPS - 1);
     return { text: reachedWorkLimit ? "" : text.trim(), reachedWorkLimit };
-  }
+  });
 
-  async history() {
-    return this.harness.messages();
-  }
+  history = Effect.fn("history")(function* (this: PiTurns) {
+    return yield* platform(() => this.harness.messages());
+  });
 
-  async compactedArtifactContext() {
-    const pi = await this.harness.pi();
-    const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BG);
-    const view = await conversation?.context(BG);
+  compactedArtifactContext = Effect.fn("compactedArtifactContext")(function* (this: PiTurns) {
+    const pi = yield* platform(() => this.harness.pi());
+    const conversation = yield* platform(() => pi.conversation(ROOT_CONVERSATION_ID, BG));
+    const view = conversation ? yield* platform(() => conversation.context(BG)) : undefined;
     if (!view?.head || !CompactionEntry.is(view.head)) {
       return undefined;
     }
@@ -491,93 +591,112 @@ export class PiTurns {
       }
     }
     return { head: view.head.id, artifactIds };
-  }
+  });
 
-  async hasActiveTurnOrCompaction() {
-    const live = await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BG);
+  hasActiveTurnOrCompaction = Effect.fn("hasActiveTurnOrCompaction")(function* (this: PiTurns) {
+    const live = yield* platform(() => this.harness.pi()).pipe(
+      Effect.flatMap((pi) => platform(() => pi.snapshot(LiveDoc, ROOT_CONVERSATION_ID, BG))),
+    );
     return Boolean(live?.run || live?.compactions?.length);
-  }
+  });
 
-  async updateAssistantHistory(correlationId: string, text: string) {
-    const pi = await this.harness.pi();
-    const submission = await this.storage?.submissionByRequest(
-      ROOT_CONVERSATION_ID,
-      correlationId,
-      BG,
+  updateAssistantHistory = Effect.fn("updateAssistantHistory")(function* (
+    this: PiTurns,
+    correlationId: string,
+    text: string,
+  ) {
+    const pi = yield* platform(() => this.harness.pi());
+    const submission = yield* platform(async () =>
+      this.storage?.submissionByRequest(ROOT_CONVERSATION_ID, correlationId, BG),
     );
     const answerId = submission?.answer;
     if (answerId === undefined) {
       return;
     }
-    const entry = (await this.storage?.entry(ROOT_CONVERSATION_ID, answerId, BG))?.entry;
+    const entry = (yield* platform(async () =>
+      this.storage?.entry(ROOT_CONVERSATION_ID, answerId, BG),
+    ))?.entry;
     const assistant = entry?.model?.find((item) => item.role === "assistant");
     if (!entry || !assistant) {
       return;
     }
-    const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BG);
+    const conversation = yield* platform(() => pi.conversation(ROOT_CONVERSATION_ID, BG));
     if (!conversation) {
-      throw new Error("Pi conversation is unavailable.");
+      return yield* new DiscordToolUnavailable({ message: "Pi conversation is unavailable." });
     }
-    await conversation.submit(
-      {
-        type: "write",
-        requestId: `history:assistant:${correlationId}`,
-        entry: {
-          kind: HISTORY_ENTRY,
-          data: { correlationId },
-          edits: [
-            {
-              target: entry.id,
-              action: "replace",
-              messages: [{ ...assistant, content: [{ type: "text", text }] }],
-            },
-          ],
+    yield* platform(() =>
+      conversation.submit(
+        {
+          type: "write",
+          requestId: `history:assistant:${correlationId}`,
+          entry: {
+            kind: HISTORY_ENTRY,
+            data: { correlationId },
+            edits: [
+              {
+                target: entry.id,
+                action: "replace",
+                messages: [{ ...assistant, content: [{ type: "text", text }] }],
+              },
+            ],
+          },
         },
-      },
-      BG,
+        BG,
+      ),
     );
-  }
+  });
 
-  async reset() {
-    await this.harness.session().abort();
-    await this.host.browser.close();
-    await this.harness.session().reset();
+  reset = Effect.fn("reset")(function* (this: PiTurns) {
+    yield* platform(() => this.harness.session().abort());
+    yield* platform(() => this.host.browser.close());
+    yield* platform(() => this.harness.session().reset());
     this.prepared = undefined;
-  }
+  });
 
-  private async reportToolProgress(
+  private reportToolProgress = Effect.fn("reportDiscordToolProgress")(function* (
+    this: PiTurns,
     call: ToolHookCall,
     api: HookApi,
     context: Context,
     status: Extract<DiscordProgressEvent, { type: "tool" }>["status"],
-  ): Promise<undefined> {
+  ): Effect.fn.Return<undefined> {
     if (context.abortSignal?.aborted) {
       return;
     }
-    try {
-      const live = await api.snapshot(LiveDoc, api.conversationId, context);
+    yield* Effect.gen({ self: this }, function* () {
+      const live = yield* platform(() => api.snapshot(LiveDoc, api.conversationId, context));
       const first = live?.run?.first;
-      const id = first === undefined ? undefined : readCorrelation(await api.entry(first, context));
-      const reporter = id ? await this.host.progress(id) : undefined;
-      reporter?.report({
-        type: "tool",
-        toolName: call.name,
-        toolCallId: call.id,
-        status,
-      });
-    } catch (error) {
-      if (!context.abortSignal?.aborted) {
-        logWarn("Could not publish Discord tool progress", { error: getErrorMessage(error) });
-      }
-    }
-  }
+      const id =
+        first === undefined
+          ? undefined
+          : readCorrelation(yield* platform(() => api.entry(first, context)));
+      const reporter = id ? yield* this.host.progress(id) : undefined;
+      yield* (
+        reporter?.report({
+          type: "tool",
+          toolName: call.name,
+          toolCallId: call.id,
+          status,
+        }) ?? Effect.void
+      );
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          if (!context.abortSignal?.aborted) {
+            logWarn("Could not publish Discord tool progress", { error: getErrorMessage(error) });
+          }
+        }),
+      ),
+    );
+  });
 
-  private async retainBrowserScreenshot(
+  private retainBrowserScreenshot = Effect.fn("retainBrowserScreenshot")(function* (
+    this: PiTurns,
     call: ToolHookCall,
     result: ToolExecutionResult,
     api: HookApi,
     context: Context,
-  ): Promise<ToolExecutionResult | undefined> {
+  ): Effect.fn.Return<ToolExecutionResult | undefined> {
     if (call.name !== "browser" || context.abortSignal?.aborted) {
       return;
     }
@@ -585,29 +704,36 @@ export class PiTurns {
     if (!image || result.isError) {
       return;
     }
-    try {
-      const live = await api.snapshot(LiveDoc, api.conversationId, context);
+    return yield* Effect.gen({ self: this }, function* (): Effect.fn.Return<
+      ToolExecutionResult,
+      Error
+    > {
+      const live = yield* platform(() => api.snapshot(LiveDoc, api.conversationId, context));
       const first = live?.run?.first;
-      const id = first === undefined ? undefined : readCorrelation(await api.entry(first, context));
-      const turn = id ? await this.prepare(id) : undefined;
+      const id =
+        first === undefined
+          ? undefined
+          : readCorrelation(yield* platform(() => api.entry(first, context)));
+      const turn = id ? yield* this.prepare(id) : undefined;
       if (!turn || image.data.length > Math.ceil(MAX_VISUAL_TOOL_BYTES / 3) * 4) {
-        throw new Error("Screenshot is outside the active turn or exceeds its size limit.");
+        return yield* new DiscordToolUnavailable({
+          message: "Screenshot is outside the active turn or exceeds its size limit.",
+        });
       }
       const bytes = base64ToBytes(image.data);
       if (bytes.byteLength === 0 || bytes.byteLength > MAX_VISUAL_TOOL_BYTES) {
-        throw new Error("Screenshot is empty or exceeds its size limit.");
+        return yield* new DiscordToolUnavailable({
+          message: "Screenshot is empty or exceeds its size limit.",
+        });
       }
       const filename = image.mimeType === "image/jpeg" ? "screenshot.jpg" : "screenshot.png";
-      const artifact = await this.host.files.save(
-        {
-          source: "browser_screenshot",
-          filename,
-          mimeType: image.mimeType,
-          bytes,
-          metadata: { correlationId: turn.request.correlationId },
-        },
-        { signal: context.abortSignal },
-      );
+      const artifact = yield* this.host.files.save({
+        source: "browser_screenshot",
+        filename,
+        mimeType: image.mimeType,
+        bytes,
+        metadata: { correlationId: turn.request.correlationId },
+      });
       return {
         ...result,
         details: { artifactId: artifact.id, browser: result.details ?? null },
@@ -619,38 +745,49 @@ export class PiTurns {
           },
         ],
       };
-    } catch (error) {
-      logWarn("Browser screenshot could not be retained", { error: getErrorMessage(error) });
-      return {
-        isError: true,
-        output: [{ type: "text", text: "The screenshot could not be saved." }],
-      };
-    }
-  }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync((): ToolExecutionResult => {
+          const error = Cause.squash(cause);
+          logWarn("Browser screenshot could not be retained", { error: getErrorMessage(error) });
+          return {
+            isError: true,
+            output: [{ type: "text", text: "The screenshot could not be saved." }],
+          };
+        }),
+      ),
+    );
+  });
 
-  private prepare(id: string) {
+  private prepare = Effect.fn("preparePiTurn")(function* (this: PiTurns, id: string) {
     if (this.prepared?.id !== id) {
-      const turn = this.host.prepare(id).catch((error: unknown) => {
-        if (this.prepared?.id === id) {
-          this.prepared = undefined;
-        }
-        throw error;
-      });
+      const turn = yield* Effect.cached(
+        this.host.prepare(id).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              if (this.prepared?.id === id) {
+                this.prepared = undefined;
+              }
+            }),
+          ),
+        ),
+      );
       this.prepared = { id, turn };
     }
-    return this.prepared.turn;
-  }
+    return yield* this.prepared.turn;
+  });
 
-  private async modelMessages(
+  private modelMessages = Effect.fn("preparePiModelMessages")(function* (
+    this: PiTurns,
     messages: ReadonlyArray<Message>,
     turn: TurnContext,
-  ): Promise<Array<Message>> {
+  ): Effect.fn.Return<Array<Message>> {
     const index = messages.findLastIndex((item) => item.role === "user");
     const entry = messages[index];
     if (entry?.role !== "user") {
       return [...messages];
     }
-    const attachmentParts = await getCurrentTurnImageParts(turn.request, {
+    const attachmentParts = yield* getCurrentTurnImageParts(turn.request, {
       files: this.host.files,
     });
     const content: UserMessage["content"] =
@@ -659,72 +796,81 @@ export class PiTurns {
         : [...entry.content, ...attachmentParts];
     const updated = messages.map((item, i) => (i === index ? { ...entry, content } : item));
     return [{ role: "system", content: turn.prompt, timestamp: 0 }, ...updated];
-  }
+  });
 
-  private async runTool(
+  private runTool(
     name: string,
     args: unknown,
     api: ToolExecutionApi,
     context: Context,
   ): Promise<ToolExecutionResult> {
-    const { abortSignal } = context;
-    const live = await api.snapshot(LiveDoc, api.conversationId, context);
-    const first = live?.run?.first;
-    if (first === undefined || !live?.tools?.some((slot) => slot.taskId === api.taskId)) {
-      throw new Error("Tool is outside its active Discord turn.");
-    }
-    const entry = await this.storage?.entry(api.conversationId, first, context);
-    const id = readCorrelation(entry?.entry);
-    const turn = id ? await this.prepare(id) : undefined;
-    const tool = turn?.tools[name];
-    if (!id || !turn || !tool) {
-      throw new Error("Tool is unavailable for this Discord turn.");
-    }
-
-    const call = tool.prepare(args, abortSignal);
-    const executeForModel = async () => {
-      const { output, text } = await call.execute();
-      return {
-        text,
-        artifact: name === "generateImage" ? getToolArtifact(output) : undefined,
-        operationFailed: isToolFailureOutput(output),
-      };
-    };
-    if (tool.recovery === "receiptedWrite") {
-      return executeDiscordToolWrite(
-        this.host.storage,
-        { correlationId: id, name, input: call.input },
-        async () => {
-          const { text, operationFailed } = await executeForModel();
-          return { output: text, operationFailed };
-        },
-      );
-    }
-    const { text, artifact, operationFailed } = await executeForModel();
-    const output: NonNullable<ToolExecutionResult["output"]> = [{ type: "text", text }];
-    if (artifact) {
-      const visual = await getArtifactImagePart(artifact, turn.request, {
-        files: this.host.files,
-        images: this.host.env.IMAGES,
-        maxBytes: MAX_VISUAL_TOOL_BYTES,
-      });
-      if (visual) {
-        output.push(visual);
+    const program = Effect.gen({ self: this }, function* (): Effect.fn.Return<
+      ToolExecutionResult,
+      unknown
+    > {
+      const live = yield* platform(() => api.snapshot(LiveDoc, api.conversationId, context));
+      const first = live?.run?.first;
+      if (first === undefined || !live?.tools?.some((slot) => slot.taskId === api.taskId)) {
+        return yield* new DiscordToolUnavailable({
+          message: "Tool is outside its active Discord turn.",
+        });
       }
-    }
-    return {
-      output,
-      details: artifact
-        ? { artifactId: artifact.id }
-        : operationFailed
-          ? { operationFailed: true }
-          : undefined,
-    };
+      const entry = yield* platform(async () =>
+        this.storage?.entry(api.conversationId, first, context),
+      );
+      const id = readCorrelation(entry?.entry);
+      const turn = id ? yield* this.prepare(id) : undefined;
+      const tool = turn?.tools[name];
+      if (!id || !turn || !tool) {
+        return yield* new DiscordToolUnavailable({
+          message: "Tool is unavailable for this Discord turn.",
+        });
+      }
+
+      const call = yield* tool.prepare(args);
+      const executeForModel = call.execute.pipe(
+        Effect.map(({ output, text }) => ({
+          text,
+          artifact: name === "generateImage" ? getToolArtifact(output) : undefined,
+          operationFailed: isToolFailureOutput(output),
+        })),
+      );
+      if (tool.recovery === "receiptedWrite") {
+        return yield* executeDiscordToolWrite(
+          this.host.storage,
+          { correlationId: id, name, input: call.input },
+          executeForModel.pipe(
+            Effect.map(({ text, operationFailed }) => ({ output: text, operationFailed })),
+          ),
+        );
+      }
+      const { text, artifact, operationFailed } = yield* executeForModel;
+      const output: NonNullable<ToolExecutionResult["output"]> = [{ type: "text", text }];
+      if (artifact) {
+        const visual = yield* getArtifactImagePart(artifact, turn.request, {
+          files: this.host.files,
+          images: this.host.env.IMAGES,
+          maxBytes: MAX_VISUAL_TOOL_BYTES,
+        });
+        if (visual) {
+          output.push(visual);
+        }
+      }
+      return {
+        output,
+        details: artifact
+          ? { artifactId: artifact.id }
+          : operationFailed
+            ? { operationFailed: true }
+            : undefined,
+      };
+    });
+    return Effect.runPromise(program, { signal: context.abortSignal });
   }
 }
 
 function getToolArtifact(details: unknown) {
-  return toolArtifactDetails.safeParse(details).data?.artifact;
+  return Result.getOrUndefined(Schema.decodeUnknownResult(toolArtifactDetails)(details))?.artifact;
 }
 
 // Expected operational failures are often returned to the model as data.
@@ -741,53 +887,78 @@ function createArtifactSummaryTask(
     abort: (_task, runtime, context) =>
       runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
     phases: {
-      summarize: async (task, runtime, context) => {
-        const { correlationId } = task.input;
-        const request = await host.loadArtifactSummaryRequest(correlationId);
-        const summarized = request
-          ? await summarizeDiscordArtifacts(
-              { ai, model: ai(modelId), sessionAffinity: host.affinity(), signal: runtime.signal },
-              host.files,
-              request,
-              async (id, summarize) => {
-                const prior = await runtime.memo<string | null>(id, context);
-                return prior === undefined ? runtime.memo(id, await summarize(), context) : prior;
-              },
-            )
-          : undefined;
+      summarize: (task, runtime, context) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { correlationId } = task.input;
+            const request = yield* host.loadArtifactSummaryRequest(correlationId);
+            const summarized = request
+              ? yield* summarizeDiscordArtifacts(
+                  { ai, model: ai(modelId), sessionAffinity: host.affinity() },
+                  host.files,
+                  request,
+                  (id, summarize) =>
+                    Effect.gen(function* () {
+                      const prior = yield* platform(() => runtime.memo<string | null>(id, context));
+                      if (prior !== undefined) {
+                        return prior;
+                      }
+                      const summary = yield* summarize;
+                      return yield* platform(() => runtime.memo(id, summary, context));
+                    }),
+                )
+              : undefined;
 
-        if (!summarized || !(await host.loadArtifactSummaryRequest(correlationId))) {
-          await runtime.commit(() => completed, context);
-          return;
-        }
+            if (!summarized || !(yield* host.loadArtifactSummaryRequest(correlationId))) {
+              yield* platform(() => runtime.commit(() => completed, context));
+              return;
+            }
 
-        const text = discordUserText(summarized);
-        await runtime.commit(async (tx) => {
-          const submission = await tx.submissionByRequest(runtime.conversationId, correlationId);
-          const head = await tx.latestHeadMarker(runtime.conversationId);
-          const id = submission?.entry;
-          if (id === undefined || (head && id < head.head)) {
-            return completed;
-          }
+            const text = discordUserText(summarized);
+            const run = Effect.runPromiseWith(yield* Effect.context<never>());
+            yield* platform((signal) =>
+              runtime.commit(
+                (tx) =>
+                  run(
+                    Effect.gen(function* () {
+                      const submission = yield* platform(() =>
+                        tx.submissionByRequest(runtime.conversationId, correlationId),
+                      );
+                      const head = yield* platform(() =>
+                        tx.latestHeadMarker(runtime.conversationId),
+                      );
+                      const id = submission?.entry;
+                      if (id === undefined || (head && id < head.head)) {
+                        return completed;
+                      }
 
-          const entry = await tx.entry(id);
-          const old = entry?.model?.find((item) => item.role === "user");
-          if (entry && old) {
-            await tx.appendEntry(runtime.conversationId, {
-              kind: HISTORY_ENTRY,
-              data: { correlationId },
-              edits: [
-                {
-                  target: entry.id,
-                  action: "replace",
-                  messages: [{ ...old, content: text }],
-                },
-              ],
-            });
-          }
-          return completed;
-        }, context);
-      },
+                      const entry = yield* platform(() => tx.entry(id));
+                      const old = entry?.model?.find((item) => item.role === "user");
+                      if (entry && old) {
+                        yield* platform(() =>
+                          tx.appendEntry(runtime.conversationId, {
+                            kind: HISTORY_ENTRY,
+                            data: { correlationId },
+                            edits: [
+                              {
+                                target: entry.id,
+                                action: "replace",
+                                messages: [{ ...old, content: text }],
+                              },
+                            ],
+                          }),
+                        );
+                      }
+                      return completed;
+                    }),
+                    { signal },
+                  ),
+                context,
+              ),
+            );
+          }),
+          { signal: runtime.signal },
+        ),
     },
   });
 }
@@ -810,12 +981,13 @@ function createWorkspaceToolRegistrations(workspace: Workspace): Array<ToolRegis
     ...tool,
     replay: replaySafe.has(tool.name) ? "safe" : "unsafe",
     executionMode: "sequential",
-    async execute(args, api, context) {
-      const { content, isError } = await execute(
-        { id: api.callId, name: tool.name, arguments: args },
-        { abortSignal: context.abortSignal },
+    execute(args, api, context) {
+      return Effect.runPromise(
+        execute({ id: api.callId, name: tool.name, arguments: args }).pipe(
+          Effect.map(({ content, isError }) => ({ output: content, isError })),
+        ),
+        { signal: context.abortSignal },
       );
-      return { output: content, isError };
     },
   }));
 }
@@ -824,8 +996,8 @@ function readCorrelation(entry: EntryRecord | undefined) {
   if (entry?.kind !== TURN_ENTRY) {
     return undefined;
   }
-  const result = turnEntryData.safeParse(entry.data);
-  return result.data?.correlationId;
+  const result = Schema.decodeUnknownResult(turnEntryData)(entry.data);
+  return Result.getOrUndefined(result)?.correlationId;
 }
 
 function discordUserText(request: DiscordChatRequest) {

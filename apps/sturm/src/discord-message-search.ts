@@ -1,3 +1,4 @@
+import { Cause, Effect } from "effect";
 import { MessageSearchHasType, MessageSearchSortMode } from "discord-api-types/v10";
 import { DiscordApiError, searchGuildMessages as searchDiscordGuildMessages } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
@@ -62,11 +63,11 @@ export type DiscordMessageSearchResponse = {
 
 export type DiscordMessageSearchMatch = DiscordRetrievedMessage;
 
-export async function searchDiscordMessages(
+export const searchDiscordMessages = Effect.fn("searchDiscordMessages")(function* (
   env: DiscordMessageSearchEnv,
   context: DiscordMessageSearchContext,
   input: DiscordMessageSearchInput,
-): Promise<DiscordMessageSearchResponse> {
+): Effect.fn.Return<DiscordMessageSearchResponse> {
   const prepared = prepareSearchInput(input);
 
   if (prepared.error) {
@@ -77,11 +78,12 @@ export async function searchDiscordMessages(
     return failure(context, prepared.input, "DISCORD_TOKEN is not configured.");
   }
 
-  if (!context.guildId) {
+  const { guildId, channelId } = context;
+  if (!guildId) {
     return failure(context, prepared.input, "Discord message search requires a server context.");
   }
 
-  if (!context.channelId || !isDiscordSnowflake(context.channelId)) {
+  if (!channelId || !isDiscordSnowflake(channelId)) {
     return failure(
       context,
       prepared.input,
@@ -89,12 +91,12 @@ export async function searchDiscordMessages(
     );
   }
 
-  try {
-    const result = await searchDiscordGuildMessages(
+  return yield* Effect.gen(function* (): Effect.fn.Return<DiscordMessageSearchResponse, Error> {
+    const result = yield* searchDiscordGuildMessages(
       env,
-      context.guildId,
+      guildId,
       {
-        channel_id: [context.channelId],
+        channel_id: [channelId],
         limit: prepared.input.limit,
         content: prepared.input.content,
         author_id: prepared.input.authorUserId ? [prepared.input.authorUserId] : undefined,
@@ -126,9 +128,9 @@ export async function searchDiscordMessages(
 
     const messages = result.messages.flat();
 
-    const authorDisplayNames = await resolveDiscordMessageAuthorDisplayNames(
+    const authorDisplayNames = yield* resolveDiscordMessageAuthorDisplayNames(
       env,
-      context.guildId,
+      guildId,
       messages,
       DISCORD_MESSAGE_SEARCH_MAX_WAIT_MS,
     );
@@ -147,12 +149,17 @@ export async function searchDiscordMessages(
         }),
       ),
     };
-  } catch (error) {
-    logDiscordMessageSearchFailure(error, context, prepared.input);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        const error = Cause.squash(cause);
+        logDiscordMessageSearchFailure(error, context, prepared.input);
 
-    return failure(context, prepared.input, formatDiscordMessageSearchError(error));
-  }
-}
+        return failure(context, prepared.input, formatDiscordMessageSearchError(error));
+      }),
+    ),
+  );
+});
 
 function prepareSearchInput(input: DiscordMessageSearchInput): PreparedDiscordSearchInput {
   const prepared: DiscordMessageSearchInput = {

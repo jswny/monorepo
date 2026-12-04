@@ -1,3 +1,4 @@
+import { Cause, Effect } from "effect";
 import { createGuildEmoji } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
 import {
@@ -42,12 +43,12 @@ type CreateEmojiInput = {
   name?: string;
 };
 
-export async function createGuildEmojiFromArtifact(
+export const createGuildEmojiFromArtifact = Effect.fn("createGuildEmojiFromArtifact")(function* (
   env: EmojiEnv,
   context: EmojiRequestContext,
   input: CreateEmojiInput,
-): Promise<CreateEmojiFromArtifactResponse> {
-  const prepared = await prepareStaticExpressionArtifact(context, input.artifactId, {
+): Effect.fn.Return<CreateEmojiFromArtifactResponse, Error> {
+  const prepared = yield* prepareStaticExpressionArtifact(context, input.artifactId, {
     targetName: "emoji",
     targetNamePlural: "emojis",
   });
@@ -75,7 +76,7 @@ export async function createGuildEmojiFromArtifact(
     };
   }
 
-  const processed = await transformStaticArtifactImage(env, context.files, prepared.artifact, {
+  const processed = yield* transformStaticArtifactImage(env, context.files, prepared.artifact, {
     targetName: "emoji",
     sizePx: EMOJI_SIZE_PX,
     maxBytes: MAX_EMOJI_BYTES,
@@ -89,8 +90,8 @@ export async function createGuildEmojiFromArtifact(
     };
   }
 
-  try {
-    const emoji = await createGuildEmoji(env, prepared.guildId, {
+  return yield* Effect.gen(function* (): Effect.fn.Return<CreateEmojiFromArtifactResponse, Error> {
+    const emoji = yield* createGuildEmoji(env, prepared.guildId, {
       name,
       image: createDataUri(STATIC_EXPRESSION_MIME_TYPE, processed.image.base64),
       reason: `Emoji created by ${context.userId ?? "unknown user"} through Sturm`,
@@ -115,18 +116,23 @@ export async function createGuildEmojiFromArtifact(
       width: EMOJI_SIZE_PX,
       height: EMOJI_SIZE_PX,
     };
-  } catch (error) {
-    return {
-      ...baseResponse,
-      name,
-      processedMimeType: STATIC_EXPRESSION_MIME_TYPE,
-      processedSizeBytes: processed.image.sizeBytes,
-      width: EMOJI_SIZE_PX,
-      height: EMOJI_SIZE_PX,
-      error: `Discord emoji upload failed: ${getErrorMessage(error)}`,
-    };
-  }
-}
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync((): CreateEmojiFromArtifactResponse => {
+        const error = Cause.squash(cause);
+        return {
+          ...baseResponse,
+          name,
+          processedMimeType: STATIC_EXPRESSION_MIME_TYPE,
+          processedSizeBytes: processed.image.sizeBytes,
+          width: EMOJI_SIZE_PX,
+          height: EMOJI_SIZE_PX,
+          error: `Discord emoji upload failed: ${getErrorMessage(error)}`,
+        };
+      }),
+    ),
+  );
+});
 
 function sanitizeEmojiName(value: string | undefined) {
   const name = value

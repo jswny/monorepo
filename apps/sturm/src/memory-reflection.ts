@@ -1,7 +1,9 @@
+import { durableTransaction, platform } from "./platform";
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
 import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
-import { z } from "zod";
+import { Data, Effect, Result, Schema } from "effect";
+import { emptyToolInput, toolParameters } from "./tools/definition";
 import type { DiscordChatRequest } from "./discord/types";
 import { formatGuildMemoryReflectionContext } from "./guild-memory-formatter";
 import { formatGuildMemoryReflectionEvidence } from "./guild-memory-reflection-evidence-formatter";
@@ -25,48 +27,44 @@ const MEMORY_REFLECTION_MAX_STEPS = 8;
 const MEMORY_CONTENT_MAX_LENGTH = 500;
 const MEMORY_RELATIONSHIP_MAX_USERS = 8;
 
-const memoryContentSchema = z
-  .string()
-  .min(1)
-  .max(MEMORY_CONTENT_MAX_LENGTH)
-  .describe(`Concise complete memory content, from 1 to ${MEMORY_CONTENT_MAX_LENGTH} characters.`);
+const memoryContentSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MEMORY_CONTENT_MAX_LENGTH),
+).annotate({
+  description: `Concise complete memory content, from 1 to ${MEMORY_CONTENT_MAX_LENGTH} characters.`,
+});
 
-const rememberGuildFactInputSchema = z.object({
+const rememberGuildFactInputSchema = Schema.Struct({ content: memoryContentSchema });
+const rememberUserFactInputSchema = Schema.Struct({
+  subjectUserId: Schema.String.check(Schema.isMinLength(1)).annotate({
+    description: "Stable Discord user ID for the person this memory is about.",
+  }),
   content: memoryContentSchema,
 });
-
-const rememberUserFactInputSchema = z.object({
-  subjectUserId: z
-    .string()
-    .min(1)
-    .describe("Stable Discord user ID for the person this memory is about."),
+const rememberRelationshipFactInputSchema = Schema.Struct({
+  subjectUserIds: Schema.Array(Schema.String.check(Schema.isMinLength(1)))
+    .check(Schema.isMinLength(2), Schema.isMaxLength(MEMORY_RELATIONSHIP_MAX_USERS))
+    .annotate({
+      description: `Two to ${MEMORY_RELATIONSHIP_MAX_USERS} distinct stable Discord user IDs involved in the relationship.`,
+    }),
   content: memoryContentSchema,
 });
-
-const rememberRelationshipFactInputSchema = z.object({
-  subjectUserIds: z
-    .array(z.string().min(1))
-    .min(2)
-    .max(MEMORY_RELATIONSHIP_MAX_USERS)
-    .describe(
-      `Two to ${MEMORY_RELATIONSHIP_MAX_USERS} distinct stable Discord user IDs involved in the relationship.`,
-    ),
-  content: memoryContentSchema,
+const forgetMemoryInputSchema = Schema.Struct({
+  memoryId: Schema.String.check(Schema.isMinLength(1)).annotate({
+    description: "Exact memoryId of an existing memory record to remove.",
+  }),
 });
-
-const forgetMemoryInputSchema = z.object({
-  memoryId: z.string().min(1).describe("Exact memoryId of an existing memory record to remove."),
+const resolveGuildMemberInputSchema = Schema.Struct({
+  query: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)).annotate({
+    description: "Discord username, global display name, or guild nickname.",
+  }),
 });
+const terminalInputSchema = emptyToolInput;
 
-const resolveGuildMemberInputSchema = z.object({
-  query: z
-    .string()
-    .min(1)
-    .max(100)
-    .describe("Discord username, global display name, or guild nickname."),
-});
-
-const terminalInputSchema = z.object({});
+class InvalidMemoryReflection extends Data.TaggedError("InvalidMemoryReflection")<{
+  message: string;
+  cause?: unknown;
+}> {}
 
 export type GuildMemoryReflectionOperation = "no_change" | "commit";
 
@@ -110,48 +108,57 @@ export type ReflectGuildMemoryInput = {
   model: Model<string>;
   reasoning: ThinkingLevel;
   stream: StreamFn;
-  signal?: AbortSignal;
   currentCatalog: GuildMemoryCatalog;
   evidence: GuildMemoryReflectionEvidence;
-  searchGuildMembers?: (query: string) => Promise<GuildMemberSearchResult>;
+  searchGuildMembers?: (query: string) => Effect.Effect<GuildMemberSearchResult>;
 };
 
 export class GuildMemoryReflectionStore {
   constructor(private storage: DurableObjectStorage) {}
 
-  async get(correlationId: string) {
-    return this.storage.get<GuildMemoryReflectionRecord>(
-      getMemoryReflectionRecordKey(correlationId),
+  get = Effect.fn("get")(function* (this: GuildMemoryReflectionStore, correlationId: string) {
+    return yield* platform(() =>
+      this.storage.get<GuildMemoryReflectionRecord>(getMemoryReflectionRecordKey(correlationId)),
     );
-  }
+  });
 
-  async markRunning(correlationId: string, discordInteractionId?: string) {
+  markRunning = Effect.fn("markRunning")(function* (
+    this: GuildMemoryReflectionStore,
+    correlationId: string,
+    discordInteractionId?: string,
+  ) {
     const now = new Date().toISOString();
 
-    return this.storage.transaction(async (txn) => {
-      const key = getMemoryReflectionRecordKey(correlationId);
-      const existing = await txn.get<GuildMemoryReflectionRecord>(key);
+    return yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const key = getMemoryReflectionRecordKey(correlationId);
+        const existing = yield* platform(() => txn.get<GuildMemoryReflectionRecord>(key));
 
-      if (existing?.status === "completed") {
-        return { started: false, record: existing };
-      }
+        if (existing?.status === "completed") {
+          return { started: false, record: existing };
+        }
 
-      const record = {
-        correlationId,
-        discordInteractionId: existing?.discordInteractionId ?? discordInteractionId,
-        status: "running",
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      } satisfies GuildMemoryReflectionRecord;
+        const record = {
+          correlationId,
+          discordInteractionId: existing?.discordInteractionId ?? discordInteractionId,
+          status: "running",
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        } satisfies GuildMemoryReflectionRecord;
 
-      await txn.put(key, record);
+        yield* platform(() => txn.put(key, record));
 
-      return { started: true, record };
-    });
-  }
+        return { started: true, record };
+      }),
+    );
+  });
 
-  async complete(correlationId: string, reflection: GuildMemoryReflectionSummary) {
-    await this.writeTerminalRecord(correlationId, {
+  complete = Effect.fn("complete")(function* (
+    this: GuildMemoryReflectionStore,
+    correlationId: string,
+    reflection: GuildMemoryReflectionSummary,
+  ) {
+    yield* this.writeTerminalRecord(correlationId, {
       status: "completed",
       changed: reflection.changed,
       operation: reflection.operation,
@@ -160,75 +167,86 @@ export class GuildMemoryReflectionStore {
       attempts: reflection.attempts,
       reason: reflection.reason,
     });
-  }
+  });
 
-  async fail(correlationId: string, error: string) {
-    await this.writeTerminalRecord(correlationId, {
+  fail = Effect.fn("fail")(function* (
+    this: GuildMemoryReflectionStore,
+    correlationId: string,
+    error: string,
+  ) {
+    yield* this.writeTerminalRecord(correlationId, {
       status: "failed",
       error,
     });
-  }
+  });
 
-  async abort(correlationId: string, error: string) {
-    await this.writeTerminalRecord(correlationId, {
+  abort = Effect.fn("abort")(function* (
+    this: GuildMemoryReflectionStore,
+    correlationId: string,
+    error: string,
+  ) {
+    yield* this.writeTerminalRecord(correlationId, {
       status: "aborted",
       error,
     });
-  }
+  });
 
-  async pruneTerminalRecords(retentionMs: number) {
+  pruneTerminalRecords = Effect.fn("pruneTerminalRecords")(function* (
+    this: GuildMemoryReflectionStore,
+    retentionMs: number,
+  ) {
     const cutoffMs = Date.now() - retentionMs;
 
-    return pruneDurableStorageRecords<GuildMemoryReflectionRecord>(this.storage, {
+    return yield* pruneDurableStorageRecords<GuildMemoryReflectionRecord>(this.storage, {
       prefix: GUILD_MEMORY_REFLECTION_PREFIX,
       limit: MEMORY_REFLECTION_RECORD_PRUNE_BATCH_SIZE,
       shouldPrune: (record) => isTimestampBefore(record.updatedAt, cutoffMs),
     });
-  }
+  });
 
-  private async writeTerminalRecord(
+  private writeTerminalRecord = Effect.fn("writeTerminalRecord")(function* (
+    this: GuildMemoryReflectionStore,
     correlationId: string,
     update: Pick<GuildMemoryReflectionRecord, "status"> & Partial<GuildMemoryReflectionRecord>,
   ) {
     const now = new Date().toISOString();
     const key = getMemoryReflectionRecordKey(correlationId);
-    await this.storage.transaction(async (txn) => {
-      const existing = await txn.get<GuildMemoryReflectionRecord>(key);
-      if (existing?.status === "completed") {
-        return;
-      }
-      await txn.put<GuildMemoryReflectionRecord>(key, {
-        correlationId,
-        discordInteractionId: existing?.discordInteractionId,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        ...update,
-      });
-    });
-  }
+    yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen({ self: this }, function* () {
+        const existing = yield* platform(() => txn.get<GuildMemoryReflectionRecord>(key));
+        if (existing?.status === "completed") {
+          return;
+        }
+        yield* platform(() =>
+          txn.put<GuildMemoryReflectionRecord>(key, {
+            correlationId,
+            discordInteractionId: existing?.discordInteractionId,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            ...update,
+          }),
+        );
+      }),
+    );
+  });
 }
 
-export async function reflectGuildMemory(
+export const reflectGuildMemory = Effect.fn("reflectGuildMemory")(function* (
   input: ReflectGuildMemoryInput,
-): Promise<GuildMemoryReflectionPlan> {
-  let lastError: unknown;
-
+) {
+  let cause: unknown;
   for (let attempt = 1; attempt <= MEMORY_REFLECTION_MODEL_ATTEMPTS; attempt++) {
-    input.signal?.throwIfAborted();
-    try {
-      const plan = await generateMemoryReflectionPlan(input);
-
-      return { ...plan, attempts: attempt };
-    } catch (error) {
-      input.signal?.throwIfAborted();
-      lastError = error;
+    const plan = yield* Effect.result(generateMemoryReflectionPlan(input));
+    if (Result.isSuccess(plan)) {
+      return { ...plan.success, attempts: attempt };
     }
+    cause = plan.failure;
   }
-
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Guild memory reflection failed.", { cause: lastError });
-}
+  return yield* new InvalidMemoryReflection({
+    message: cause instanceof Error ? cause.message : "Guild memory reflection failed.",
+    cause,
+  });
+});
 
 export function getGuildMemoryReflectionSummary(
   plan: GuildMemoryReflectionPlan,
@@ -288,7 +306,9 @@ export function createBackfillGuildMemoryReflectionSnapshot(
   };
 }
 
-async function generateMemoryReflectionPlan(input: ReflectGuildMemoryInput) {
+const generateMemoryReflectionPlan = Effect.fn("generateMemoryReflectionPlan")(function* (
+  input: ReflectGuildMemoryInput,
+) {
   const mutations: Array<GuildMemoryMutation> = [];
   const terminalDecisions: Array<GuildMemoryReflectionOperation> = [];
 
@@ -300,73 +320,76 @@ async function generateMemoryReflectionPlan(input: ReflectGuildMemoryInput) {
 
   let turns = 0;
   let failure: string | undefined;
-  await runAgentLoop(
-    [
-      { role: "system", content: MEMORY_REFLECTION_SYSTEM_PROMPT, timestamp: Date.now() },
-      { role: "user", content: createMemoryReflectionPrompt(input), timestamp: Date.now() },
-    ],
-    {
-      messages: [],
-      tools: createMemoryReflectionTools({
-        input,
-        mutations,
-        terminalDecisions,
-        currentRecordsById,
-        knownUserIds,
-      }),
-    },
-    {
-      model: input.model,
-      reasoning: input.reasoning,
-      disableContinuation: true,
-      samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
-      convertToLlm: (messages) => messages,
-      toolExecution: "sequential",
-      finishTurn: ({ message, toolResults }) => {
-        turns++;
-        if (message.stopReason === "error" || message.stopReason === "aborted") {
-          failure = message.errorMessage ?? "Guild memory model call failed.";
-        } else if (toolResults.some((result) => result.isError)) {
-          failure = "Guild memory reflection received an invalid tool call.";
-        }
-        if (failure || terminalDecisions.length > 0 || turns >= MEMORY_REFLECTION_MAX_STEPS) {
-          return { action: "end" };
-        }
+  yield* platform((signal) =>
+    runAgentLoop(
+      [
+        { role: "system", content: MEMORY_REFLECTION_SYSTEM_PROMPT, timestamp: Date.now() },
+        { role: "user", content: createMemoryReflectionPrompt(input), timestamp: Date.now() },
+      ],
+      {
+        messages: [],
+        tools: createMemoryReflectionTools({
+          input,
+          mutations,
+          terminalDecisions,
+          currentRecordsById,
+          knownUserIds,
+        }),
       },
-    },
-    () => undefined,
-    input.signal,
-    input.stream,
+      {
+        model: input.model,
+        reasoning: input.reasoning,
+        disableContinuation: true,
+        samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
+        convertToLlm: (messages) => messages,
+        toolExecution: "sequential",
+        finishTurn: ({ message, toolResults }) => {
+          turns++;
+          if (message.stopReason === "error" || message.stopReason === "aborted") {
+            failure = message.errorMessage ?? "Guild memory model call failed.";
+          } else if (toolResults.some((result) => result.isError)) {
+            failure = "Guild memory reflection received an invalid tool call.";
+          }
+          if (failure || terminalDecisions.length > 0 || turns >= MEMORY_REFLECTION_MAX_STEPS) {
+            return { action: "end" };
+          }
+        },
+      },
+      () => undefined,
+      signal,
+      input.stream,
+    ),
   );
-  input.signal?.throwIfAborted();
   if (failure) {
-    throw new Error(failure);
+    return yield* new InvalidMemoryReflection({ message: failure });
   }
 
   if (terminalDecisions.length !== 1) {
-    throw new Error(
-      `Guild memory reflection expected exactly one terminal tool call, received ${terminalDecisions.length}.`,
-    );
+    return yield* new InvalidMemoryReflection({
+      message: `Guild memory reflection expected exactly one terminal tool call, received ${terminalDecisions.length}.`,
+    });
   }
 
   const normalizedMutations = normalizeMutations(mutations);
   const decision = terminalDecisions[0];
 
   if (decision === "commit" && normalizedMutations.length === 0) {
-    throw new Error("Guild memory reflection committed without proposing any memory changes.");
+    return yield* new InvalidMemoryReflection({
+      message: "Guild memory reflection committed without proposing any memory changes.",
+    });
   }
 
   if (decision === "no_change" && normalizedMutations.length > 0) {
-    throw new Error(
-      "Guild memory reflection proposed memory changes and then selected noMemoryUpdate.",
-    );
+    return yield* new InvalidMemoryReflection({
+      message: "Guild memory reflection proposed memory changes and then selected noMemoryUpdate.",
+    });
   }
 
   return {
     decision,
     mutations: normalizedMutations,
   } satisfies Omit<GuildMemoryReflectionPlan, "attempts">;
-}
+});
 
 function createMemoryReflectionTools(context: {
   input: ReflectGuildMemoryInput;
@@ -380,45 +403,46 @@ function createMemoryReflectionTools(context: {
       description:
         "Resolve one Discord username or nickname into a stable user ID before proposing user or relationship memory. A result is usable only when there is one sole or exact member match. Do not guess from ambiguous results.",
       inputSchema: resolveGuildMemberInputSchema,
-      execute: async ({ query }) => {
-        if (!context.input.searchGuildMembers) {
+      execute: ({ query }) =>
+        Effect.gen(function* () {
+          if (!context.input.searchGuildMembers) {
+            return JSON.stringify({
+              ok: false,
+              query,
+              error: "Guild member resolution is unavailable.",
+            });
+          }
+
+          const result = yield* context.input.searchGuildMembers(query);
+          const matches = result.results ?? [];
+          const resolved = getUnambiguousMemberMatch(query, matches);
+
+          if (result.ok && resolved) {
+            context.knownUserIds.add(resolved.id);
+
+            return JSON.stringify({
+              ok: true,
+              query: result.query,
+              resolvedUserId: resolved.id,
+              displayName: resolved.displayName,
+            });
+          }
+
           return JSON.stringify({
-            ok: false,
-            query,
-            error: "Guild member resolution is unavailable.",
-          });
-        }
-
-        const result = await context.input.searchGuildMembers(query);
-        const matches = result.results ?? [];
-        const resolved = getUnambiguousMemberMatch(query, matches);
-
-        if (result.ok && resolved) {
-          context.knownUserIds.add(resolved.id);
-
-          return JSON.stringify({
-            ok: true,
+            ok: result.ok,
             query: result.query,
-            resolvedUserId: resolved.id,
-            displayName: resolved.displayName,
+            matches: matches.map((match) => ({
+              userId: match.id,
+              displayName: match.displayName,
+              username: match.username,
+            })),
+            error:
+              result.error ??
+              (matches.length === 0
+                ? "No guild members matched."
+                : "Multiple guild members matched; no stable identity was resolved."),
           });
-        }
-
-        return JSON.stringify({
-          ok: result.ok,
-          query: result.query,
-          matches: matches.map((match) => ({
-            userId: match.id,
-            displayName: match.displayName,
-            username: match.username,
-          })),
-          error:
-            result.error ??
-            (matches.length === 0
-              ? "No guild members matched."
-              : "Multiple guild members matched; no stable identity was resolved."),
-        });
-      },
+        }),
     }),
     reflectionTool("rememberGuildFact", {
       description:
@@ -512,27 +536,37 @@ function createMemoryReflectionTools(context: {
   ];
 }
 
-function reflectionTool<S extends z.ZodType>(
+function reflectionTool<S extends Schema.ConstraintDecoder<unknown>>(
   name: string,
   definition: {
     description: string;
     inputSchema: S;
-    execute: (input: z.output<S>) => string | Promise<string>;
+    execute: (input: S["Type"]) => string | Effect.Effect<string>;
   },
 ): AgentTool {
   return {
     name,
     label: name,
     description: definition.description,
-    parameters: z.toJSONSchema(definition.inputSchema, { target: "draft-07" }),
-    execute: async (_id, args, signal) => {
-      signal?.throwIfAborted();
-      const result = await definition.execute(definition.inputSchema.parse(args));
-      return {
-        content: [{ type: "text", text: result }],
-        details: undefined,
-      };
-    },
+    parameters: toolParameters(definition.inputSchema),
+    execute: (_id, args, signal) =>
+      Effect.runPromise(
+        Schema.decodeUnknownEffect(definition.inputSchema, { onExcessProperty: "error" })(
+          args,
+        ).pipe(
+          Effect.flatMap((input) =>
+            Effect.suspend(() => {
+              const output = definition.execute(input);
+              return typeof output === "string" ? Effect.succeed(output) : output;
+            }),
+          ),
+          Effect.map((text) => ({
+            content: [{ type: "text" as const, text }],
+            details: undefined,
+          })),
+        ),
+        { signal },
+      ),
   };
 }
 

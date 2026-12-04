@@ -1,3 +1,6 @@
+import { platform } from "../platform";
+import { fetchResponse } from "../provider-http";
+import { Data, Effect, Result } from "effect";
 import { getDiscordErrorCode } from "./rest-rate-limits";
 import { MessageFlags } from "discord-api-types/v10";
 import type {
@@ -61,7 +64,9 @@ export class DiscordApiError extends Error {
   }
 }
 
-export async function getChannelMessages(
+class DiscordRequestError extends Data.TaggedError("DiscordRequestError")<{ message: string }> {}
+
+export const getChannelMessages = Effect.fn("getChannelMessages")(function* (
   env: DiscordApiEnv,
   channelId: string,
   options: {
@@ -70,9 +75,11 @@ export async function getChannelMessages(
     afterMessageId?: string;
     maxWaitMs?: number;
   },
-): Promise<RESTGetAPIChannelMessagesResult> {
+): Effect.fn.Return<RESTGetAPIChannelMessagesResult, Error> {
   if (options.beforeMessageId && options.afterMessageId) {
-    throw new Error("Discord channel message reads cannot combine before and after cursors.");
+    return yield* new DiscordRequestError({
+      message: "Discord channel message reads cannot combine before and after cursors.",
+    });
   }
 
   const params = new URLSearchParams({
@@ -87,14 +94,14 @@ export async function getChannelMessages(
     params.set("after", options.afterMessageId);
   }
 
-  return discordApiFetch<RESTGetAPIChannelMessagesResult>(
+  return yield* discordApiFetch<RESTGetAPIChannelMessagesResult>(
     env,
     `/channels/${channelId}/messages?${params.toString()}`,
     { maxWaitMs: options.maxWaitMs },
   );
-}
+});
 
-export async function editOriginalInteractionResponse(
+export function editOriginalInteractionResponse(
   target: DiscordWebhookResponseTarget,
   content: string,
   attachments: Array<DiscordResponseAttachment> = [],
@@ -106,7 +113,7 @@ export async function editOriginalInteractionResponse(
   });
 }
 
-export async function editOriginalInteractionResponseWithEmbeds(
+export function editOriginalInteractionResponseWithEmbeds(
   target: DiscordWebhookResponseTarget,
   embeds: Array<APIEmbed>,
   content = "",
@@ -116,112 +123,99 @@ export async function editOriginalInteractionResponseWithEmbeds(
   });
 }
 
-export async function editOriginalInteractionProgress(
+export function editOriginalInteractionProgress(
   target: DiscordWebhookResponseTarget,
   content: string,
 ) {
-  await editOriginalInteractionResponsePayload(target, content, [], [], undefined, {
+  return editOriginalInteractionResponsePayload(target, content, [], [], undefined, {
     maxAttempts: 1,
     requestTimeoutMs: 2000,
   });
 }
 
-async function editOriginalInteractionResponsePayload(
-  target: DiscordWebhookResponseTarget,
-  content: string,
-  attachments: Array<DiscordResponseAttachment>,
-  components: Array<APIMessageTopLevelComponent>,
-  flags: MessageFlags | undefined,
-  options: {
-    clearLegacyContent?: boolean;
-    embeds?: Array<APIEmbed>;
-    maxAttempts?: number;
-    requestTimeoutMs?: number;
-  },
-) {
-  const maxAttempts = options.maxAttempts ?? DISCORD_WEBHOOK_MAX_ATTEMPTS;
-  const requestTimeoutMs = options.requestTimeoutMs ?? DISCORD_WEBHOOK_REQUEST_TIMEOUT_MS;
-  let lastError: Error | undefined;
+const editOriginalInteractionResponsePayload = Effect.fn("editOriginalInteractionResponsePayload")(
+  function* (
+    target: DiscordWebhookResponseTarget,
+    content: string,
+    attachments: Array<DiscordResponseAttachment>,
+    components: Array<APIMessageTopLevelComponent>,
+    flags: MessageFlags | undefined,
+    options: {
+      clearLegacyContent?: boolean;
+      embeds?: Array<APIEmbed>;
+      maxAttempts?: number;
+      requestTimeoutMs?: number;
+    },
+  ) {
+    const maxAttempts = options.maxAttempts ?? DISCORD_WEBHOOK_MAX_ATTEMPTS;
+    const requestTimeoutMs = options.requestTimeoutMs ?? DISCORD_WEBHOOK_REQUEST_TIMEOUT_MS;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const body = createDiscordResponseBody(content, attachments, components, flags, options);
+      const result = yield* Effect.result(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const response = yield* fetchResponse(
+              `${DISCORD_API_BASE}/webhooks/${target.applicationId}/${target.token}/messages/@original`,
+              { method: "PATCH", headers: body.headers, body: body.body },
+            );
+            if (response.ok) {
+              return;
+            }
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const body = createDiscordResponseBody(content, attachments, components, flags, options);
-
-    try {
-      const response = await fetch(
-        `${DISCORD_API_BASE}/webhooks/${target.applicationId}/${target.token}/messages/@original`,
-        {
-          method: "PATCH",
-          headers: body.headers,
-          body: body.body,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        },
+            const responseBody = yield* readResponseTextWithLimit(
+              response,
+              DISCORD_WEBHOOK_RESPONSE_MAX_BYTES,
+            );
+            return yield* Effect.fail(
+              new DiscordApiError(
+                `Discord original response edit failed: ${response.status} ${responseBody}`,
+                response.status,
+                responseBody,
+                getDiscordErrorCode(responseBody),
+                response.status === 429 || response.status >= 500,
+                getDiscordRestRetryAfterMs(response, responseBody),
+              ),
+            );
+          }),
+        ).pipe(Effect.timeout(requestTimeoutMs)),
       );
-
-      if (response.ok) {
-        await response.body?.cancel();
-
+      if (Result.isSuccess(result)) {
         return;
       }
-
-      const responseBody = await readResponseTextWithLimit(
-        response,
-        DISCORD_WEBHOOK_RESPONSE_MAX_BYTES,
-      );
-
-      const retryAfterMs = getDiscordRestRetryAfterMs(response, responseBody);
-
-      const error = new DiscordApiError(
-        `Discord original response edit failed: ${response.status} ${responseBody}`,
-        response.status,
-        responseBody,
-        getDiscordErrorCode(responseBody),
-        response.status === 429 || response.status >= 500,
-        retryAfterMs,
-      );
-
+      const error = result.failure;
       if (
-        !error.retryable ||
         attempt === maxAttempts ||
-        (retryAfterMs !== undefined && retryAfterMs > DISCORD_WEBHOOK_MAX_RETRY_DELAY_MS)
+        (error instanceof DiscordApiError &&
+          (!error.retryable ||
+            (error.retryAfterMs !== undefined &&
+              error.retryAfterMs > DISCORD_WEBHOOK_MAX_RETRY_DELAY_MS)))
       ) {
-        throw error;
+        return yield* Effect.fail(error);
       }
-
-      lastError = error;
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-
-      if (error instanceof DiscordApiError) {
-        if (
-          !error.retryable ||
-          (error.retryAfterMs !== undefined &&
-            error.retryAfterMs > DISCORD_WEBHOOK_MAX_RETRY_DELAY_MS)
-        ) {
-          throw error;
-        }
-      }
-
-      if (attempt === maxAttempts) {
-        throw error;
-      }
+      yield* Effect.sleep(
+        error instanceof DiscordApiError && error.retryAfterMs !== undefined
+          ? error.retryAfterMs
+          : getDiscordWebhookBackoffMs(attempt),
+      );
     }
-
-    await sleep(
-      lastError instanceof DiscordApiError && lastError.retryAfterMs !== undefined
-        ? lastError.retryAfterMs
-        : getDiscordWebhookBackoffMs(attempt),
-    );
-  }
-
-  throw lastError ?? new Error("Discord original response edit failed.");
-}
+    return yield* new DiscordRequestError({ message: "Discord original response edit failed." });
+  },
+);
 
 type DiscordResponseDeliveryOptions = {
   idempotencyKey: string;
-  sendPart(index: number, kind: "edit" | "create", send: () => Promise<void>): Promise<void>;
+  sendPart(
+    index: number,
+    kind: "edit" | "create",
+    send: Effect.Effect<void, Error>,
+  ): Effect.Effect<void, Error>;
 };
 
-export async function deliverInteractionResponse(
+class MissingFollowupChannel extends Data.TaggedError("MissingFollowupChannel")<{
+  message: string;
+}> {}
+
+export const deliverInteractionResponse = Effect.fn("deliverInteractionResponse")(function* (
   env: DiscordApiEnv,
   target: DiscordWebhookResponseTarget,
   channelId: string | undefined,
@@ -232,7 +226,9 @@ export async function deliverInteractionResponse(
   options: DiscordResponseDeliveryOptions,
 ) {
   if (components.length > 0) {
-    await options.sendPart(0, "edit", () =>
+    yield* options.sendPart(
+      0,
+      "edit",
       editOriginalInteractionResponse(target, content, attachments, components, flags),
     );
 
@@ -242,37 +238,44 @@ export async function deliverInteractionResponse(
   const chunks = splitDiscordContent(content);
   const [firstChunk = "", ...followupChunks] = chunks;
 
-  await options.sendPart(0, "edit", () =>
+  yield* options.sendPart(
+    0,
+    "edit",
     editOriginalInteractionResponse(target, firstChunk, attachments),
   );
 
   if (followupChunks.length > 0) {
     if (!channelId) {
-      throw new Error(
-        "Discord interaction response could not deliver follow-up chunks without a channel ID.",
-      );
+      return yield* new MissingFollowupChannel({
+        message:
+          "Discord interaction response could not deliver follow-up chunks without a channel ID.",
+      });
     }
 
     for (let index = 0; index < followupChunks.length; index++) {
       const part = index + 1;
-      await options.sendPart(part, "create", async () => {
-        await createChannelMessage(
-          env,
-          channelId,
-          followupChunks[index],
-          [],
-          [],
-          undefined,
-          await createDiscordMessageNonce(options.idempotencyKey, part),
-        );
-      });
+      yield* options.sendPart(
+        part,
+        "create",
+        Effect.gen(function* () {
+          yield* createChannelMessage(
+            env,
+            channelId,
+            followupChunks[index],
+            [],
+            [],
+            undefined,
+            yield* createDiscordMessageNonce(options.idempotencyKey, part),
+          );
+        }),
+      );
     }
   }
 
   return chunks.length;
-}
+});
 
-export async function deliverChannelMessage(
+export const deliverChannelMessage = Effect.fn("deliverChannelMessage")(function* (
   env: DiscordApiEnv,
   channelId: string,
   content: string,
@@ -283,23 +286,27 @@ export async function deliverChannelMessage(
 ) {
   const chunks = components.length ? [content] : splitDiscordContent(content);
   for (const [index, chunk] of chunks.entries()) {
-    await options.sendPart(index, "create", async () => {
-      await createChannelMessage(
-        env,
-        channelId,
-        chunk,
-        index === 0 ? attachments : [],
-        components,
-        flags,
-        await createDiscordMessageNonce(options.idempotencyKey, index),
-      );
-    });
+    yield* options.sendPart(
+      index,
+      "create",
+      Effect.gen(function* () {
+        yield* createChannelMessage(
+          env,
+          channelId,
+          chunk,
+          index === 0 ? attachments : [],
+          components,
+          flags,
+          yield* createDiscordMessageNonce(options.idempotencyKey, index),
+        );
+      }),
+    );
   }
 
   return chunks.length;
-}
+});
 
-async function createChannelMessage(
+const createChannelMessage = Effect.fn("createChannelMessage")(function* (
   env: DiscordApiEnv,
   channelId: string,
   content: string,
@@ -310,7 +317,7 @@ async function createChannelMessage(
 ) {
   const request = createDiscordRestMessageRequest(content, attachments, components, flags, nonce);
 
-  const result = await getDiscordRestDispatcher(env.DiscordRest).request({
+  const result = yield* requestDiscordRest(env, {
     method: "POST",
     path: `/channels/${channelId}/messages`,
     retryAmbiguous: nonce !== undefined,
@@ -318,82 +325,82 @@ async function createChannelMessage(
   });
 
   if (!result.ok) {
-    throw createDiscordApiError(result);
+    return yield* Effect.fail(createDiscordApiError(result));
   }
-}
+});
 
 function getDiscordWebhookBackoffMs(attempt: number) {
   return Math.min(250 * 2 ** (attempt - 1), 1000);
 }
 
-function sleep(ms: number) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-export async function getGuildMember(
+export const getGuildMember = Effect.fn("getGuildMember")(function* (
   env: DiscordApiEnv,
   guildId: string,
   userId: string,
   options: { maxWaitMs?: number; cache?: DiscordRestRequest["cache"] } = {},
-): Promise<RESTGetAPIGuildMemberResult> {
-  return discordApiFetch<RESTGetAPIGuildMemberResult>(env, `/guilds/${guildId}/members/${userId}`, {
-    maxWaitMs: options.maxWaitMs,
-    cache: options.cache,
-  });
-}
+): Effect.fn.Return<RESTGetAPIGuildMemberResult, Error> {
+  return yield* discordApiFetch<RESTGetAPIGuildMemberResult>(
+    env,
+    `/guilds/${guildId}/members/${userId}`,
+    {
+      maxWaitMs: options.maxWaitMs,
+      cache: options.cache,
+    },
+  );
+});
 
-export async function getGuildRoles(
+export const getGuildRoles = Effect.fn("getGuildRoles")(function* (
   env: DiscordApiEnv,
   guildId: string,
   options: { maxWaitMs?: number; cache?: DiscordRestRequest["cache"] } = {},
-): Promise<RESTGetAPIGuildRolesResult> {
-  return discordApiFetch<RESTGetAPIGuildRolesResult>(env, `/guilds/${guildId}/roles`, {
+): Effect.fn.Return<RESTGetAPIGuildRolesResult, Error> {
+  return yield* discordApiFetch<RESTGetAPIGuildRolesResult>(env, `/guilds/${guildId}/roles`, {
     maxWaitMs: options.maxWaitMs,
     cache: options.cache,
   });
-}
+});
 
-export async function getCurrentBotUser(env: DiscordApiEnv): Promise<RESTGetAPICurrentUserResult> {
-  return discordApiFetch<RESTGetAPICurrentUserResult>(env, "/users/@me");
-}
+export const getCurrentBotUser = Effect.fn("getCurrentBotUser")(function* (
+  env: DiscordApiEnv,
+): Effect.fn.Return<RESTGetAPICurrentUserResult, Error> {
+  return yield* discordApiFetch<RESTGetAPICurrentUserResult>(env, "/users/@me");
+});
 
-export async function searchGuildMembers(
+export const searchGuildMembers = Effect.fn("searchGuildMembers")(function* (
   env: DiscordApiEnv,
   guildId: string,
   query: string,
   limit: number,
-): Promise<RESTGetAPIGuildMembersSearchResult> {
+): Effect.fn.Return<RESTGetAPIGuildMembersSearchResult, Error> {
   const params = new URLSearchParams({
     query,
     limit: String(limit),
   });
 
-  return discordApiFetch<RESTGetAPIGuildMembersSearchResult>(
+  return yield* discordApiFetch<RESTGetAPIGuildMembersSearchResult>(
     env,
     `/guilds/${guildId}/members/search?${params.toString()}`,
   );
-}
+});
 
-export async function searchGuildMessages(
+export const searchGuildMessages = Effect.fn("searchGuildMessages")(function* (
   env: DiscordApiEnv,
   guildId: string,
   query: RESTGetAPIGuildMessagesSearchQuery,
   options: { maxWaitMs?: number } = {},
-): Promise<RESTGetAPIGuildMessagesSearchResult> {
+): Effect.fn.Return<RESTGetAPIGuildMessagesSearchResult, Error> {
   const params = createDiscordGuildMessageSearchParams(query);
 
-  return discordApiFetch<RESTGetAPIGuildMessagesSearchResult>(
+  return yield* discordApiFetch<RESTGetAPIGuildMessagesSearchResult>(
     env,
     `/guilds/${guildId}/messages/search?${params.toString()}`,
     { maxWaitMs: options.maxWaitMs },
   );
-}
+});
 
-export async function getCurrentUserGuilds(
+export const getCurrentUserGuilds = Effect.fn("getCurrentUserGuilds")(function* (
   env: DiscordApiEnv,
-): Promise<RESTGetAPICurrentUserGuildsResult> {
+): Effect.fn.Return<RESTGetAPICurrentUserGuildsResult, Error> {
   const guilds: Array<RESTAPIPartialCurrentUserGuild> = [];
   let after: string | undefined;
 
@@ -404,7 +411,7 @@ export async function getCurrentUserGuilds(
       query.set("after", after);
     }
 
-    const page = await discordApiFetch<RESTGetAPICurrentUserGuildsResult>(
+    const page = yield* discordApiFetch<RESTGetAPICurrentUserGuildsResult>(
       env,
       `/users/@me/guilds?${query.toString()}`,
     );
@@ -420,24 +427,26 @@ export async function getCurrentUserGuilds(
       return guilds;
     }
   }
-}
+});
 
-export async function overwriteGuildApplicationCommands(
-  env: DiscordApiEnv,
-  applicationId: string,
-  guildId: string,
-  commands: RESTPutAPIApplicationGuildCommandsJSONBody,
-): Promise<RESTPutAPIApplicationGuildCommandsResult> {
-  return discordApiFetch<RESTPutAPIApplicationGuildCommandsResult>(
-    env,
-    `/applications/${applicationId}/guilds/${guildId}/commands`,
-    {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(commands),
-    },
-  );
-}
+export const overwriteGuildApplicationCommands = Effect.fn("overwriteGuildApplicationCommands")(
+  function* (
+    env: DiscordApiEnv,
+    applicationId: string,
+    guildId: string,
+    commands: RESTPutAPIApplicationGuildCommandsJSONBody,
+  ): Effect.fn.Return<RESTPutAPIApplicationGuildCommandsResult, Error> {
+    return yield* discordApiFetch<RESTPutAPIApplicationGuildCommandsResult>(
+      env,
+      `/applications/${applicationId}/guilds/${guildId}/commands`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(commands),
+      },
+    );
+  },
+);
 
 export type CreateGuildEmojiInput = {
   name: string;
@@ -445,23 +454,23 @@ export type CreateGuildEmojiInput = {
   reason?: string;
 };
 
-export async function createGuildEmoji(
+export const createGuildEmoji = Effect.fn("createGuildEmoji")(function* (
   env: DiscordApiEnv,
   guildId: string,
   input: CreateGuildEmojiInput,
-): Promise<RESTPostAPIGuildEmojiResult> {
+): Effect.fn.Return<RESTPostAPIGuildEmojiResult, Error> {
   const body: RESTPostAPIGuildEmojiJSONBody = {
     name: input.name,
     image: input.image,
   };
 
-  return discordApiFetch<RESTPostAPIGuildEmojiResult>(env, `/guilds/${guildId}/emojis`, {
+  return yield* discordApiFetch<RESTPostAPIGuildEmojiResult>(env, `/guilds/${guildId}/emojis`, {
     method: "POST",
     headers: createDiscordAuditLogHeaders(input.reason),
     body: JSON.stringify(body),
     maxWaitMs: 15_000,
   });
-}
+});
 
 export type CreateGuildStickerInput = {
   name: string;
@@ -473,12 +482,12 @@ export type CreateGuildStickerInput = {
   reason?: string;
 };
 
-export async function createGuildSticker(
+export const createGuildSticker = Effect.fn("createGuildSticker")(function* (
   env: DiscordApiEnv,
   guildId: string,
   input: CreateGuildStickerInput,
-): Promise<RESTPostAPIGuildStickerResult> {
-  const result = await getDiscordRestDispatcher(env.DiscordRest).request({
+): Effect.fn.Return<RESTPostAPIGuildStickerResult, Error> {
+  const result = yield* requestDiscordRest(env, {
     method: "POST",
     path: `/guilds/${guildId}/stickers`,
     headers: createDiscordAuditLogHeaders(input.reason),
@@ -499,21 +508,21 @@ export async function createGuildSticker(
   });
 
   if (!result.ok) {
-    throw createDiscordApiError(result);
+    return yield* Effect.fail(createDiscordApiError(result));
   }
 
   return parseDiscordRestBody<RESTPostAPIGuildStickerResult>(result.body);
-}
+});
 
-export async function modifyGuildMemberNickname(
+export const modifyGuildMemberNickname = Effect.fn("modifyGuildMemberNickname")(function* (
   env: DiscordApiEnv,
   guildId: string,
   userId: string,
   nick: string | null,
-): Promise<RESTPatchAPIGuildMemberResult> {
+): Effect.fn.Return<RESTPatchAPIGuildMemberResult, Error> {
   const body: RESTPatchAPIGuildMemberJSONBody = { nick };
 
-  return discordApiFetch<RESTPatchAPIGuildMemberResult>(
+  return yield* discordApiFetch<RESTPatchAPIGuildMemberResult>(
     env,
     `/guilds/${guildId}/members/${userId}`,
     {
@@ -522,20 +531,20 @@ export async function modifyGuildMemberNickname(
       body: JSON.stringify(body),
     },
   );
-}
+});
 
-export async function modifyGuildMemberTimeout(
+export const modifyGuildMemberTimeout = Effect.fn("modifyGuildMemberTimeout")(function* (
   env: DiscordApiEnv,
   guildId: string,
   userId: string,
   communicationDisabledUntil: string | null,
   reason?: string,
-): Promise<RESTPatchAPIGuildMemberResult> {
+): Effect.fn.Return<RESTPatchAPIGuildMemberResult, Error> {
   const body: RESTPatchAPIGuildMemberJSONBody = {
     communication_disabled_until: communicationDisabledUntil,
   };
 
-  return discordApiFetch<RESTPatchAPIGuildMemberResult>(
+  return yield* discordApiFetch<RESTPatchAPIGuildMemberResult>(
     env,
     `/guilds/${guildId}/members/${userId}`,
     {
@@ -544,19 +553,19 @@ export async function modifyGuildMemberTimeout(
       body: JSON.stringify(body),
     },
   );
-}
+});
 
 type DiscordApiFetchInit = RequestInit & {
   maxWaitMs?: number;
   cache?: DiscordRestRequest["cache"];
 };
 
-async function discordApiFetch<T>(
+const discordApiFetch = Effect.fn("discordApiFetch")(function* <T>(
   env: DiscordApiEnv,
   path: string,
   init: DiscordApiFetchInit = {},
-): Promise<T> {
-  const result = await getDiscordRestDispatcher(env.DiscordRest).request({
+): Effect.fn.Return<T, Error> {
+  const result = yield* requestDiscordRest(env, {
     method: init.method ?? "GET",
     path,
     headers: normalizeHeaders(init.headers),
@@ -566,10 +575,17 @@ async function discordApiFetch<T>(
   });
 
   if (!result.ok) {
-    throw createDiscordApiError(result);
+    return yield* Effect.fail(createDiscordApiError(result));
   }
 
   return parseDiscordRestBody<T>(result.body);
+});
+
+function requestDiscordRest(env: DiscordApiEnv, input: DiscordRestRequest) {
+  return platform(async (): Promise<DiscordRestResult> => {
+    const response = await getDiscordRestDispatcher(env.DiscordRest).request(input);
+    return response;
+  });
 }
 
 function parseDiscordRestBody<T>(body: string): T {
@@ -790,21 +806,23 @@ function createDiscordMessagePayload(
   return payload;
 }
 
-async function createDiscordMessageNonce(idempotencyKey: string | undefined, chunkIndex: number) {
+const createDiscordMessageNonce = Effect.fn("createDiscordMessageNonce")(function* (
+  idempotencyKey: string | undefined,
+  chunkIndex: number,
+) {
   if (!idempotencyKey) {
     return undefined;
   }
 
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${idempotencyKey}:${chunkIndex}`),
+  const digest = yield* platform(() =>
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${idempotencyKey}:${chunkIndex}`)),
   );
 
   return [...new Uint8Array(digest)]
     .slice(0, 12)
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
-}
+});
 
 function base64ToBytes(base64: string) {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));

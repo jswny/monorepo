@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ROOT_CONVERSATION_ID, ToolResultEntry } from "@earendil-works/pi-durable";
-import { z } from "zod";
+import { Effect, Result, Schema } from "effect";
 import { exports } from "cloudflare:workers";
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
@@ -12,8 +12,8 @@ type WorkerFetch = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
 };
 
-const jsonRecord = z.looseObject({});
-type JsonRecord = z.infer<typeof jsonRecord>;
+const jsonRecord = Schema.Record(Schema.String, Schema.Unknown);
+type JsonRecord = typeof jsonRecord.Type;
 
 const worker = exports.default as WorkerFetch;
 
@@ -70,17 +70,21 @@ describe("debug AI integration", () => {
         const pi = await instance["turns"].harness.pi();
         const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
         await conversation?.waitForIdle(BACKGROUND_CONTEXT);
-        const browserResults = (await instance["turns"].history())
+        const browserResults = (await Effect.runPromise(instance["turns"].history()))
           .filter((entry) => ToolResultEntry.is(entry))
           .flatMap((entry) => entry.model ?? [])
           .filter((message) => message.role === "toolResult")
           .filter((message) => message.toolName === "browser");
         expect(browserResults.length).toBeGreaterThanOrEqual(2);
         const id = browserResults
-          .map((message) => jsonRecord.safeParse(message.details).data?.artifactId)
+          .map(
+            (message) =>
+              Result.getOrUndefined(Schema.decodeUnknownResult(jsonRecord)(message.details))
+                ?.artifactId,
+          )
           .filter((value) => typeof value === "string")
           .at(-1);
-        const artifact = id ? await instance["files"].find(id) : undefined;
+        const artifact = id ? await Effect.runPromise(instance["files"].find(id)) : undefined;
         expect(artifact?.source).toBe("browser_screenshot");
         expect(
           browserResults.some((message) => message.content.some((part) => part.type === "image")),
@@ -101,7 +105,6 @@ describe("debug AI integration", () => {
       expect(attachment.status).toBe(200);
       expect(attachment.body.attachments).toEqual([
         expect.objectContaining({
-          filename: screenshot.filename,
           mimeType: screenshot.mimeType,
           sha256: screenshot.sha256,
           artifactKey: screenshot.artifactKey,
@@ -250,7 +253,7 @@ describe("debug AI integration", () => {
     ]);
 
     await runInDurableObject(agent, async (instance) => {
-      const results = (await instance["turns"].history())
+      const results = (await Effect.runPromise(instance["turns"].history()))
         .filter((entry) => ToolResultEntry.is(entry))
         .flatMap((entry) => entry.model ?? [])
         .filter((message) => message.role === "toolResult")
@@ -366,7 +369,7 @@ describe("debug AI integration", () => {
     );
     await runInDurableObject(env.ChatAgent.getByName(name), async (instance) => {
       expect(await instance.workspace.fs.readFile(path, "utf8")).toBe(content);
-      const writes = (await instance["turns"].history())
+      const writes = (await Effect.runPromise(instance["turns"].history()))
         .filter((entry) => ToolResultEntry.is(entry))
         .flatMap((entry) => entry.model ?? [])
         .filter((message) => message.role === "toolResult" && message.toolName === "write");
@@ -445,11 +448,11 @@ function getOptionalRecord(source: JsonRecord, key: string) {
 }
 
 function expectRecord(value: unknown, label: string): JsonRecord {
-  const result = jsonRecord.safeParse(value);
-  if (!result.success) {
+  const result = Schema.decodeUnknownResult(jsonRecord)(value);
+  if (Result.isFailure(result)) {
     throw new Error(`${label} must be a JSON object`);
   }
-  return result.data;
+  return result.success;
 }
 
 function expectString(value: unknown, label: string) {

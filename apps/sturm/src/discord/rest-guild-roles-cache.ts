@@ -1,3 +1,5 @@
+import { platform } from "../platform";
+import { Effect } from "effect";
 import { pruneDurableStorageRecords } from "../storage-prune";
 import type { DiscordRestCacheMode } from "./rest-member-cache";
 import { getDiscordGuildRolesGuildId } from "./rest-routes";
@@ -16,24 +18,25 @@ export class DiscordGuildRolesCacheStore {
     private readonly ttlMs: number,
   ) {}
 
-  async get(guildId: string) {
+  get = Effect.fn("get")(function* (this: DiscordGuildRolesCacheStore, guildId: string) {
     const key = getGuildRolesCacheKey(guildId);
-    const cached = await this.storage.get<DiscordGuildRolesCacheState>(key);
+    const cached = yield* platform(() => this.storage.get<DiscordGuildRolesCacheState>(key));
 
     if (!cached) {
       return undefined;
     }
 
     if (cached.expiresAt <= Date.now()) {
-      await this.storage.delete(key);
+      yield* platform(() => this.storage.delete(key));
 
       return undefined;
     }
 
     return cached;
-  }
+  });
 
-  async updateFromRestResponse(
+  updateFromRestResponse = Effect.fn("updateFromRestResponse")(function* (
+    this: DiscordGuildRolesCacheStore,
     method: string,
     path: string,
     body: string,
@@ -57,22 +60,30 @@ export class DiscordGuildRolesCacheStore {
       expiresAt: now + this.ttlMs,
     } satisfies DiscordGuildRolesCacheState;
 
-    await this.storage.put(getGuildRolesCacheKey(guildId), entry);
+    yield* platform(() => this.storage.put(getGuildRolesCacheKey(guildId), entry));
 
     return entry.expiresAt;
-  }
+  });
 
-  async pruneExpired(now = Date.now()) {
-    await pruneDurableStorageRecords<DiscordGuildRolesCacheState>(this.storage, {
+  pruneExpired = Effect.fn("pruneExpired")(function* (
+    this: DiscordGuildRolesCacheStore,
+    now: number = Date.now(),
+  ) {
+    yield* pruneDurableStorageRecords<DiscordGuildRolesCacheState>(this.storage, {
       prefix: DISCORD_GUILD_ROLES_CACHE_PREFIX,
       shouldPrune: (state) => state.expiresAt <= now,
     });
-  }
+  });
 
-  async getNextExpiry(now = Date.now()) {
-    const entries = await this.storage.list<DiscordGuildRolesCacheState>({
-      prefix: DISCORD_GUILD_ROLES_CACHE_PREFIX,
-    });
+  getNextExpiry = Effect.fn("getNextExpiry")(function* (
+    this: DiscordGuildRolesCacheStore,
+    now: number = Date.now(),
+  ) {
+    const entries = yield* platform(() =>
+      this.storage.list<DiscordGuildRolesCacheState>({
+        prefix: DISCORD_GUILD_ROLES_CACHE_PREFIX,
+      }),
+    );
 
     let next: number | undefined;
 
@@ -83,7 +94,7 @@ export class DiscordGuildRolesCacheStore {
     }
 
     return next;
-  }
+  });
 }
 
 function getGuildRolesCacheKey(guildId: string) {

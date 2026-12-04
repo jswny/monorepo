@@ -1,35 +1,37 @@
-import { z } from "zod";
+import { Result, Schema } from "effect";
 import type { DiscordChatDeliveryRecord } from "./delivery";
 
 const SNAPSHOT_VERSION = 2;
 const DISCORD_DELIVERY_FIBER_PREFIX = "discord-response-delivery:";
 
-const snapshotBase = z.object({
-  kind: z.literal("discord_response_delivery"),
-  version: z.literal(SNAPSHOT_VERSION),
-  correlationId: z.string(),
+const snapshotBase = Schema.Struct({
+  kind: Schema.Literal("discord_response_delivery"),
+  version: Schema.Literal(SNAPSHOT_VERSION),
+  correlationId: Schema.String,
 });
 
-const discordAnswer = z.object({
-  text: z.string(),
-  reachedWorkLimit: z.boolean(),
+const discordAnswer = Schema.Struct({
+  text: Schema.String,
+  reachedWorkLimit: Schema.Boolean,
 });
 
-export type DiscordAnswer = z.infer<typeof discordAnswer>;
+export type DiscordAnswer = typeof discordAnswer.Type;
 
-const deliverySnapshot = z.discriminatedUnion("action", [
-  snapshotBase.extend({
-    action: z.literal("chat_response"),
+const deliverySnapshot = Schema.Union([
+  Schema.Struct({
+    ...snapshotBase.fields,
+    action: Schema.Literal("chat_response"),
     answer: discordAnswer,
   }),
-  snapshotBase.extend({
-    action: z.literal("failure"),
-    error: z.string(),
-    userMessage: z.string().optional(),
+  Schema.Struct({
+    ...snapshotBase.fields,
+    action: Schema.Literal("failure"),
+    error: Schema.String,
+    userMessage: Schema.optional(Schema.String),
   }),
 ]);
 
-export type DiscordDeliveryFiberSnapshot = z.infer<typeof deliverySnapshot>;
+export type DiscordDeliveryFiberSnapshot = typeof deliverySnapshot.Type;
 
 export function createDiscordDeliveryFiberSnapshot(
   record: DiscordChatDeliveryRecord,
@@ -62,7 +64,7 @@ export function createFailedDiscordDeliveryFiberSnapshot(
 export function parseDiscordDeliveryFiberSnapshot(
   value: unknown,
 ): DiscordDeliveryFiberSnapshot | null {
-  return deliverySnapshot.safeParse(value).data ?? null;
+  return Result.getOrUndefined(Schema.decodeUnknownResult(deliverySnapshot)(value)) ?? null;
 }
 
 export function getDiscordDeliveryFiberName(correlationId: string) {

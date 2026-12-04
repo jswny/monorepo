@@ -1,27 +1,33 @@
 import { WORKSPACE_ROOT } from "@cloudflare/computer";
 import type { Workspace } from "@cloudflare/computer";
 import { createPiTools } from "@cloudflare/computer/tools/pi-ai";
-import type { CreatePiToolsResult } from "@cloudflare/computer/tools/pi-ai";
+import type { PiToolCall, PiToolResult } from "@cloudflare/computer/tools/pi-ai";
 import { posix } from "node:path";
-import { z } from "zod";
+import { Effect, Result, Schema } from "effect";
+import { platform } from "../platform";
 
-const pathInput = z.object({ path: z.string() });
+const pathInput = Schema.Struct({ path: Schema.String });
 
-export function createWorkspaceTools(workspace: Workspace): CreatePiToolsResult {
+export function createWorkspaceTools(workspace: Workspace) {
   const { tools, execute } = createPiTools({ workspace, root: WORKSPACE_ROOT });
   return {
     tools,
-    async execute(call, context) {
+    execute: Effect.fn("executeWorkspaceTool")(function* (
+      call: PiToolCall,
+    ): Effect.fn.Return<PiToolResult, Error> {
       if (call.name === "delete") {
-        const { data } = pathInput.safeParse(call.arguments);
-        if (data && posix.resolve(WORKSPACE_ROOT, data.path) === WORKSPACE_ROOT) {
+        const input = Schema.decodeUnknownResult(pathInput)(call.arguments);
+        if (
+          Result.isSuccess(input) &&
+          posix.resolve(WORKSPACE_ROOT, input.success.path) === WORKSPACE_ROOT
+        ) {
           return {
             isError: true,
             content: [{ type: "text", text: "Delete files or directories inside /workspace." }],
           };
         }
       }
-      return execute(call, context);
-    },
+      return yield* platform((abortSignal) => execute(call, { abortSignal }));
+    }),
   };
 }

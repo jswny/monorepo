@@ -1,3 +1,4 @@
+import { Cause, Effect } from "effect";
 import { DiscordApiError, getChannelMessages } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
 import { resolveDiscordMessageAuthorDisplayNames } from "./discord/message-authors";
@@ -31,11 +32,11 @@ export type DiscordMessageHistoryResponse = {
 
 export type DiscordMessageHistoryMessage = DiscordRetrievedMessage;
 
-export async function readEarlierDiscordMessages(
+export const readEarlierDiscordMessages = Effect.fn("readEarlierDiscordMessages")(function* (
   env: DiscordMessageHistoryEnv,
   context: DiscordMessageHistoryContext,
   input: DiscordMessageHistoryInput,
-): Promise<DiscordMessageHistoryResponse> {
+): Effect.fn.Return<DiscordMessageHistoryResponse> {
   const explicitBeforeMessageId = input.beforeMessageId?.trim() || undefined;
 
   if (explicitBeforeMessageId && !isDiscordSnowflake(explicitBeforeMessageId)) {
@@ -46,26 +47,27 @@ export async function readEarlierDiscordMessages(
     return failure(context, "DISCORD_TOKEN is not configured.");
   }
 
-  if (!context.guildId) {
+  const { guildId, channelId } = context;
+  if (!guildId) {
     return failure(context, "Discord message history requires a server context.");
   }
 
-  if (!context.channelId || !isDiscordSnowflake(context.channelId)) {
+  if (!channelId || !isDiscordSnowflake(channelId)) {
     return failure(context, "Discord message history requires a real current channel ID.");
   }
 
   const beforeMessageId = explicitBeforeMessageId ?? context.initialBeforeMessageId;
 
-  try {
-    const fetchedMessages = await getChannelMessages(env, context.channelId, {
+  return yield* Effect.gen(function* (): Effect.fn.Return<DiscordMessageHistoryResponse, Error> {
+    const fetchedMessages = yield* getChannelMessages(env, channelId, {
       limit: DISCORD_MESSAGE_HISTORY_PAGE_SIZE,
       beforeMessageId,
       maxWaitMs: DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
     });
 
-    const authorDisplayNames = await resolveDiscordMessageAuthorDisplayNames(
+    const authorDisplayNames = yield* resolveDiscordMessageAuthorDisplayNames(
       env,
-      context.guildId,
+      guildId,
       fetchedMessages,
       DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
     );
@@ -85,12 +87,17 @@ export async function readEarlierDiscordMessages(
         )
         .reverse(),
     };
-  } catch (error) {
-    logDiscordMessageHistoryFailure(error, context, beforeMessageId);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        const error = Cause.squash(cause);
+        logDiscordMessageHistoryFailure(error, context, beforeMessageId);
 
-    return failure(context, formatDiscordMessageHistoryError(error));
-  }
-}
+        return failure(context, formatDiscordMessageHistoryError(error));
+      }),
+    ),
+  );
+});
 
 function failure(
   context: DiscordMessageHistoryContext,

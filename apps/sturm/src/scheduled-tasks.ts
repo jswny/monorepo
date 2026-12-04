@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { Effect, Result, Semaphore, Schema } from "effect";
+import { platform } from "./platform";
 import {
   discordAppContextSchema,
   discordChannelContextSchema,
@@ -34,29 +35,22 @@ export type ScheduledChannelTaskPayload = {
 // SDK schedules and Discord admissions are separate durable records. Serialize their
 // cutover so a due callback can only admit work for the published revision.
 export class ScheduledTaskRevisions {
-  private change = Promise.resolve();
+  private readonly change = Semaphore.makeUnsafe(1);
 
   constructor(private readonly storage: DurableObjectStorage) {}
 
-  async run<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = this.change;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    this.change = promise;
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      resolve();
-    }
+  run<A, E>(operation: Effect.Effect<A, E>) {
+    return this.change.withPermit(operation);
   }
 
-  async isCurrent(task: ScheduledChannelTaskPayload) {
-    const stored = await this.storage.get<string | null>(`scheduled:revision:${task.taskId}`);
-    return stored === task.revision;
+  isCurrent(task: ScheduledChannelTaskPayload) {
+    return platform(() =>
+      this.storage.get<string | null>(`scheduled:revision:${task.taskId}`),
+    ).pipe(Effect.map((stored) => stored === task.revision));
   }
 
-  async publish(taskId: string, revision: string | null) {
-    await this.storage.put(`scheduled:revision:${taskId}`, revision);
+  publish(taskId: string, revision: string | null) {
+    return platform(() => this.storage.put(`scheduled:revision:${taskId}`, revision));
   }
 }
 
@@ -82,10 +76,10 @@ export type UpdateScheduledChannelTaskInput = {
 };
 
 export type ScheduledTaskController = {
-  schedule(input: ScheduleChannelTaskInput): Promise<ScheduleChannelTaskResult>;
-  list(): Promise<ListScheduledChannelTasksResult>;
-  cancel(scheduleId: string): Promise<CancelScheduledChannelTaskResult>;
-  update(input: UpdateScheduledChannelTaskInput): Promise<UpdateScheduledChannelTaskResult>;
+  schedule(input: ScheduleChannelTaskInput): Effect.Effect<ScheduleChannelTaskResult>;
+  list(): Effect.Effect<ListScheduledChannelTasksResult>;
+  cancel(scheduleId: string): Effect.Effect<CancelScheduledChannelTaskResult>;
+  update(input: UpdateScheduledChannelTaskInput): Effect.Effect<UpdateScheduledChannelTaskResult>;
 };
 
 export type ScheduleChannelTaskResult = {
@@ -186,24 +180,24 @@ export function summarizeScheduledChannelTask(
   };
 }
 
-const scheduledChannelTaskSchema = z.object({
-  kind: z.literal("discord_channel_task"),
-  taskId: z.string(),
-  revision: z.string().optional(),
-  guildId: z.string(),
-  channelId: z.string(),
-  channel: discordChannelContextSchema.optional(),
-  app: discordAppContextSchema.optional(),
-  appPermissions: discordPermissionContextSchema.optional(),
-  createdByUserId: z.string().optional(),
-  createdByUser: discordUserIdentitySchema.optional(),
-  instruction: z.string(),
-  createdAt: z.string(),
+const scheduledChannelTaskSchema = Schema.Struct({
+  kind: Schema.Literal("discord_channel_task"),
+  taskId: Schema.String,
+  revision: Schema.optional(Schema.String),
+  guildId: Schema.String,
+  channelId: Schema.String,
+  channel: Schema.optional(discordChannelContextSchema),
+  app: Schema.optional(discordAppContextSchema),
+  appPermissions: Schema.optional(discordPermissionContextSchema),
+  createdByUserId: Schema.optional(Schema.String),
+  createdByUser: Schema.optional(discordUserIdentitySchema),
+  instruction: Schema.String,
+  createdAt: Schema.String,
 });
 
 export function getScheduledChannelTaskPayload(
   value: unknown,
 ): ScheduledChannelTaskPayload | undefined {
-  const result = scheduledChannelTaskSchema.safeParse(value);
-  return result.success ? result.data : undefined;
+  const result = Schema.decodeUnknownResult(scheduledChannelTaskSchema)(value);
+  return Result.getOrUndefined(result);
 }

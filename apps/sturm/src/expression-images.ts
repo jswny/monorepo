@@ -1,3 +1,5 @@
+import { platform } from "./platform";
+import { Effect, Result } from "effect";
 import { PermissionFlagsBits } from "discord-api-types/v10";
 import type { ArtifactFiles, ArtifactResolver, StoredResponseArtifact } from "./artifacts";
 import { requireDiscordPermission } from "./discord/permissions";
@@ -50,84 +52,88 @@ type PrepareStaticExpressionArtifactOptions = {
   targetNamePlural: string;
 };
 
-export async function prepareStaticExpressionArtifact(
-  context: StaticExpressionRequestContext,
-  artifactId: string,
-  options: PrepareStaticExpressionArtifactOptions,
-): Promise<
-  | {
-      ok: true;
-      guildId: string;
-      artifact: StaticExpressionSource;
-      baseFields: StaticExpressionBaseFields;
+export const prepareStaticExpressionArtifact = Effect.fn("prepareStaticExpressionArtifact")(
+  function* (
+    context: StaticExpressionRequestContext,
+    artifactId: string,
+    options: PrepareStaticExpressionArtifactOptions,
+  ): Effect.fn.Return<
+    | {
+        ok: true;
+        guildId: string;
+        artifact: StaticExpressionSource;
+        baseFields: StaticExpressionBaseFields;
+      }
+    | {
+        ok: false;
+        baseFields: StaticExpressionBaseFields;
+        error: string;
+      },
+    Error
+  > {
+    const baseFields: StaticExpressionBaseFields = {
+      guildId: context.guildId,
+      callerUserId: context.userId,
+      sourceArtifactId: artifactId,
+    };
+
+    if (!context.guildId) {
+      return {
+        ok: false,
+        baseFields,
+        error: `${capitalize(options.targetNamePlural)} can only be created in a Discord server.`,
+      };
     }
-  | {
-      ok: false;
-      baseFields: StaticExpressionBaseFields;
-      error: string;
+
+    const permission = requireDiscordPermission(
+      context.userPermissions,
+      PermissionFlagsBits.CreateGuildExpressions,
+      {
+        deniedMessage: `You need Discord's Create Guild Expressions permission to create ${options.targetNamePlural}.`,
+      },
+    );
+
+    if (!permission.ok) {
+      return {
+        ok: false,
+        baseFields,
+        error: permission.error,
+      };
     }
-> {
-  const baseFields: StaticExpressionBaseFields = {
-    guildId: context.guildId,
-    callerUserId: context.userId,
-    sourceArtifactId: artifactId,
-  };
 
-  if (!context.guildId) {
+    const { resolveArtifact } = context;
+    const storedArtifact = resolveArtifact ? yield* resolveArtifact(artifactId) : undefined;
+
+    const artifact = storedArtifact ? toStaticExpressionSource(storedArtifact) : undefined;
+
+    baseFields.sourceArtifactSource = artifact?.source;
+    baseFields.sourceFilename = artifact?.filename;
+
+    if (!artifact) {
+      return {
+        ok: false,
+        baseFields,
+        error:
+          "That artifact reference is not available in the current conversation context. Use a listed artifactId, or ask the user to reattach the image.",
+      };
+    }
+
+    if (!isSupportedStaticImageArtifact(artifact)) {
+      return {
+        ok: false,
+        baseFields,
+        error: `Only static PNG, JPEG, WebP, or GIF image artifacts can be made into ${options.targetNamePlural}.`,
+      };
+    }
+
     return {
-      ok: false,
+      ok: true,
+      guildId: context.guildId,
+      artifact,
       baseFields,
-      error: `${capitalize(options.targetNamePlural)} can only be created in a Discord server.`,
     };
-  }
-
-  const permission = requireDiscordPermission(
-    context.userPermissions,
-    PermissionFlagsBits.CreateGuildExpressions,
-    {
-      deniedMessage: `You need Discord's Create Guild Expressions permission to create ${options.targetNamePlural}.`,
-    },
-  );
-
-  if (!permission.ok) {
-    return {
-      ok: false,
-      baseFields,
-      error: permission.error,
-    };
-  }
-
-  const storedArtifact = await context.resolveArtifact?.(artifactId);
-
-  const artifact = storedArtifact ? toStaticExpressionSource(storedArtifact) : undefined;
-
-  baseFields.sourceArtifactSource = artifact?.source;
-  baseFields.sourceFilename = artifact?.filename;
-
-  if (!artifact) {
-    return {
-      ok: false,
-      baseFields,
-      error:
-        "That artifact reference is not available in the current conversation context. Use a listed artifactId, or ask the user to reattach the image.",
-    };
-  }
-
-  if (!isSupportedStaticImageArtifact(artifact)) {
-    return {
-      ok: false,
-      baseFields,
-      error: `Only static PNG, JPEG, WebP, or GIF image artifacts can be made into ${options.targetNamePlural}.`,
-    };
-  }
-
-  return {
-    ok: true,
-    guildId: context.guildId,
-    artifact,
-    baseFields,
-  };
-}
+  },
+);
 
 function capitalize(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1);
@@ -148,7 +154,7 @@ export function isSupportedStaticImageArtifact(artifact: StaticExpressionSource)
   return /\.(png|jpe?g|webp|gif)$/i.test(artifact.filename);
 }
 
-export async function transformStaticArtifactImage(
+export const transformStaticArtifactImage = Effect.fn("transformStaticArtifactImage")(function* (
   env: StaticExpressionImageEnv,
   files: ArtifactFiles,
   artifact: StaticExpressionSource,
@@ -157,11 +163,14 @@ export async function transformStaticArtifactImage(
     sizePx: number;
     maxBytes: number;
   },
-): Promise<{ ok: true; image: StaticExpressionImage } | { ok: false; error: string }> {
+): Effect.fn.Return<
+  { ok: true; image: StaticExpressionImage } | { ok: false; error: string },
+  Error
+> {
   let lastSizeBytes: number | undefined;
 
   for (const quality of TRANSFORM_QUALITIES) {
-    const source = await openStaticArtifactImageSource(files, artifact, options.targetName);
+    const source = yield* openStaticArtifactImageSource(files, artifact, options.targetName);
 
     if (!source.ok) {
       return {
@@ -170,26 +179,26 @@ export async function transformStaticArtifactImage(
       };
     }
 
-    let transformed: ImageTransformationResult;
-
-    try {
-      const outputOptions: ImageOutputOptions = {
-        anim: false,
-        format: STATIC_EXPRESSION_MIME_TYPE,
-      };
-      if (quality !== undefined) {
-        outputOptions.quality = quality;
-      }
-      // oxlint-disable-next-line typescript/no-unsafe-argument -- R2 returns a byte stream, but its body declaration omits the chunk type.
-      transformed = await env.IMAGES.input(source.body)
-        .transform({
-          background: "rgba(0,0,0,0)",
-          fit: "pad",
-          height: options.sizePx,
-          width: options.sizePx,
-        })
-        .output(outputOptions);
-    } catch (error) {
+    const outputOptions: ImageOutputOptions = {
+      anim: false,
+      format: STATIC_EXPRESSION_MIME_TYPE,
+      quality,
+    };
+    const result = yield* Effect.result(
+      platform(() =>
+        // oxlint-disable-next-line typescript/no-unsafe-argument -- R2 returns a byte stream with an untyped body.
+        env.IMAGES.input(source.body)
+          .transform({
+            background: "rgba(0,0,0,0)",
+            fit: "pad",
+            height: options.sizePx,
+            width: options.sizePx,
+          })
+          .output(outputOptions),
+      ),
+    );
+    if (Result.isFailure(result)) {
+      const error = result.failure;
       logWarn("Discord expression image transform failed", {
         targetName: options.targetName,
         artifactId: artifact.artifactId,
@@ -204,7 +213,8 @@ export async function transformStaticArtifactImage(
       };
     }
 
-    const buffer = await new Response(transformed.image()).arrayBuffer();
+    const transformed = result.success;
+    const buffer = yield* platform(() => new Response(transformed.image()).arrayBuffer());
     const bytes = new Uint8Array(buffer);
     const contentType = transformed.contentType();
     lastSizeBytes = bytes.byteLength;
@@ -243,7 +253,7 @@ export async function transformStaticArtifactImage(
       lastSizeBytes ? ` (${lastSizeBytes} bytes)` : ""
     }. Discord ${options.targetName}s must be at most ${options.maxBytes} bytes.`,
   };
-}
+});
 
 function toStaticExpressionSource(artifact: StoredResponseArtifact): StaticExpressionSource {
   const dimensions = getArtifactDimensions(artifact);
@@ -277,18 +287,12 @@ function getArtifactDimensions(artifact: StoredResponseArtifact) {
   }
 }
 
-async function openStaticArtifactImageSource(
+const openStaticArtifactImageSource = Effect.fn("openStaticArtifactImageSource")(function* (
   files: ArtifactFiles,
   artifact: StaticExpressionSource,
   targetName: string,
-): Promise<
-  | { ok: true; body: ReadableStream }
-  | {
-      ok: false;
-      error: string;
-    }
-> {
-  const object = await files.open(artifact);
+): Effect.fn.Return<{ ok: true; body: ReadableStream } | { ok: false; error: string }, Error> {
+  const object = yield* files.open(artifact);
   if (object) {
     return { ok: true, body: object.body };
   }
@@ -304,7 +308,7 @@ async function openStaticArtifactImageSource(
     ok: false,
     error: `The stored image artifact was unavailable for that ${targetName}.`,
   };
-}
+});
 
 export function createDataUri(mimeType: string, base64: string) {
   return `data:${mimeType};base64,${base64}`;

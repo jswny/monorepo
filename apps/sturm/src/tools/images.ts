@@ -1,12 +1,11 @@
 import { defineDiscordTool } from "./definition";
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 import { generateImage } from "../images";
 import type { ImageEnv } from "../images";
 import type { ArtifactFiles } from "../artifacts";
-import { storedArtifactSchema } from "../discord/turn";
 import { DEFAULT_IMAGE_ASPECT_RATIO, DEFAULT_IMAGE_RESOLUTION } from "../model";
 
-const imageAspectRatioSchema = z.enum([
+const imageAspectRatioSchema = Schema.Literals([
   "1:1",
   "2:3",
   "3:2",
@@ -19,17 +18,12 @@ const imageAspectRatioSchema = z.enum([
   "21:9",
 ]);
 
-const imageResolutionSchema = z.enum(["1K", "2K", "4K"]);
+const imageResolutionSchema = Schema.Literals(["1K", "2K", "4K"]);
 
-const generateImageResponseSchema = z.object({
-  success: z.boolean().describe("Whether image generation completed"),
-  artifact: storedArtifactSchema.optional(),
-  aspectRatio: imageAspectRatioSchema.optional().describe("Generated image aspect ratio"),
-  resolution: imageResolutionSchema.optional().describe("Generated image resolution tier"),
-  error: z.string().optional().describe("Error message when generation failed"),
-});
-
-type GenerateImageToolResponse = z.infer<typeof generateImageResponseSchema>;
+type ImageGeneration = Effect.Success<ReturnType<typeof generateImage>>;
+type GenerateImageToolResponse = ImageGeneration["response"] & {
+  artifact: ImageGeneration["artifact"];
+};
 
 type ImageRequestContext = {
   correlationId?: string;
@@ -49,36 +43,25 @@ export function createImageTools(
       recovery: "effect",
       description:
         "Generate an image and retain its original as a frozen artifact. Use its artifact ID with attachFile to send it or saveArtifact to make a workspace copy.",
-      input: z.object({
-        prompt: z.string().min(1).describe("Detailed visual prompt for the image generator"),
-        aspectRatio: imageAspectRatioSchema
-          .optional()
-          .describe(
-            `Image aspect ratio. Default ${DEFAULT_IMAGE_ASPECT_RATIO}. Use 1:1 unless the user asks for portrait, landscape, wide, tall, or a specific ratio.`,
-          ),
-        resolution: imageResolutionSchema
-          .optional()
-          .describe(
-            `Image resolution tier. Default ${DEFAULT_IMAGE_RESOLUTION}. Use higher values only when the user asks for high resolution or extra detail.`,
-          ),
+      input: Schema.Struct({
+        prompt: Schema.String.check(Schema.isMinLength(1)).annotate({
+          description: "Detailed visual prompt for the image generator",
+        }),
+        aspectRatio: Schema.optionalKey(
+          imageAspectRatioSchema.annotate({
+            description: `Image aspect ratio. Default ${DEFAULT_IMAGE_ASPECT_RATIO}. Use 1:1 unless the user asks for portrait, landscape, wide, tall, or a specific ratio.`,
+          }),
+        ),
+        resolution: Schema.optionalKey(
+          imageResolutionSchema.annotate({
+            description: `Image resolution tier. Default ${DEFAULT_IMAGE_RESOLUTION}. Use higher values only when the user asks for high resolution or extra detail.`,
+          }),
+        ),
       }),
-      execute: async ({ prompt, aspectRatio, resolution }, abortSignal) => {
-        const { artifact, response } = await generateImage(
-          env,
-          files,
-          {
-            prompt,
-            aspectRatio,
-            resolution,
-          },
-          {
-            correlation: getImageGenerationCorrelation(options.discordRequest),
-            signal: abortSignal,
-          },
-        );
-
-        return { ...response, artifact };
-      },
+      execute: (input) =>
+        generateImage(env, files, input, {
+          correlation: getImageGenerationCorrelation(options.discordRequest),
+        }).pipe(Effect.map(({ artifact, response }) => ({ ...response, artifact }))),
       format: formatGenerateImageOutput,
     }),
   };

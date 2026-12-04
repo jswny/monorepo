@@ -1,3 +1,4 @@
+import { Clock, Data, Effect } from "effect";
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import type { DiscordAnswer } from "./delivery-fiber";
 import {
@@ -36,33 +37,41 @@ export type DiscordDeliveryRunnerOptions = {
   files: ArtifactFiles;
   deliveries: DiscordDeliveryStore;
   componentPrompts: DiscordComponentPromptStore;
-  closeProgress(correlationId: string): Promise<void>;
-  compactedArtifactIds(): Promise<ReadonlySet<string> | undefined>;
-  updateAssistantHistory(correlationId: string, text: string): Promise<void>;
-  resetSession(record: DiscordResetDeliveryRecord): Promise<DiscordChatResponse>;
-  afterFailedDelivery?(record: DiscordDeliveryRecord): Promise<void> | void;
-  afterReset?(record: DiscordResetDeliveryRecord): Promise<void> | void;
+  closeProgress(correlationId: string): Effect.Effect<void, Error>;
+  compactedArtifactIds(): Effect.Effect<ReadonlySet<string> | undefined, Error>;
+  updateAssistantHistory(correlationId: string, text: string): Effect.Effect<void, Error>;
+  resetSession(record: DiscordResetDeliveryRecord): Effect.Effect<DiscordChatResponse, Error>;
+  afterFailedDelivery?(record: DiscordDeliveryRecord): Effect.Effect<void>;
+  afterReset?(record: DiscordResetDeliveryRecord): Effect.Effect<void>;
 };
 
 type DiscordDeliveryFailureOptions = {
   userMessage?: string;
 };
 
+class DiscordDeliveryFailure extends Data.TaggedError("DiscordDeliveryFailure")<{
+  message: string;
+}> {}
+
 export class DiscordDeliveryRunner {
   constructor(private options: DiscordDeliveryRunnerOptions) {}
 
-  async deliverChatResponse(record: DiscordDeliveryRecord, answer: DiscordAnswer) {
+  deliverChatResponse = Effect.fn("deliverChatResponse")(function* (
+    this: DiscordDeliveryRunner,
+    record: DiscordDeliveryRecord,
+    answer: DiscordAnswer,
+  ) {
     if (record.type !== "chat") {
       return;
     }
     const correlationId = getDeliveryCorrelationId(record);
 
-    const freshRecord = (await this.options.deliveries.getDelivery(correlationId)) ?? record;
+    const freshRecord = (yield* this.options.deliveries.getDelivery(correlationId)) ?? record;
 
     if (freshRecord.type !== "chat") {
       return;
     }
-    await this.options.closeProgress(correlationId);
+    yield* this.options.closeProgress(correlationId);
 
     const rawText = answer.text.trim();
     const text = stripModelThinkingTraces(rawText);
@@ -75,7 +84,7 @@ export class DiscordDeliveryRunner {
         ...getDeliveryLogContext(freshRecord),
         responseTargetType: freshRecord.responseTarget.type,
       });
-      await this.options.deliveries.completeDelivery(freshRecord, "delivered");
+      yield* this.options.deliveries.completeDelivery(freshRecord, "delivered");
 
       return;
     }
@@ -85,12 +94,13 @@ export class DiscordDeliveryRunner {
 
     const responseText = reachedMaxStepsWithoutText ? MAX_STEPS_REACHED_RESPONSE : text;
 
-    const componentPrompt = freshRecord.componentPromptId
-      ? await this.options.componentPrompts.get(freshRecord.componentPromptId)
+    const componentPromptId = freshRecord.componentPromptId;
+    const componentPrompt = componentPromptId
+      ? yield* this.options.componentPrompts.get(componentPromptId)
       : undefined;
 
-    try {
-      const retained = artifacts.length ? await this.options.compactedArtifactIds() : undefined;
+    yield* Effect.gen({ self: this }, function* () {
+      const retained = artifacts.length ? yield* this.options.compactedArtifactIds() : undefined;
       const historyArtifacts = retained
         ? artifacts.filter((item) => retained.has(item.id))
         : artifacts;
@@ -101,14 +111,18 @@ export class DiscordDeliveryRunner {
         .filter(Boolean)
         .join("\n\n");
       if (historyText !== rawText) {
-        await this.options.updateAssistantHistory(correlationId, historyText);
+        yield* this.options.updateAssistantHistory(correlationId, historyText);
       }
-    } catch (error) {
-      logError("Discord assistant history update failed", error, {
-        sequence: freshRecord.sequence,
-        ...getDeliveryLogContext(freshRecord),
-      });
-    }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          logError("Discord assistant history update failed", error, {
+            sequence: freshRecord.sequence,
+            ...getDeliveryLogContext(freshRecord),
+          });
+        }),
+      ),
+    );
 
     const renderedText = renderDiscordResponseTemplate(responseText);
 
@@ -129,24 +143,27 @@ export class DiscordDeliveryRunner {
     if (componentPrompt) {
       Object.assign(response, createComponentPromptResponse(componentPrompt));
     }
-    await this.deliverResponse(freshRecord, response, artifacts);
-    await this.options.deliveries.completeDelivery(freshRecord, "delivered");
-  }
+    yield* this.deliverResponse(freshRecord, response, artifacts);
+    yield* this.options.deliveries.completeDelivery(freshRecord, "delivered");
+  });
 
-  async processReset(record: DiscordResetDeliveryRecord) {
-    try {
-      await this.options.deliveries.markRunning(getDeliveryCorrelationId(record));
-      const response = await this.options.resetSession(record);
-      await this.deliverResponse(record, response);
-      await this.options.deliveries.completeDelivery(record, "delivered");
-    } catch (error) {
-      await this.failDelivery(record, getErrorMessage(error));
-    } finally {
-      await this.options.afterReset?.(record);
-    }
-  }
+  processReset = Effect.fn("processReset")(function* (
+    this: DiscordDeliveryRunner,
+    record: DiscordResetDeliveryRecord,
+  ) {
+    yield* Effect.gen({ self: this }, function* () {
+      yield* this.options.deliveries.markRunning(getDeliveryCorrelationId(record));
+      const response = yield* this.options.resetSession(record);
+      yield* this.deliverResponse(record, response);
+      yield* this.options.deliveries.completeDelivery(record, "delivered");
+    }).pipe(
+      Effect.catch((error) => this.failDelivery(record, getErrorMessage(error))),
+      Effect.ensuring(this.options.afterReset?.(record) ?? Effect.void),
+    );
+  });
 
-  async failDelivery(
+  failDelivery = Effect.fn("failDiscordDelivery")(function* (
+    this: DiscordDeliveryRunner,
     record: DiscordDeliveryRecord,
     error: string,
     options: DiscordDeliveryFailureOptions = {},
@@ -158,39 +175,48 @@ export class DiscordDeliveryRunner {
       responseTargetType: record.responseTarget.type,
     });
 
-    try {
-      await this.options.closeProgress(getDeliveryCorrelationId(record));
-      const latest = await this.options.deliveries.getDelivery(getDeliveryCorrelationId(record));
+    const correlationId = getDeliveryCorrelationId(record);
+    yield* Effect.gen({ self: this }, function* () {
+      yield* this.options.closeProgress(correlationId);
+      const latest = yield* this.options.deliveries.getDelivery(correlationId);
       if (!latest?.responseProgress?.nextPart) {
-        await this.deliverFailure(record, error, options);
+        yield* this.deliverFailure(record, error, options);
       }
-    } finally {
-      await this.options.deliveries.completeDelivery(record, "failed", error);
-      await this.options.afterFailedDelivery?.(record);
-    }
-  }
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen({ self: this }, function* () {
+          yield* this.options.deliveries.completeDelivery(record, "failed", error);
+          yield* this.options.afterFailedDelivery?.(record) ?? Effect.void;
+        }).pipe(Effect.orDie),
+      ),
+    );
+  });
 
-  async waitForDebugQueuedResponse(targetId: string) {
-    const deadline = Date.now() + DISCORD_DEBUG_RESPONSE_TIMEOUT_MS;
+  waitForDebugQueuedResponse = Effect.fn("waitForDebugQueuedResponse")(function* (
+    this: DiscordDeliveryRunner,
+    targetId: string,
+  ) {
+    const deadline = (yield* Clock.currentTimeMillis) + DISCORD_DEBUG_RESPONSE_TIMEOUT_MS;
 
-    while (Date.now() < deadline) {
-      const result = await this.options.deliveries.getDebugResult(targetId);
+    while ((yield* Clock.currentTimeMillis) < deadline) {
+      const result = yield* this.options.deliveries.getDebugResult(targetId);
 
       if (!result) {
-        await sleep(DISCORD_DEBUG_RESPONSE_POLL_MS);
+        yield* Effect.sleep(DISCORD_DEBUG_RESPONSE_POLL_MS);
         continue;
       }
 
-      await this.options.deliveries.deleteDebugResult(targetId);
+      yield* this.options.deliveries.deleteDebugResult(targetId);
 
       if (result.status === "failed") {
-        throw new Error(result.error);
+        return yield* new DiscordDeliveryFailure({ message: result.error });
       }
 
       if (!result.artifacts?.length) {
         return result.response;
       }
-      const artifacts = await hydrateStoredResponseArtifacts(this.options.files, result.artifacts);
+      const stored = result.artifacts;
+      const artifacts = yield* hydrateStoredResponseArtifacts(this.options.files, stored);
       return { ...result.response, attachments: createDiscordResponseAttachments(artifacts) };
     }
 
@@ -198,16 +224,20 @@ export class DiscordDeliveryRunner {
       targetId,
       timeoutMs: DISCORD_DEBUG_RESPONSE_TIMEOUT_MS,
     });
-    throw new Error(`Debug queued response ${targetId} was not produced.`);
-  }
+    return yield* new DiscordDeliveryFailure({
+      message: `Debug queued response ${targetId} was not produced.`,
+    });
+  });
 
-  private async deliverResponse(
+  private deliverResponse = Effect.fn("deliverDiscordResponse")(function* (
+    this: DiscordDeliveryRunner,
     record: DiscordDeliveryRecord,
     response: DiscordChatResponse,
     artifacts: Array<StoredResponseArtifact> = [],
   ) {
-    if (record.responseTarget.type === "debug") {
-      await this.options.deliveries.putDebugResult(record.responseTarget.id, {
+    const target = record.responseTarget;
+    if (target.type === "debug") {
+      yield* this.options.deliveries.putDebugResult(target.id, {
         status: "completed",
         response,
         artifacts: artifacts.length ? artifacts : undefined,
@@ -218,35 +248,38 @@ export class DiscordDeliveryRunner {
 
     const attachments = artifacts.length
       ? createDiscordResponseAttachments(
-          await hydrateStoredResponseArtifacts(this.options.files, artifacts),
+          yield* hydrateStoredResponseArtifacts(this.options.files, artifacts),
         )
       : (response.attachments ?? []);
     const correlationId = getDeliveryCorrelationId(record);
     const options = {
       idempotencyKey: correlationId,
-      sendPart: async (index: number, kind: "edit" | "create", send: () => Promise<void>) => {
-        if (isDiscordInteractionExpired(record)) {
-          throw new Error("Discord interaction expired before response delivery.");
-        }
-        if (await this.options.deliveries.beginResponsePart(correlationId, index, kind)) {
-          await send();
-          await this.options.deliveries.completeResponsePart(correlationId, index);
-        }
-      },
+      sendPart: (index: number, kind: "edit" | "create", send: Effect.Effect<void, Error>) =>
+        Effect.gen({ self: this }, function* () {
+          if (isDiscordInteractionExpired(record)) {
+            return yield* new DiscordDeliveryFailure({
+              message: "Discord interaction expired before response delivery.",
+            });
+          }
+          if (yield* this.options.deliveries.beginResponsePart(correlationId, index, kind)) {
+            yield* send;
+            yield* this.options.deliveries.completeResponsePart(correlationId, index);
+          }
+        }),
     };
 
-    if (record.responseTarget.type === "channel_message") {
+    if (target.type === "channel_message") {
       logInfo("Sending Discord channel message", {
         sequence: record.sequence,
         ...getDeliveryLogContext(record),
-        channelId: record.responseTarget.channelId,
+        channelId: target.channelId,
         contentLength: response.content.length,
         attachments: attachments?.length ?? 0,
       });
 
-      const messageCount = await deliverChannelMessage(
+      const messageCount = yield* deliverChannelMessage(
         this.options.env,
-        record.responseTarget.channelId,
+        target.channelId,
         response.content,
         attachments,
         response.components ?? [],
@@ -257,7 +290,7 @@ export class DiscordDeliveryRunner {
       logInfo("Sent Discord channel message", {
         sequence: record.sequence,
         ...getDeliveryLogContext(record),
-        channelId: record.responseTarget.channelId,
+        channelId: target.channelId,
         contentLength: response.content.length,
         messageCount,
         attachments: attachments?.length ?? 0,
@@ -267,9 +300,11 @@ export class DiscordDeliveryRunner {
     }
 
     if (isDiscordInteractionExpired(record)) {
-      throw new Error("Discord interaction expired before response delivery.");
+      return yield* new DiscordDeliveryFailure({
+        message: "Discord interaction expired before response delivery.",
+      });
     }
-    await waitForDiscordDeferredResponse(record);
+    yield* waitForDiscordDeferredResponse(record);
     logInfo("Editing Discord interaction response", {
       sequence: record.sequence,
       ...getDeliveryLogContext(record),
@@ -277,9 +312,9 @@ export class DiscordDeliveryRunner {
       attachments: attachments?.length ?? 0,
     });
 
-    const messageCount = await deliverInteractionResponse(
+    const messageCount = yield* deliverInteractionResponse(
       this.options.env,
-      record.responseTarget,
+      target,
       record.type === "chat" ? record.request.channelId : record.channelId,
       response.content,
       attachments,
@@ -295,15 +330,17 @@ export class DiscordDeliveryRunner {
       messageCount,
       attachments: attachments?.length ?? 0,
     });
-  }
+  });
 
-  private async deliverFailure(
+  private deliverFailure = Effect.fn("deliverDiscordFailure")(function* (
+    this: DiscordDeliveryRunner,
     record: DiscordDeliveryRecord,
     error: string,
     options: DiscordDeliveryFailureOptions,
   ) {
-    if (record.responseTarget.type === "debug") {
-      await this.options.deliveries.putDebugResult(record.responseTarget.id, {
+    const target = record.responseTarget;
+    if (target.type === "debug") {
+      yield* this.options.deliveries.putDebugResult(target.id, {
         status: "failed",
         error,
       });
@@ -311,24 +348,26 @@ export class DiscordDeliveryRunner {
       return;
     }
 
-    if (record.responseTarget.type === "channel_message" || isDiscordInteractionExpired(record)) {
+    if (target.type === "channel_message" || isDiscordInteractionExpired(record)) {
       return;
     }
 
-    await waitForDiscordDeferredResponse(record);
+    yield* waitForDiscordDeferredResponse(record);
 
-    try {
-      await editOriginalInteractionResponse(
-        record.responseTarget,
-        options.userMessage ?? "Sorry, I could not complete that request.",
-      );
-    } catch (editError) {
-      logError("Discord failure response edit failed", editError, {
-        sequence: record.sequence,
-        ...getDeliveryLogContext(record),
-      });
-    }
-  }
+    yield* editOriginalInteractionResponse(
+      target,
+      options.userMessage ?? "Sorry, I could not complete that request.",
+    ).pipe(
+      Effect.catch((editError) =>
+        Effect.sync(() => {
+          logError("Discord failure response edit failed", editError, {
+            sequence: record.sequence,
+            ...getDeliveryLogContext(record),
+          });
+        }),
+      ),
+    );
+  });
 }
 
 function getDeliveryLogContext(record: DiscordDeliveryRecord) {
@@ -338,15 +377,15 @@ function getDeliveryLogContext(record: DiscordDeliveryRecord) {
   };
 }
 
-async function waitForDiscordDeferredResponse(record: DiscordDeliveryRecord) {
+const waitForDiscordDeferredResponse = Effect.fn("waitForDiscordDeferredResponse")(function* (
+  record: DiscordDeliveryRecord,
+) {
   const readyAt = Date.parse(record.createdAt) + DISCORD_DEFERRED_RESPONSE_SETTLE_MS;
-
-  const delayMs = readyAt - Date.now();
-
+  const delayMs = readyAt - (yield* Clock.currentTimeMillis);
   if (delayMs > 0) {
-    await sleep(delayMs);
+    yield* Effect.sleep(delayMs);
   }
-}
+});
 
 function shouldSuppressEmptyResponse(
   record: DiscordDeliveryRecord,
@@ -359,10 +398,4 @@ function shouldSuppressEmptyResponse(
     text.trim().length === 0 &&
     artifacts.length === 0
   );
-}
-
-function sleep(ms: number) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
