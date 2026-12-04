@@ -41,6 +41,7 @@ export type DiscordDeliveryRunnerOptions = {
   maxSteps: number;
   deliveries: DiscordDeliveryStore;
   componentPrompts: DiscordComponentPromptStore;
+  compactedArtifactIds(): Promise<ReadonlySet<string> | undefined>;
   updateMessageInHistory(message: UIMessage): Promise<void>;
   resetSession(record: DiscordResetDeliveryRecord): Promise<DiscordChatResponse>;
   afterFailedDelivery?(record: DiscordDeliveryRecord): Promise<void> | void;
@@ -93,26 +94,29 @@ export class DiscordDeliveryRunner {
       ? await this.options.componentPrompts.get(freshRecord.componentPromptId)
       : undefined;
 
-    const historyText = [
-      createAssistantHistoryText(responseText, artifacts),
-      componentPrompt ? formatComponentPromptHistoryText(componentPrompt) : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-
-    if (historyText !== rawText) {
-      try {
+    try {
+      const retained = artifacts.length ? await this.options.compactedArtifactIds() : undefined;
+      const historyArtifacts = retained
+        ? artifacts.filter((item) => retained.has(item.id))
+        : artifacts;
+      const historyText = [
+        createAssistantHistoryText(responseText, historyArtifacts),
+        componentPrompt ? formatComponentPromptHistoryText(componentPrompt) : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      if (historyText !== rawText) {
         await this.options.updateMessageInHistory(
-          withAssistantText(message, historyText, artifacts, {
+          withAssistantText(message, historyText, historyArtifacts, {
             preserveToolActivity: reachedMaxStepsWithoutText,
           }),
         );
-      } catch (error) {
-        logError("Discord assistant history update failed", error, {
-          sequence: freshRecord.sequence,
-          ...getDeliveryLogContext(freshRecord),
-        });
       }
+    } catch (error) {
+      logError("Discord assistant history update failed", error, {
+        sequence: freshRecord.sequence,
+        ...getDeliveryLogContext(freshRecord),
+      });
     }
 
     const renderedText = renderDiscordResponseTemplate(responseText);

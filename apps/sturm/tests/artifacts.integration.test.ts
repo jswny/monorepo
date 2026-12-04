@@ -250,7 +250,10 @@ describe("conversation files", () => {
           ...first,
           filename: "reaction.png",
         });
-        expect((await instance["files"].list()).artifacts).toHaveLength(1);
+        const snapshot = await instance["files"].find(z.string().parse(first.artifactId));
+        expect(snapshot).toBeDefined();
+        const objectPrefix = snapshot?.artifactKey.replace(/[^/]+$/, "");
+        expect((await env.ARTIFACTS_BUCKET.list({ prefix: objectPrefix })).objects).toHaveLength(1);
 
         const editedBytes = new TextEncoder().encode("changed after selection");
         await instance.workspace.fs.writeFile("/workspace/reaction.png", editedBytes);
@@ -335,7 +338,7 @@ describe("conversation files", () => {
     });
   });
 
-  it("finds artifacts after compaction and reclaims a retired generation after reset", async () => {
+  it("reclaims compacted artifacts after queued delivery and preserves retained references", async () => {
     const turn = createTurn();
     const agent = await getChannelAgent(turn);
     const { id, artifactKey, hashKey, generation } = await runInDurableObject(
@@ -351,6 +354,32 @@ describe("conversation files", () => {
           bytes: PNG_BYTES,
           metadata: { prompt: "An earlier image", model: "test-model" },
         });
+        const recent = await files.save({
+          source: "browser_screenshot",
+          filename: "recent.png",
+          mimeType: "image/png",
+          bytes: PNG_BYTES,
+          metadata: { correlationId: turn.correlationId },
+        });
+        const discarded = await files.save({
+          source: "browser_screenshot",
+          filename: "discarded.png",
+          mimeType: "image/png",
+          bytes: PNG_BYTES,
+          metadata: { correlationId: turn.correlationId },
+        });
+        const generation = await files.generation();
+        const hashKey = artifact.artifactKey.replace(/[^/]+$/, artifact.sha256);
+        const hashSnapshot = {
+          ...artifact,
+          id: `${Date.now()}-${crypto.randomUUID()}`,
+          artifactKey: hashKey,
+        };
+        const droppedAlias = { ...hashSnapshot, id: `${Date.now()}-${crypto.randomUUID()}` };
+        await env.ARTIFACTS_BUCKET.put(hashKey, PNG_BYTES);
+        for (const item of [hashSnapshot, droppedAlias]) {
+          await state.storage.put(`artifacts:catalog:${generation}:${item.id}`, item);
+        }
 
         const legacy = { ...artifact, id: "legacy-image", artifactKey: "tests/legacy.png" };
         await env.ARTIFACTS_BUCKET.put(legacy.artifactKey, PNG_BYTES);
@@ -358,18 +387,30 @@ describe("conversation files", () => {
           createDiscordUserMessage({
             ...turn,
             correlationId: "earlier-turn",
-            artifacts: [legacy],
+            artifacts: [discarded, droppedAlias, legacy],
           }),
         );
+        await deliveries.queueAttachment(turn.correlationId, discarded);
 
         const pi = await instance["turns"].harness.pi();
         await pi.commit(async (tx) => {
-          const kept = await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: "test.recent" });
+          const kept = await tx.appendEntry(ROOT_CONVERSATION_ID, {
+            kind: "test.recent",
+            model: [
+              { role: "user", content: `Recent screenshot ${recent.id}`, timestamp: Date.now() },
+            ],
+          });
           await tx.appendEntry(ROOT_CONVERSATION_ID, {
             kind: CompactionEntry.kind,
             head: kept.id,
             data: { reason: "threshold" },
-            model: [{ role: "user", content: "Compacted earlier context", timestamp: Date.now() }],
+            model: [
+              {
+                role: "user",
+                content: `Kept artifacts ${artifact.id} and ${hashSnapshot.id}`,
+                timestamp: Date.now(),
+              },
+            ],
           });
         }, BACKGROUND_CONTEXT);
 
@@ -377,11 +418,9 @@ describe("conversation files", () => {
           (await instance["turns"].history()).some((entry) => entry.kind === "sturm.history"),
         ).toBe(false);
         const tools = instance["createDiscordPiTools"](turn, undefined);
-        expect(await executeTool(tools, "listArtifacts", {})).toMatchObject({
-          artifacts: [{ artifactId: artifact.id, filename: "earlier.png" }],
-        });
+        expect(tools).not.toHaveProperty("listArtifacts");
         const additional = await Promise.all(
-          Array.from({ length: 22 }, (_, index) =>
+          Array.from({ length: 102 }, (_, index) =>
             files.save({
               source: "browser_screenshot",
               filename: `shot-${index}.png`,
@@ -391,29 +430,12 @@ describe("conversation files", () => {
             }),
           ),
         );
-        expect(new Set([artifact, ...additional].map((item) => item.artifactKey)).size).toBe(23);
+        expect(new Set([artifact, ...additional].map((item) => item.artifactKey)).size).toBe(103);
         expect(additional.every((item) => item.sha256 === artifact.sha256)).toBe(true);
         const objects = await Promise.all(
           additional.map((item) => env.ARTIFACTS_BUCKET.head(item.artifactKey)),
         );
         expect(objects.every((object) => object?.size === PNG_BYTES.byteLength)).toBe(true);
-        const page = await files.list();
-        expect(page.artifacts).toHaveLength(20);
-        if (!page.nextCursor) {
-          throw new Error("The artifact catalog did not return a cursor");
-        }
-        const lastPage = await files.list(page.nextCursor);
-        expect(lastPage.artifacts).toHaveLength(3);
-        expect(lastPage.nextCursor).toBeUndefined();
-        expect([...page.artifacts, ...lastPage.artifacts].map((item) => item.id).sort()).toEqual(
-          [artifact, ...additional].map((item) => item.id).sort(),
-        );
-        const generation = await files.generation();
-        const hashKey = artifact.artifactKey.replace(/[^/]+$/, artifact.sha256);
-        const hashSnapshot = { ...artifact, id: "prior-snapshot", artifactKey: hashKey };
-        await env.ARTIFACTS_BUCKET.put(hashKey, PNG_BYTES);
-        await state.storage.put(`artifacts:catalog:${generation}:${hashSnapshot.id}`, hashSnapshot);
-
         expect(env.DISCORD_TOKEN).toBeFalsy();
         for (const artifactId of [artifact.id, hashSnapshot.id]) {
           expect(
@@ -427,7 +449,7 @@ describe("conversation files", () => {
             error: "Discord emoji upload failed: DISCORD_TOKEN is not configured.",
           });
         }
-        for (const artifactId of [legacy.id, legacy.artifactKey]) {
+        for (const artifactId of [discarded.id, droppedAlias.id, legacy.id, legacy.artifactKey]) {
           expect(
             await executeTool(tools, "createGuildEmojiFromArtifact", {
               artifactId,
@@ -435,8 +457,30 @@ describe("conversation files", () => {
             }),
           ).toMatchObject({ ok: false, error: expect.stringContaining("not available") });
         }
+        expect(await instance["resolveDiscordArtifact"](turn, recent.id)).toEqual(recent);
         expect(await files.open(legacy)).toBeUndefined();
-        await deliveries.completeDelivery(record, "delivered");
+        await instance.cleanupRetiredArtifacts();
+        expect(await env.ARTIFACTS_BUCKET.head(discarded.artifactKey)).not.toBeNull();
+        const runner = instance["createDiscordDeliveryRunner"]();
+        await runner.deliverChatResponse(record, {
+          id: "queued-before-compaction",
+          role: "assistant",
+          parts: [{ type: "text", text: "Here is the queued file." }],
+        });
+        expect(await runner.waitForDebugQueuedResponse(turn.correlationId)).toMatchObject({
+          attachments: [{ filename: discarded.filename, base64: bytesToBase64(PNG_BYTES) }],
+        });
+        await instance.cleanupRetiredArtifacts();
+        await instance.cleanupRetiredArtifacts();
+        expect(await files.find(discarded.id)).toBeUndefined();
+        expect(await files.find(droppedAlias.id)).toBeUndefined();
+        expect(await env.ARTIFACTS_BUCKET.head(discarded.artifactKey)).toBeNull();
+        expect(await env.ARTIFACTS_BUCKET.head(hashKey)).not.toBeNull();
+        expect(await env.ARTIFACTS_BUCKET.head(recent.artifactKey)).not.toBeNull();
+        expect(
+          (await env.ARTIFACTS_BUCKET.list({ prefix: artifact.artifactKey.replace(/[^/]+$/, "") }))
+            .objects,
+        ).toHaveLength(3);
         return {
           id: artifact.id,
           artifactKey: artifact.artifactKey,
@@ -526,7 +570,6 @@ describe("conversation files", () => {
       }
       await refused;
 
-      expect(await files.list()).toMatchObject({ artifacts: [] });
       expect(await files.open({ artifactKey: oldKey })).toBeUndefined();
       expect(await env.ARTIFACTS_BUCKET.head(oldKey)).not.toBeNull();
       await expect(files.pruneRetired()).rejects.toThrow("Injected R2 deletion failure");

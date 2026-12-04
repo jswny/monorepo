@@ -104,27 +104,5 @@ export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolO
         }
       },
     }),
-    listArtifacts: tool({
-      description: "Find frozen files from the current channel session, newest first.",
-      inputSchema: z.object({
-        before: artifactId.optional().describe("Cursor from the previous page."),
-      }),
-      execute: async ({ before }) => {
-        if (!options.resolveArtifact) {
-          return { artifacts: [] };
-        }
-        const { artifacts, nextCursor } = await files.list(before);
-        return {
-          artifacts: artifacts.map(({ id, filename, mimeType, source, sizeBytes }) => ({
-            artifactId: id,
-            filename,
-            mimeType,
-            source,
-            sizeBytes,
-          })),
-          nextCursor,
-        };
-      },
-    }),
   };
 }

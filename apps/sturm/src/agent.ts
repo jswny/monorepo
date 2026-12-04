@@ -154,6 +154,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     affinity: () => this.sessionAffinity,
     step: (id, step) => this.reportPiStep(id, step),
     deliver: (id) => this.observePiTurn(id),
+    scheduleArtifactCleanup: () => this.scheduleArtifactCleanup(),
     channelContext: this.channelContext,
     guildMemoryReflection: (ai) => {
       const runner = this.createGuildMemoryReflectionRunner(ai);
@@ -648,19 +649,37 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   async cleanupRetiredArtifacts() {
-    const pending = await this.files.pruneRetired().catch((error: unknown) => {
-      logWarn("Retired Discord artifact cleanup failed", {
+    const pending = await this.withDiscordAdmission(async () => {
+      const retired = await this.files.pruneRetired();
+      if (await this.turns.hasActiveTurnOrCompaction()) {
+        return true;
+      }
+      const compacted = await this.turns.compactedArtifactContext();
+      if (!compacted) {
+        return retired;
+      }
+      if ((await this.discordDeliveries.listActiveDeliveryRecords(1)).length) {
+        return true;
+      }
+      const more = await this.files.pruneCompacted(compacted.head, compacted.artifactIds);
+      return retired || more;
+    }).catch((error: unknown) => {
+      logWarn("Discord artifact cleanup failed", {
         agentName: this.name,
         error: getErrorMessage(error),
       });
       return true;
     });
     if (pending) {
-      // The due time distinguishes the next wake from a callback that is still running.
-      const due =
-        Math.ceil(Date.now() / ARTIFACT_CLEANUP_INTERVAL_MS + 1) * ARTIFACT_CLEANUP_INTERVAL_MS;
-      await this.schedule(new Date(due), "cleanupRetiredArtifacts", due, { idempotent: true });
+      await this.scheduleArtifactCleanup();
     }
+  }
+
+  private async scheduleArtifactCleanup() {
+    // The due time distinguishes the next wake from a callback that is still running.
+    const due =
+      Math.ceil(Date.now() / ARTIFACT_CLEANUP_INTERVAL_MS + 1) * ARTIFACT_CLEANUP_INTERVAL_MS;
+    await this.schedule(new Date(due), "cleanupRetiredArtifacts", due, { idempotent: true });
   }
 
   async housekeeping() {
@@ -1057,6 +1076,10 @@ export class DiscordChannelAgent extends Agent<Env> {
       return undefined;
     }
 
+    const compacted = await this.turns.compactedArtifactContext();
+    if (compacted && !compacted.artifactIds.has(artifactId)) {
+      return undefined;
+    }
     return this.files.find(artifactId);
   }
 
@@ -1416,6 +1439,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       maxSteps: this.maxSteps,
       deliveries: this.discordDeliveries,
       componentPrompts: this.componentPrompts,
+      compactedArtifactIds: async () => (await this.turns.compactedArtifactContext())?.artifactIds,
       updateMessageInHistory: async (message) => {
         await this.turns.updateHistory(message);
       },

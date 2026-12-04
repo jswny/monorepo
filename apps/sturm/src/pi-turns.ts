@@ -4,6 +4,8 @@ import type { Context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import {
+  CompactionEntry,
+  CompactionTask,
   createRegistry,
   defineDocFamily,
   defineTask,
@@ -123,6 +125,7 @@ type PiTurnHost = {
   affinity: () => string | undefined;
   step: (correlationId: string, step: number) => Promise<void>;
   deliver: (correlationId: string) => Promise<void>;
+  scheduleArtifactCleanup: () => Promise<void>;
   channelContext: ChannelContextStore;
   guildMemoryReflection: (
     ai: ReturnType<typeof createSturmPiAI>,
@@ -235,6 +238,15 @@ export class PiTurns {
           ],
           tasks: [deliver, this.channelContextReflection, this.guildMemoryReflection],
           hooks: [
+            hook(CompactionTask, {
+              beforeCompact: async () => {
+                await host.scheduleArtifactCleanup().catch((error: unknown) => {
+                  logWarn("Could not schedule compacted artifact cleanup", {
+                    error: getErrorMessage(error),
+                  });
+                });
+              },
+            }),
             hook(ToolTask, {
               beforeTool: (call, api, context) =>
                 this.reportBrowserTool(call, api, context, "started"),
@@ -435,6 +447,32 @@ export class PiTurns {
 
   async history() {
     return this.harness.messages();
+  }
+
+  async compactedArtifactContext() {
+    const pi = await this.harness.pi();
+    const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BG);
+    const view = await conversation?.context(BG);
+    if (!view?.head || !CompactionEntry.is(view.head)) {
+      return undefined;
+    }
+
+    const artifactIds = new Set<string>();
+    for (const message of view.messages) {
+      const text =
+        typeof message.content === "string"
+          ? message.content
+          : message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+      for (const id of text.matchAll(/\b\d+-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/g)) {
+        artifactIds.add(id[0]);
+      }
+    }
+    return { head: view.head.id, artifactIds };
+  }
+
+  async hasActiveTurnOrCompaction() {
+    const live = await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BG);
+    return Boolean(live?.run || live?.compactions?.length);
   }
 
   async updateHistory(message: UIMessage) {

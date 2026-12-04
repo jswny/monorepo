@@ -7,7 +7,7 @@ const MANAGED_OBJECTS = "sturm-artifacts/v1/";
 const GENERATION_KEY = "artifacts:generation";
 const RETIRED_PREFIX = "artifacts:retired:";
 const CATALOG_PREFIX = "artifacts:catalog:";
-const ARTIFACT_PAGE_SIZE = 20;
+const COMPACTION_KEY = "artifacts:compaction";
 const CLEANUP_PAGE_SIZE = 100;
 // Keep sweeping a retired generation past any in-flight R2 write from before reset.
 const RETIRE_GRACE_MS = 5 * 60 * 1000;
@@ -169,23 +169,49 @@ export class ArtifactFiles {
     return generation === (await this.generation()) ? artifact : undefined;
   }
 
-  async list(before?: string) {
+  async pruneCompacted(head: number, retainedIds: ReadonlySet<string>) {
     const generation = await this.generation();
     const prefix = catalogPrefix(generation);
+    const progress = await this.storage.get<{ generation: number; head: number; cursor?: string }>(
+      COMPACTION_KEY,
+    );
+    const sameCompaction = progress?.generation === generation && progress.head === head;
+    if (sameCompaction && progress.cursor === undefined) {
+      return false;
+    }
     const entries = await this.storage.list<StoredResponseArtifact>({
       prefix,
-      end: before ? `${prefix}${before}` : undefined,
-      reverse: true,
-      limit: ARTIFACT_PAGE_SIZE + 1,
+      startAfter: sameCompaction ? progress.cursor : undefined,
+      limit: CLEANUP_PAGE_SIZE,
     });
-    if (generation !== (await this.generation())) {
-      return { artifacts: [] };
+    const removed = [...entries].filter(([, artifact]) => !retainedIds.has(artifact.id));
+    if (removed.length) {
+      // Earlier snapshots can share a content-keyed object. Protect any key
+      // that the current context can still reach, even outside this page.
+      const retainedKeys = new Set<string>();
+      const catalogKeys = [...retainedIds].map((id) => `${prefix}${id}`);
+      for (let index = 0; index < catalogKeys.length; index += CLEANUP_PAGE_SIZE) {
+        const retained = await this.storage.get<StoredResponseArtifact>(
+          catalogKeys.slice(index, index + CLEANUP_PAGE_SIZE),
+        );
+        for (const artifact of retained.values()) {
+          retainedKeys.add(artifact.artifactKey);
+        }
+      }
+      const objects = new Set<string>();
+      for (const [, { artifactKey }] of removed) {
+        if (!retainedKeys.has(artifactKey)) {
+          objects.add(artifactKey);
+        }
+      }
+      if (objects.size) {
+        await this.bucket.delete([...objects]);
+      }
+      await this.storage.delete(removed.map(([key]) => key));
     }
-    const artifacts = [...entries.values()].slice(0, ARTIFACT_PAGE_SIZE);
-    return {
-      artifacts,
-      nextCursor: entries.size > ARTIFACT_PAGE_SIZE ? artifacts.at(-1)?.id : undefined,
-    };
+    const cursor = entries.size === CLEANUP_PAGE_SIZE ? [...entries.keys()].at(-1) : undefined;
+    await this.storage.put(COMPACTION_KEY, { generation, head, cursor });
+    return cursor !== undefined;
   }
 
   async retire(resetSequence: number) {
