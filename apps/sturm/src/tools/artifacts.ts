@@ -13,6 +13,7 @@ const workspacePath = z.string().trim().min(1);
 
 export type ArtifactToolOptions = {
   resolveArtifact?: ArtifactResolver;
+  getQueuedAttachments?: () => Promise<ReadonlyArray<StoredResponseArtifact> | undefined>;
   queueAttachment?: (artifact: StoredResponseArtifact) => Promise<StoredResponseArtifact>;
 };
 
@@ -43,7 +44,10 @@ export function createArtifactTools(files: ArtifactFiles, options: ArtifactToolO
           const artifact =
             "artifactId" in source
               ? await options.resolveArtifact?.(source.artifactId)
-              : await files.snapshot(source.path, abortSignal);
+              : await files.snapshot(source.path, {
+                  signal: abortSignal,
+                  queued: await options.getQueuedAttachments?.(),
+                });
           if (!artifact) {
             return {
               success: false,

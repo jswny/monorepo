@@ -221,24 +221,61 @@ describe("conversation files", () => {
   it("pins workspace bytes through edits and eviction and isolates artifact IDs by channel", async () => {
     const turn = createTurn();
     const agent = await getChannelAgent(turn);
-    const artifactId = await runInDurableObject(agent, async (instance, state) => {
-      const deliveries = new DiscordDeliveryStore(state.storage);
-      const record = await createDelivery(deliveries, turn);
-      const tools = instance["createDiscordPiTools"](turn, undefined);
-      await instance.workspace.fs.writeFile("/workspace/reaction.png", PNG_BYTES);
-      const first = await executeTool(tools, "attachFile", { source: { path: "reaction.png" } });
-      expect(first).toMatchObject({ success: true, queued: true, artifactId: expect.any(String) });
-      expect(await executeTool(tools, "attachFile", { source: { path: "reaction.png" } })).toEqual(
-        first,
-      );
+    const { originalId, editedId, editedBytes } = await runInDurableObject(
+      agent,
+      async (instance, state) => {
+        const deliveries = new DiscordDeliveryStore(state.storage);
+        const record = await createDelivery(deliveries, turn);
+        const tools = instance["createDiscordPiTools"](turn, undefined);
+        await instance.workspace.fs.writeFile("/workspace/reaction.png", PNG_BYTES);
+        const first = await executeTool(tools, "attachFile", {
+          source: { path: "reaction.png" },
+          filename: "renamed.png",
+        });
+        expect(first).toMatchObject({
+          success: true,
+          queued: true,
+          artifactId: expect.any(String),
+        });
+        expect(
+          await executeTool(tools, "attachFile", {
+            source: { path: "/workspace/reaction.png" },
+            filename: "renamed.png",
+          }),
+        ).toEqual(first);
+        expect(
+          await executeTool(tools, "attachFile", { source: { path: "reaction.png" } }),
+        ).toEqual({
+          ...first,
+          filename: "reaction.png",
+        });
+        expect((await instance["files"].list()).artifacts).toHaveLength(1);
 
-      expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
-        artifacts: [{ id: first.artifactId, source: "workspace_export" }],
-      });
-      await instance.workspace.fs.writeFile("/workspace/reaction.png", "changed after selection");
-      await deliveries.completeDelivery(record, "delivered");
-      return z.string().parse(first.artifactId);
-    });
+        const editedBytes = new TextEncoder().encode("changed after selection");
+        await instance.workspace.fs.writeFile("/workspace/reaction.png", editedBytes);
+        const edited = await executeTool(tools, "attachFile", { source: { path: "reaction.png" } });
+        expect(edited).toMatchObject({
+          success: true,
+          queued: true,
+          artifactId: expect.any(String),
+        });
+        expect(edited.artifactId).not.toBe(first.artifactId);
+
+        expect(await deliveries.getDelivery(turn.correlationId)).toMatchObject({
+          artifacts: [
+            { id: first.artifactId, source: "workspace_export", filename: "renamed.png" },
+            { id: first.artifactId, source: "workspace_export", filename: "reaction.png" },
+            { id: edited.artifactId, source: "workspace_export", filename: "reaction.png" },
+          ],
+        });
+        await deliveries.completeDelivery(record, "delivered");
+        return {
+          originalId: z.string().parse(first.artifactId),
+          editedId: z.string().parse(edited.artifactId),
+          editedBytes,
+        };
+      },
+    );
 
     await evictDurableObject(agent);
     await agent.getDebugDiscordStatus(turn.correlationId);
@@ -250,12 +287,18 @@ describe("conversation files", () => {
       }
       expect(
         await hydrateStoredResponseArtifacts(instance["files"], original.artifacts),
-      ).toMatchObject([{ id: artifactId, base64: bytesToBase64(PNG_BYTES) }]);
+      ).toMatchObject([
+        { id: originalId, base64: bytesToBase64(PNG_BYTES) },
+        { id: originalId, base64: bytesToBase64(PNG_BYTES) },
+        { id: editedId, base64: bytesToBase64(editedBytes) },
+      ]);
 
       const next = { ...turn, correlationId: `${turn.correlationId}-follow-up` };
       const record = await createDelivery(deliveries, next);
       const tools = instance["createDiscordPiTools"](next, undefined);
-      expect(await executeTool(tools, "attachFile", { source: { artifactId } })).toMatchObject({
+      expect(
+        await executeTool(tools, "attachFile", { source: { artifactId: originalId } }),
+      ).toMatchObject({
         success: true,
         queued: true,
       });
@@ -266,7 +309,7 @@ describe("conversation files", () => {
         parts: [{ type: "text", text: "Here it is." }],
       });
       const debugResult = await deliveries.getDebugResult(next.correlationId);
-      expect(debugResult).toMatchObject({ artifacts: [{ id: artifactId }] });
+      expect(debugResult).toMatchObject({ artifacts: [{ id: originalId }] });
       expect(debugResult?.status === "completed" && debugResult.response).not.toHaveProperty(
         "attachments",
       );
@@ -281,7 +324,9 @@ describe("conversation files", () => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const record = await createDelivery(deliveries, unrelated);
       const tools = instance["createDiscordPiTools"](unrelated, undefined);
-      expect(await executeTool(tools, "attachFile", { source: { artifactId } })).toMatchObject({
+      expect(
+        await executeTool(tools, "attachFile", { source: { artifactId: originalId } }),
+      ).toMatchObject({
         success: false,
         error: expect.stringContaining("unavailable"),
       });
@@ -292,7 +337,7 @@ describe("conversation files", () => {
   it("finds artifacts after compaction and reclaims a retired generation after reset", async () => {
     const turn = createTurn();
     const agent = await getChannelAgent(turn);
-    const { id, artifactKey, generation } = await runInDurableObject(
+    const { id, artifactKey, hashKey, generation } = await runInDurableObject(
       agent,
       async (instance, state) => {
         const files = instance["files"];
@@ -345,6 +390,12 @@ describe("conversation files", () => {
             }),
           ),
         );
+        expect(new Set([artifact, ...additional].map((item) => item.artifactKey)).size).toBe(23);
+        expect(additional.every((item) => item.sha256 === artifact.sha256)).toBe(true);
+        const objects = await Promise.all(
+          additional.map((item) => env.ARTIFACTS_BUCKET.head(item.artifactKey)),
+        );
+        expect(objects.every((object) => object?.size === PNG_BYTES.byteLength)).toBe(true);
         const page = await files.list();
         expect(page.artifacts).toHaveLength(20);
         if (!page.nextCursor) {
@@ -356,8 +407,14 @@ describe("conversation files", () => {
         expect([...page.artifacts, ...lastPage.artifacts].map((item) => item.id).sort()).toEqual(
           [artifact, ...additional].map((item) => item.id).sort(),
         );
+        const generation = await files.generation();
+        const hashKey = artifact.artifactKey.replace(/[^/]+$/, artifact.sha256);
+        const hashSnapshot = { ...artifact, id: "prior-snapshot", artifactKey: hashKey };
+        await env.ARTIFACTS_BUCKET.put(hashKey, PNG_BYTES);
+        await state.storage.put(`artifacts:catalog:${generation}:${hashSnapshot.id}`, hashSnapshot);
+
         expect(env.DISCORD_TOKEN).toBeFalsy();
-        for (const artifactId of [artifact.id, legacy.id]) {
+        for (const artifactId of [artifact.id, hashSnapshot.id, legacy.id]) {
           expect(
             await executeTool(tools, "createGuildEmojiFromArtifact", {
               artifactId,
@@ -379,7 +436,8 @@ describe("conversation files", () => {
         return {
           id: artifact.id,
           artifactKey: artifact.artifactKey,
-          generation: await files.generation(),
+          hashKey,
+          generation,
         };
       },
     );
@@ -406,6 +464,7 @@ describe("conversation files", () => {
       expect(current.artifactKey).not.toBe(artifactKey);
       await files.pruneRetired();
       expect(await env.ARTIFACTS_BUCKET.head(artifactKey)).toBeNull();
+      expect(await env.ARTIFACTS_BUCKET.head(hashKey)).toBeNull();
       expect(await env.ARTIFACTS_BUCKET.head(current.artifactKey)).not.toBeNull();
     });
   });

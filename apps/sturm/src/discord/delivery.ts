@@ -278,9 +278,10 @@ export class DiscordDeliveryStore {
       }
 
       const attachments = record.artifacts ?? [];
+      // Suppress duplicate files within this reply even when their snapshots have separate keys.
       const existing = attachments.find(
         (selected) =>
-          selected.artifactKey === artifact.artifactKey &&
+          selected.sha256 === artifact.sha256 &&
           selected.filename === artifact.filename &&
           selected.mimeType === artifact.mimeType &&
           selected.description === artifact.description,

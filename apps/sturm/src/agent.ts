@@ -973,6 +973,12 @@ export class DiscordChannelAgent extends Agent<Env> {
           : undefined,
         scheduledTasks: turn ? this.createScheduledTaskController(turn) : undefined,
         userPrompts: turn ? this.createUserPromptController(turn) : undefined,
+        getQueuedAttachments: turn?.correlationId
+          ? async () => {
+              const record = await this.discordDeliveries.getDelivery(turn.correlationId);
+              return record?.type === "chat" ? record.artifacts : undefined;
+            }
+          : undefined,
         queueAttachment: turn?.correlationId
           ? (artifact) => this.discordDeliveries.queueAttachment(turn.correlationId, artifact)
           : undefined,

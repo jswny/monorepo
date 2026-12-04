@@ -111,38 +111,51 @@ export class ArtifactFiles {
     options: { generation?: number; signal?: AbortSignal } = {},
   ) {
     const generation = options.generation ?? (await this.generation());
-    const { bytes, ...metadata } = input;
-    const sha256 = await hashSha256(bytes);
-    const artifactKey = `${this.objectPrefix(generation)}${sha256}`;
+    return this.writeSnapshot(input, await hashSha256(input.bytes), generation, options.signal);
+  }
+
+  private async writeSnapshot(
+    { bytes, ...metadata }: StoreArtifactInput,
+    sha256: string,
+    generation: number,
+    signal?: AbortSignal,
+  ) {
+    const id = `${Date.now()}-${crypto.randomUUID()}`;
+    const artifactKey = `${this.objectPrefix(generation)}${id}`;
     const artifact = {
       ...metadata,
-      id: `${Date.now()}-${crypto.randomUUID()}`,
-      filename: sanitizeArtifactFilename(input.filename, "file.bin"),
+      id,
+      filename: sanitizeArtifactFilename(metadata.filename, "file.bin"),
       artifactKey,
       sha256,
       sizeBytes: bytes.byteLength,
     };
 
-    options.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     if (generation !== (await this.generation())) {
       throw new AttachmentSelectionError("This channel was reset while saving the file.");
     }
 
     // Content and storage identity stay fixed. Names and MIME types live in the catalog.
-    await this.bucket.put(artifactKey, bytes, { onlyIf: { etagDoesNotMatch: "*" } });
+    const written = await this.bucket.put(artifactKey, bytes, {
+      onlyIf: { etagDoesNotMatch: "*" },
+    });
+    if (!written) {
+      throw new Error("Snapshot object already exists.");
+    }
     const accepted = await this.storage.transaction(async (txn) => {
       if (generation !== ((await txn.get<number>(GENERATION_KEY)) ?? 0)) {
         await txn.put(`${RETIRED_PREFIX}${generation}`, Date.now() + RETIRE_GRACE_MS);
         return false;
       }
-      if (options.signal?.aborted) {
+      if (signal?.aborted) {
         return false;
       }
       await txn.put(`${catalogPrefix(generation)}${artifact.id}`, artifact);
       return true;
     });
     if (!accepted) {
-      options.signal?.throwIfAborted();
+      signal?.throwIfAborted();
       throw new AttachmentSelectionError("This channel was reset while saving the file.");
     }
     return artifact;
@@ -220,7 +233,10 @@ export class ArtifactFiles {
     return !artifact.artifactKey.startsWith(MANAGED_OBJECTS);
   }
 
-  async snapshot(inputPath: string, signal?: AbortSignal) {
+  async snapshot(
+    inputPath: string,
+    { signal, queued }: { signal?: AbortSignal; queued?: ReadonlyArray<StoredResponseArtifact> },
+  ) {
     const generation = await this.generation();
     const path = resolveWorkspaceFilePath(inputPath);
     if (!path) {
@@ -245,8 +261,22 @@ export class ArtifactFiles {
       throw error;
     }
 
+    const sha256 = await hashSha256(bytes);
+    const matchingVersion = queued?.find(
+      (artifact) =>
+        artifact.source === "workspace_export" &&
+        artifact.metadata.workspacePath === path &&
+        artifact.sha256 === sha256,
+    );
+    if (matchingVersion) {
+      const original = await this.find(matchingVersion.id);
+      if (original) {
+        return original;
+      }
+    }
+
     const filename = posix.basename(path);
-    return this.save(
+    return this.writeSnapshot(
       {
         source: "workspace_export",
         filename,
@@ -254,7 +284,9 @@ export class ArtifactFiles {
         bytes,
         metadata: { workspacePath: path },
       },
-      { generation, signal },
+      sha256,
+      generation,
+      signal,
     );
   }
 
