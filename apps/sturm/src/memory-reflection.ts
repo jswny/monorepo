@@ -9,8 +9,6 @@ import {
   createAmbientBatchMemoryEvidence,
   createBackfillBatchMemoryEvidence,
   createCompletedTurnMemoryEvidence,
-  parseGuildMemoryReflectionEvidence,
-  parseLegacyCompletedTurnMemoryEvidence,
 } from "./guild-memory-reflection-evidence-snapshot";
 import type {
   GuildMemoryChannelMessageEvidence,
@@ -102,16 +100,10 @@ export type GuildMemoryReflectionSummary = {
   reason?: string;
 };
 
-export type GuildMemoryReflectionFiberPhase = "input" | "reflected" | "written" | "completed";
-
 export type GuildMemoryReflectionSnapshot = {
-  kind: "guild_memory_reflection";
-  version: 2;
-  phase: GuildMemoryReflectionFiberPhase;
   correlationId: string;
   discordInteractionId?: string;
   evidence: GuildMemoryReflectionEvidence;
-  reflection?: GuildMemoryReflectionSummary;
 };
 
 export type ReflectGuildMemoryInput = {
@@ -262,27 +254,11 @@ export function getGuildMemoryReflectionSummary(
   return summary;
 }
 
-export function getGuildMemoryReflectionFiberName(correlationId: string) {
-  return `${GUILD_MEMORY_REFLECTION_PREFIX}${correlationId}`;
-}
-
-export function getGuildMemoryReflectionCorrelationId(name: string) {
-  if (!name.startsWith(GUILD_MEMORY_REFLECTION_PREFIX)) {
-    return undefined;
-  }
-  const correlationId = name.slice(GUILD_MEMORY_REFLECTION_PREFIX.length);
-
-  return correlationId || undefined;
-}
-
 export function createGuildMemoryReflectionSnapshot(
   request: DiscordChatRequest,
   assistantText: string,
 ): GuildMemoryReflectionSnapshot {
   return {
-    kind: "guild_memory_reflection",
-    version: 2,
-    phase: "input",
     correlationId: request.correlationId,
     discordInteractionId: request.discordInteractionId,
     evidence: createCompletedTurnMemoryEvidence(request, assistantText),
@@ -295,9 +271,6 @@ export function createAmbientGuildMemoryReflectionSnapshot(
   messages: Array<GuildMemoryChannelMessageEvidence>,
 ): GuildMemoryReflectionSnapshot {
   return {
-    kind: "guild_memory_reflection",
-    version: 2,
-    phase: "input",
     correlationId,
     evidence: createAmbientBatchMemoryEvidence(guildId, messages),
   };
@@ -310,63 +283,9 @@ export function createBackfillGuildMemoryReflectionSnapshot(
   messages: Array<GuildMemoryChannelMessageEvidence>,
 ): GuildMemoryReflectionSnapshot {
   return {
-    kind: "guild_memory_reflection",
-    version: 2,
-    phase: "input",
     correlationId,
     evidence: createBackfillBatchMemoryEvidence(guildId, backfillId, messages),
   };
-}
-
-export function parseGuildMemoryReflectionSnapshot(
-  value: unknown,
-): GuildMemoryReflectionSnapshot | null {
-  if (!isObject(value)) {
-    return null;
-  }
-
-  if (value.kind !== "guild_memory_reflection") {
-    return null;
-  }
-
-  if (!isGuildMemoryReflectionPhase(value.phase)) {
-    return null;
-  }
-
-  if (typeof value.correlationId !== "string") {
-    return null;
-  }
-
-  const evidence =
-    value.version === 2
-      ? parseGuildMemoryReflectionEvidence(value.evidence)
-      : value.version === 1
-        ? parseLegacyCompletedTurnMemoryEvidence(value)
-        : null;
-
-  if (!evidence) {
-    return null;
-  }
-
-  const reflection = parseGuildMemoryReflectionSummary(value.reflection);
-
-  if (value.reflection !== undefined && !reflection) {
-    return null;
-  }
-
-  const snapshot: GuildMemoryReflectionSnapshot = {
-    kind: "guild_memory_reflection",
-    version: 2,
-    phase: value.phase,
-    correlationId: value.correlationId,
-    discordInteractionId:
-      typeof value.discordInteractionId === "string" ? value.discordInteractionId : undefined,
-    evidence,
-  };
-  if (reflection) {
-    snapshot.reflection = reflection;
-  }
-  return snapshot;
 }
 
 async function generateMemoryReflectionPlan(input: ReflectGuildMemoryInput) {
@@ -757,95 +676,6 @@ function fence(value: string) {
 
 function getMemoryReflectionRecordKey(correlationId: string) {
   return `${GUILD_MEMORY_REFLECTION_PREFIX}${correlationId}`;
-}
-
-function parseGuildMemoryReflectionSummary(value: unknown) {
-  if (value === undefined) {
-    return undefined;
-  }
-
-  if (!isObject(value)) {
-    return null;
-  }
-
-  if (typeof value.changed !== "boolean") {
-    return null;
-  }
-
-  const operation = parseGuildMemoryReflectionOperation(value.operation);
-
-  if (!operation) {
-    return null;
-  }
-
-  if (value.attempts !== undefined && typeof value.attempts !== "number") {
-    return null;
-  }
-
-  if (value.addedCount !== undefined && typeof value.addedCount !== "number") {
-    return null;
-  }
-
-  if (value.deletedCount !== undefined && typeof value.deletedCount !== "number") {
-    return null;
-  }
-
-  if (value.reason !== undefined && typeof value.reason !== "string") {
-    return null;
-  }
-
-  const summary: GuildMemoryReflectionSummary = { changed: value.changed, operation };
-  if (value.addedCount !== undefined) {
-    summary.addedCount = value.addedCount;
-  }
-  if (value.deletedCount !== undefined) {
-    summary.deletedCount = value.deletedCount;
-  }
-  if (value.attempts !== undefined) {
-    summary.attempts = value.attempts;
-  }
-  if (value.reason !== undefined) {
-    summary.reason = value.reason;
-  }
-  return summary;
-}
-
-function parseGuildMemoryReflectionOperation(
-  value: unknown,
-): GuildMemoryReflectionOperation | null {
-  if (value === "no_change") {
-    return "no_change";
-  }
-
-  if (value === "commit" || value === "append" || value === "replace") {
-    return "commit";
-  }
-
-  return null;
-}
-
-function isGuildMemoryReflectionPhase(value: unknown): value is GuildMemoryReflectionFiberPhase {
-  return value === "input" || value === "reflected" || value === "written" || value === "completed";
-}
-
-function isObject(value: unknown): value is {
-  kind?: unknown;
-  phase?: unknown;
-  version?: unknown;
-  correlationId?: unknown;
-  discordInteractionId?: unknown;
-  evidence?: unknown;
-  request?: unknown;
-  assistantText?: unknown;
-  reflection?: unknown;
-  changed?: unknown;
-  operation?: unknown;
-  attempts?: unknown;
-  addedCount?: unknown;
-  deletedCount?: unknown;
-  reason?: unknown;
-} {
-  return typeof value === "object" && value !== null;
 }
 
 const MEMORY_REFLECTION_SYSTEM_PROMPT = `You are Sturm's private guild memory extractor. Maintain concise durable memory shared across channels in this Discord guild. Evidence may be one completed Sturm conversation turn, a current batch of ordinary Discord messages observed without Sturm participating, or a historical batch from a manual channel backfill. Prioritize context that helps Sturm participate naturally in the guild's culture, shared history, and recurring conversation, not only utilitarian facts and settings.

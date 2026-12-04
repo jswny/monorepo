@@ -115,11 +115,6 @@ export class GuildMemoryReflectionRunner {
     }
 
     try {
-      if ((snapshot.phase === "written" || snapshot.phase === "completed") && snapshot.reflection) {
-        await this.options.store.complete(correlationId, snapshot.reflection);
-        return snapshot.reflection;
-      }
-
       const { ai, modelConfig, searchGuildMembers } = this.options;
       const provider = this.options.getProvider();
       const provenance = getMemoryCommitProvenance(snapshot);

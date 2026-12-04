@@ -6,7 +6,6 @@ import { PiTurns } from "./pi-turns";
 import { ArtifactFiles } from "./artifacts";
 import type { StoredResponseArtifact } from "./artifacts";
 import { ChannelContextStore, formatChannelContextForPrompt } from "./channel-context";
-import { readInterruptedChannelContextReflection } from "./channel-context-reflection";
 import { createChannelScheduledTaskController } from "./channel-scheduler";
 import { freezeDiscordRequestAttachments } from "./discord/attachment-artifacts";
 import { DiscordComponentPromptStore } from "./discord/component-prompts";
@@ -61,10 +60,7 @@ import { getErrorMessage, logError, logInfo, logWarn } from "./logging";
 import { GuildMemoryProvider } from "./memory";
 import {
   createGuildMemoryReflectionSnapshot,
-  getGuildMemoryReflectionCorrelationId,
-  getGuildMemoryReflectionFiberName,
   GuildMemoryReflectionStore,
-  parseGuildMemoryReflectionSnapshot,
 } from "./memory-reflection";
 import type {
   GuildMemoryReflectionRecord,
@@ -281,77 +277,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       return this.recoverDiscordResponseDelivery(ctx, deliveryCorrelationId);
     }
 
-    if (ctx.name.startsWith("channel-context-reflection:")) {
-      const input = readInterruptedChannelContextReflection(ctx.snapshot);
-      if (!input || ctx.name !== `channel-context-reflection:${input.correlationId}`) {
-        return { status: "error", error: "Invalid interrupted channel context reflection." };
-      }
-      await this.startFiber(
-        ctx.name,
-        async (fiber) => {
-          fiber.stash(ctx.snapshot);
-          await this.turns.enqueueChannelContextReflection(input);
-        },
-        { idempotencyKey: `${ctx.name}:after:${ctx.id}` },
-      );
-      return { status: "completed" };
-    }
-
-    const correlationId = getGuildMemoryReflectionCorrelationId(ctx.name);
-
-    if (!correlationId) {
-      return super.onFiberRecovered(ctx);
-    }
-
-    const snapshot = parseGuildMemoryReflectionSnapshot(ctx.snapshot);
-
-    if (!snapshot) {
-      const message =
-        "Guild memory reflection recovery could not resume without a valid checkpoint.";
-
-      await this.memoryReflections.fail(correlationId, message);
-      logWarn(message, {
-        agentName: this.name,
-        correlationId,
-        fiberId: ctx.id,
-        fiberName: ctx.name,
-        fiberAgeMs: Date.now() - ctx.createdAt,
-      });
-
-      return { status: "error", error: message };
-    }
-
-    try {
-      const reflection = await this.createGuildMemoryReflectionRunner().run(snapshot);
-
-      if (reflection?.changed) {
-        logInfo("Recovered guild memory reflection updated memory", {
-          agentName: this.name,
-          correlationId,
-          operation: reflection.operation,
-          addedCount: reflection.addedCount,
-          deletedCount: reflection.deletedCount,
-          attempts: reflection.attempts,
-        });
-      }
-
-      return {
-        status: "completed",
-        metadata: createGuildMemoryReflectionFiberMetadata(
-          requireCompletedTurnMemoryRequest(snapshot),
-        ),
-      };
-    } catch (error) {
-      const message = getErrorMessage(error);
-      logWarn("Recovered guild memory reflection failed", {
-        agentName: this.name,
-        correlationId,
-        fiberId: ctx.id,
-        error: message,
-      });
-
-      return { status: "error", error: message };
-    }
+    return super.onFiberRecovered(ctx);
   }
 
   async enqueueDiscordChat(input: DiscordChatAdmissionInput) {
@@ -557,7 +483,6 @@ export class DiscordChannelAgent extends Agent<Env> {
       submission,
       deliveryFiber,
       memoryReflection,
-      memoryReflectionFiber,
       memoryReflectionTask,
       channelContextReflection,
     ] = await Promise.all([
@@ -565,7 +490,6 @@ export class DiscordChannelAgent extends Agent<Env> {
       this.turns.inspect(correlationId),
       this.inspectFiberByKey(getDiscordDeliveryFiberName(correlationId)),
       this.memoryReflections.get(correlationId),
-      this.inspectFiberByKey(getGuildMemoryReflectionFiberName(correlationId)),
       this.turns.inspectGuildMemoryReflection(correlationId),
       this.turns.inspectChannelContextReflection(correlationId),
     ]);
@@ -577,7 +501,6 @@ export class DiscordChannelAgent extends Agent<Env> {
       memoryReflection: createDebugMemoryReflectionStatus(
         correlationId,
         memoryReflection,
-        memoryReflectionFiber,
         memoryReflectionTask,
       ),
       channelContextReflection,
@@ -1621,10 +1544,9 @@ function sanitizeCorrelationIdFragment(value: string | number) {
 function createDebugMemoryReflectionStatus(
   correlationId: string,
   reflection: GuildMemoryReflectionRecord | undefined,
-  fiber: FiberInspection | null,
   task: Awaited<ReturnType<PiTurns["inspectGuildMemoryReflection"]>>,
 ) {
-  if (!reflection && !fiber && !task) {
+  if (!reflection && !task) {
     return null;
   }
 
@@ -1641,7 +1563,6 @@ function createDebugMemoryReflectionStatus(
     error: reflection?.error,
     createdAt: reflection?.createdAt,
     updatedAt: reflection?.updatedAt,
-    fiber: fiber ? createDebugFiberStatus(fiber) : null,
     task,
   };
 }
@@ -1657,18 +1578,6 @@ function createDebugFiberStatus(fiber: FiberInspection) {
     createdAt: toIsoTimestamp(fiber.createdAt),
     startedAt: toOptionalIsoTimestamp(fiber.startedAt),
     settledAt: toOptionalIsoTimestamp(fiber.settledAt),
-  };
-}
-
-function createGuildMemoryReflectionFiberMetadata(request: DiscordChatRequest) {
-  return {
-    source: "discord",
-    type: "guild_memory_reflection",
-    correlationId: request.correlationId,
-    discordInteractionId: request.discordInteractionId,
-    guildId: request.guildId,
-    channelId: request.channelId,
-    userId: request.userId,
   };
 }
 

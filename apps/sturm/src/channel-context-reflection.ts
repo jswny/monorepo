@@ -37,22 +37,6 @@ export type ChannelContextReflectionInput = {
   channelContextEpoch: number;
 };
 
-const interruptedReflectionSchema = z.object({
-  kind: z.literal("channel_context_reflection"),
-  version: z.literal(1),
-  correlationId: z.string(),
-  channelContextEpoch: z.int(),
-});
-
-export function readInterruptedChannelContextReflection(
-  value: unknown,
-): ChannelContextReflectionInput | undefined {
-  const { data } = interruptedReflectionSchema.safeParse(value);
-  return (
-    data && { correlationId: data.correlationId, channelContextEpoch: data.channelContextEpoch }
-  );
-}
-
 export type ChannelContextReflectionSnapshot = {
   request: DiscordChatRequest;
   assistantText: string;
