@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
-import { Harness } from "@earendil-works/pi-durable";
+import { CompactionEntry, Harness, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { DISCORD_CHANNEL_RESETTING, DiscordDeliveryStore } from "../src/discord/delivery";
 import {
@@ -14,6 +15,7 @@ import { executeDiscordToolWrite } from "../src/discord/tool-writes";
 import { DiscordRestDispatcher } from "../src/discord/rest-dispatcher";
 import { createSturmPiAI } from "../src/model";
 import { getGuildMemoryObject } from "../src/memory";
+import { getScheduledChannelTaskPayload } from "../src/scheduled-tasks";
 import { createWorkspaceTools } from "../src/tools/workspace";
 
 vi.mock("../src/model", async (importOriginal) => {
@@ -84,40 +86,80 @@ describe("debug integration", () => {
     });
   });
 
-  it("fences old scheduled callbacks after publishing a replacement", async () => {
+  it("fences replaced and canceled schedules even when the SDK keeps their callbacks", async () => {
     const channelId = crypto.randomUUID();
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${channelId}`);
     await runInDurableObject(agent, async (instance, state) => {
-      const task = {
-        kind: "discord_channel_task",
-        taskId: crypto.randomUUID(),
+      const controller = instance["createScheduledTaskController"]({
+        correlationId: crypto.randomUUID(),
+        text: "",
         guildId: "test-guild",
         channelId,
-        createdAt: new Date().toISOString(),
-        instruction: "Original instruction",
-      } as const;
-      const replacement = {
-        ...task,
-        revision: crypto.randomUUID(),
-        instruction: "New instruction",
-      };
-      const deliveries = new DiscordDeliveryStore(state.storage);
-      const time = Math.floor(Date.now() / 1000);
-      await instance["scheduledTaskRevisions"].publish(task.taskId, replacement.revision);
-
-      await instance.runScheduledChannelTask(task, { id: "old", type: "scheduled", time });
-      expect(await deliveries.getDelivery(`scheduled-${task.taskId}-old-${time}`)).toBeUndefined();
-
-      const id = `scheduled-${task.taskId}-replacement-${time}`;
-      await instance.runScheduledChannelTask(replacement, {
-        id: "replacement",
-        type: "scheduled",
-        time,
+        userId: "task-owner",
       });
-      const admitted = await deliveries.getDelivery(id);
-      expect(admitted).toMatchObject({ type: "chat", status: "pending" });
-      if (admitted) {
-        await deliveries.completeDelivery(admitted, "failed");
+      const created = await controller.schedule({
+        mode: "interval",
+        intervalSeconds: 3600,
+        instruction: "Original instruction",
+      });
+      if (!created.ok || !created.scheduleId) {
+        throw new Error("Original schedule fixture could not be created.");
+      }
+      const getSchedule = async (id: string) => {
+        const schedule = await instance.getScheduleById(id);
+        const task = getScheduledChannelTaskPayload(schedule?.payload);
+        if (!schedule || !task) {
+          throw new Error("Expected the SDK schedule and its task payload.");
+        }
+        return { schedule, task };
+      };
+      const original = await getSchedule(created.scheduleId);
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const run = async ({ schedule, task }: Awaited<ReturnType<typeof getSchedule>>) => {
+        await instance.runScheduledChannelTask(task, schedule);
+        return deliveries.getDelivery(`scheduled-${task.taskId}-${schedule.id}-${schedule.time}`);
+      };
+
+      const cancel = vi.spyOn(instance, "cancelSchedule").mockResolvedValue(false);
+      let replacementId: string | undefined;
+      try {
+        const updated = await controller.update({
+          scheduleId: created.scheduleId,
+          instruction: "Replacement instruction",
+        });
+        expect(updated).toMatchObject({ ok: true, updated: true, oldScheduleCancelled: false });
+        replacementId = updated.newScheduleId;
+        if (!replacementId) {
+          throw new Error("Expected a replacement schedule.");
+        }
+        const replacement = await getSchedule(replacementId);
+        expect(replacement.task.taskId).toBe(original.task.taskId);
+        expect(replacement.task.revision).not.toBe(original.task.revision);
+        expect((await controller.list()).schedules?.map((item) => item.scheduleId)).toEqual([
+          replacementId,
+        ]);
+        expect(await run(original)).toBeUndefined();
+
+        const admitted = await run(replacement);
+        expect(admitted).toMatchObject({ type: "chat", status: "pending" });
+        expect(await run(replacement)).toEqual(admitted);
+        if (admitted) {
+          await deliveries.completeDelivery(admitted, "failed");
+        }
+
+        expect(await controller.cancel(replacementId)).toMatchObject({ ok: true, cancelled: true });
+        expect((await controller.list()).schedules).toEqual([]);
+        const nextOccurrence = {
+          ...replacement,
+          schedule: { ...replacement.schedule, time: replacement.schedule.time + 3600 },
+        };
+        expect(await run(nextOccurrence)).toBeUndefined();
+      } finally {
+        cancel.mockRestore();
+        await instance.cancelSchedule(created.scheduleId);
+        if (replacementId) {
+          await instance.cancelSchedule(replacementId);
+        }
       }
     });
   });
@@ -199,7 +241,50 @@ describe("debug integration", () => {
     });
   });
 
-  it("delivers the reply while Pi summarizes an attachment and then enriches the transcript", async () => {
+  it("stops multipart interaction delivery at the deadline and preserves the sent part", async () => {
+    const id = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
+    await runInDurableObject(agent, async (instance, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const { record } = await deliveries.create({
+        request: { correlationId: id, channelId: id, text: "Write a long reply" },
+        responseTarget: { type: "discord", applicationId: "test-app", token: "split-token" },
+      });
+      if (record?.type !== "chat") {
+        throw new Error("Expected a pending Discord delivery.");
+      }
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.createdAt) + 5000);
+      const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const request = new Request(input, init);
+        expect(request.method).toBe("PATCH");
+        expect(new URL(request.url).pathname).toBe(
+          "/api/v10/webhooks/test-app/split-token/messages/@original",
+        );
+        clock.mockReturnValue(Date.parse(record.createdAt) + 15 * 60_000);
+        return new Response(null, { status: 204 });
+      });
+      try {
+        const snapshot = createDiscordDeliveryFiberSnapshot(record, {
+          id: "split-answer",
+          role: "assistant",
+          parts: [{ type: "text", text: "A line of reply content.\n".repeat(150) }],
+        });
+        await instance["runDiscordResponseDelivery"](snapshot);
+        expect(send).toHaveBeenCalledOnce();
+        expect(await deliveries.getDelivery(id)).toMatchObject({
+          status: "failed",
+          error: "Discord interaction expired before response delivery.",
+          responseProgress: { nextPart: 1 },
+        });
+      } finally {
+        send.mockRestore();
+        clock.mockRestore();
+      }
+    });
+  });
+
+  const testArtifactSummary = it.each(["retained", "compacted"] as const);
+  testArtifactSummary("delivers replies before summarizing %s turns", async (source) => {
     const correlationId = crypto.randomUUID();
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);
     const releaseSummary = Promise.withResolvers<void>();
@@ -287,10 +372,44 @@ describe("debug integration", () => {
           await expect
             .poll(async () => (await deliveries.getDelivery(correlationId))?.status)
             .toBe("delivered");
-          const history = () => instance["turns"].history();
-          expect(JSON.stringify(await history())).not.toContain(summary);
+          const turns = instance["turns"];
+          const pi = await turns.harness.pi();
+          expect(JSON.stringify(await turns.history())).not.toContain(summary);
+          if (source === "compacted") {
+            const conversation = await pi.conversation(ROOT_CONVERSATION_ID, BG);
+            if (!conversation) {
+              throw new Error("Expected the Pi conversation.");
+            }
+            await conversation.submit(
+              {
+                type: "write",
+                entry: { kind: CompactionEntry.kind, head: "self" },
+              },
+              BG,
+            );
+            await expect
+              .poll(async () => (await conversation.context(BG)).head?.kind)
+              .toBe(CompactionEntry.kind);
+          }
+
           releaseSummary.resolve();
-          await expect.poll(async () => JSON.stringify(await history())).toContain(summary);
+          await expect
+            .poll(async () => {
+              const terminal = await turns["storage"]?.scanTasks(
+                { kind: "sturm.artifact-summary", status: "terminal" },
+                1,
+                undefined,
+                BG,
+              );
+              return terminal?.items[0]?.state.outcome?.status;
+            })
+            .toBe("completed");
+          const history = JSON.stringify(await turns.history());
+          if (source === "retained") {
+            expect(history).toContain(summary);
+          } else {
+            expect(history).not.toContain(summary);
+          }
           expect(completeSummary).toHaveBeenCalledOnce();
         } finally {
           releaseSummary.resolve();
@@ -312,6 +431,16 @@ describe("debug integration", () => {
     const harness = vi
       .spyOn(Harness, "open")
       .mockImplementationOnce((storage, options, context) => {
+        const tools = options.registry.snapshot().extension("sturm")?.tools;
+        expect(tools).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: "searchDiscordMessages", replay: "safe" }),
+            expect.objectContaining({ name: "listScheduledChannelTasks", replay: "safe" }),
+            expect.objectContaining({ name: "setNicknamePostfix", replay: "unsafe" }),
+            expect.objectContaining({ name: "scheduleChannelTask", replay: "unsafe" }),
+            expect.objectContaining({ name: "generateImage", replay: "unsafe" }),
+          ]),
+        );
         const models = typeof options.models === "function" ? options.models() : options.models;
         vi.spyOn(models, "streamSimple").mockImplementation((model, { messages }) => {
           const stream = createAssistantMessageEventStream();

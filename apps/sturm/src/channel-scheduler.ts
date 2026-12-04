@@ -51,7 +51,7 @@ export function createChannelScheduledTaskController(
 ): ScheduledTaskController {
   return {
     schedule: (input) => host.revisions.run(() => scheduleDiscordChannelTask(host, turn, input)),
-    list: () => listDiscordChannelTasks(host, turn),
+    list: () => host.revisions.run(() => listDiscordChannelTasks(host, turn)),
     cancel: (scheduleId) =>
       host.revisions.run(() => cancelDiscordChannelTask(host, turn, scheduleId)),
     update: (input) => host.revisions.run(() => updateDiscordChannelTask(host, turn, input)),

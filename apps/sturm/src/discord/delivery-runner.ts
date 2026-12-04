@@ -236,6 +236,9 @@ export class DiscordDeliveryRunner {
     const options = {
       idempotencyKey: correlationId,
       sendPart: async (index: number, kind: "edit" | "create", send: () => Promise<void>) => {
+        if (isDiscordInteractionExpired(record)) {
+          throw new Error("Discord interaction expired before response delivery.");
+        }
         if (await this.options.deliveries.beginResponsePart(correlationId, index, kind)) {
           await send();
           await this.options.deliveries.completeResponsePart(correlationId, index);
