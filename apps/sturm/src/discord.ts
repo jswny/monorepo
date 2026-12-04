@@ -161,13 +161,7 @@ export async function handleDiscordRequest(
       return guildOnlyInteractionResponse();
     }
 
-    deferDiscordWork(ctx, interaction, "Discord /c enqueue failed", () =>
-      enqueueCommand(interaction, text, env),
-    );
-
-    return interactionJson({
-      type: InteractionResponseType.DeferredChannelMessageWithSource,
-    });
+    return acceptDiscordInteraction(interaction, () => enqueueCommand(interaction, text, env));
   }
 
   if (interaction.data.name === RESET_COMMAND.name) {
@@ -175,14 +169,7 @@ export async function handleDiscordRequest(
       return guildOnlyInteractionResponse();
     }
 
-    deferDiscordWork(ctx, interaction, "Discord /reset enqueue failed", () =>
-      enqueueResetCommand(interaction, env),
-    );
-
-    return interactionJson({
-      type: InteractionResponseType.DeferredChannelMessageWithSource,
-      data: { flags: MessageFlags.Ephemeral },
-    });
+    return acceptDiscordInteraction(interaction, () => enqueueResetCommand(interaction, env), true);
   }
 
   if (interaction.data.name === MEMORY_COMMAND.name) {
@@ -290,11 +277,31 @@ function createComponentPromptInteractionResponse(
   }
 }
 
+async function acceptDiscordInteraction(
+  interaction: APIChatInputApplicationCommandInteraction,
+  accept: () => Promise<void>,
+  ephemeral = false,
+) {
+  try {
+    await accept();
+    return interactionJson({
+      type: InteractionResponseType.DeferredChannelMessageWithSource,
+      data: ephemeral ? { flags: MessageFlags.Ephemeral } : undefined,
+    });
+  } catch (error) {
+    if (getErrorMessage(error) === DISCORD_CHANNEL_RESETTING) {
+      return ephemeralInteractionResponse(DISCORD_CHANNEL_RESETTING);
+    }
+    logDiscordCommandError("Discord request admission failed", error, interaction);
+    return ephemeralInteractionResponse("Sorry, I could not queue that request.");
+  }
+}
+
 function deferDiscordWork(
   ctx: ExecutionContext,
   interaction: APIChatInputApplicationCommandInteraction,
   failureLogMessage: string,
-  work: () => Promise<Awaited<ReturnType<typeof enqueueCommand>> | void>,
+  work: () => Promise<void>,
 ) {
   ctx.waitUntil(
     (async () => {
@@ -356,7 +363,7 @@ async function enqueueCommand(
 
   const conversationName = getDiscordGuildChannelConversationName(location);
   const agent = await getAgentByName(env.ChatAgent, conversationName);
-  await agent.enqueueDiscordChat({
+  await agent.acceptDiscordChat({
     responseTarget: getResponseTarget(interaction),
     request: {
       correlationId: interaction.id,
@@ -371,8 +378,6 @@ async function enqueueCommand(
       userPermissions: interaction.member?.permissions,
     },
   });
-
-  return agent;
 }
 
 async function enqueueResetCommand(
@@ -387,7 +392,7 @@ async function enqueueResetCommand(
 
   const conversationName = getDiscordGuildChannelConversationName(location);
   const agent = await getAgentByName(env.ChatAgent, conversationName);
-  await agent.enqueueDiscordReset({
+  await agent.acceptDiscordReset({
     correlationId: interaction.id,
     discordInteractionId: interaction.id,
     guildId: location.guildId,
@@ -396,8 +401,6 @@ async function enqueueResetCommand(
     user: createDiscordUserIdentitySnapshot(interaction),
     responseTarget: getResponseTarget(interaction),
   });
-
-  return agent;
 }
 
 type DiscordRoutedInteraction =

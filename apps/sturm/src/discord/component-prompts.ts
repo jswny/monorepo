@@ -17,6 +17,8 @@ import type {
 } from "./types";
 import { pruneDurableStorageRecords } from "../storage-prune";
 import { applyDiscordSourceTurnContext } from "./source-context";
+import { getDiscordDeliveryKey, readDiscordResetState } from "./delivery";
+import type { DiscordDeliveryRecord } from "./delivery";
 
 export type ComponentPromptKind = "confirm" | "select";
 
@@ -59,7 +61,7 @@ export type StoredComponentPrompt = {
 };
 
 export type StoredComponentPromptContinuation = {
-  status: "pending" | "submitted";
+  status: "pending" | "submitted" | "failed";
   correlationId: string;
   responseTarget: DiscordChannelMessageTarget;
   request: DiscordChatRequest;
@@ -231,7 +233,13 @@ export class DiscordComponentPromptStore {
 
       const now = new Date();
 
-      if (Date.parse(prompt.expiresAt) <= now.getTime()) {
+      const { resetSequence } = await readDiscordResetState(txn);
+      const source =
+        resetSequence === undefined
+          ? undefined
+          : await txn.get<DiscordDeliveryRecord>(getDiscordDeliveryKey(prompt.sourceCorrelationId));
+      const reset = resetSequence !== undefined && (!source || source.sequence < resetSequence);
+      if (reset || Date.parse(prompt.expiresAt) <= now.getTime()) {
         const expired = {
           ...prompt,
           status: "expired",
@@ -332,9 +340,15 @@ export class DiscordComponentPromptStore {
     }));
   }
 
-  async recordContinuationFailure(promptId: string, correlationId: string, error: string) {
+  async recordContinuationFailure(
+    promptId: string,
+    correlationId: string,
+    error: string,
+    terminal: boolean,
+  ) {
     await this.updateContinuation(promptId, correlationId, (continuation) => ({
       ...continuation,
+      status: terminal ? "failed" : "pending",
       attempts: continuation.attempts + 1,
       updatedAt: new Date().toISOString(),
       lastError: error,
@@ -360,7 +374,10 @@ export class DiscordComponentPromptStore {
       const key = getComponentPromptKey(promptId);
       const prompt = await txn.get<StoredComponentPrompt>(key);
 
-      if (prompt?.continuation?.correlationId !== correlationId) {
+      if (
+        prompt?.continuation?.correlationId !== correlationId ||
+        prompt.continuation.status !== "pending"
+      ) {
         return;
       }
 
@@ -371,7 +388,7 @@ export class DiscordComponentPromptStore {
         updatedAt: continuation.updatedAt,
       });
 
-      if (continuation.status === "submitted") {
+      if (continuation.status !== "pending") {
         await txn.delete(getPendingComponentContinuationKey(promptId));
       }
     });

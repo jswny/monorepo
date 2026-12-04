@@ -34,6 +34,7 @@ export type DiscordChatDeliveryRecord = {
   discordInteractionId?: string;
   responseTarget: DiscordResponseTarget;
   request: DiscordChatRequest;
+  pendingPreparation?: boolean;
   status: DiscordDeliveryStatus;
   lifecycle?: DiscordDeliveryLifecycle;
   responseProgress?: DiscordResponseProgress;
@@ -118,12 +119,26 @@ const DEBUG_RESULT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const DEBUG_RESULT_PRUNE_BATCH_SIZE = 100;
 
 export const DISCORD_CHANNEL_RESETTING = "This channel is resetting. Please try again shortly.";
+const DISCORD_INTERACTION_BUDGET_MS = 14 * 60 * 1000 + 30_000;
+
+export function isDiscordInteractionExpired(record: DiscordDeliveryRecord) {
+  return (
+    record.responseTarget.type === "discord" &&
+    Date.now() >= Date.parse(record.createdAt) + DISCORD_INTERACTION_BUDGET_MS
+  );
+}
+
+export async function readDiscordResetState(storage: Pick<DurableObjectStorage, "get">) {
+  const meta = await storage.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY);
+  return { activeResetId: meta?.activeResetId, resetSequence: meta?.resetSequence };
+}
 
 export class DiscordDeliveryStore {
   constructor(private storage: DurableObjectStorage) {}
 
   async create(
-    input: DiscordDeliveryChatInput | DiscordDeliveryResetInput,
+    input: DiscordChatAdmissionInput | DiscordDeliveryResetInput,
+    pendingPreparation = false,
   ): Promise<DiscordDeliveryCreateResult> {
     const now = new Date().toISOString();
 
@@ -144,9 +159,24 @@ export class DiscordDeliveryStore {
       if (meta.activeResetId) {
         throw new Error(DISCORD_CHANNEL_RESETTING);
       }
+      if (
+        "request" in input &&
+        input.request.sourceCorrelationId &&
+        meta.resetSequence !== undefined
+      ) {
+        const source = await txn.get<DiscordDeliveryRecord>(
+          getDiscordDeliveryKey(input.request.sourceCorrelationId),
+        );
+        if (!source || source.sequence < meta.resetSequence) {
+          throw new Error("This confirmation was retired by a channel reset.");
+        }
+      }
 
       const sequence = meta.nextSequence++;
       const record = createDiscordDeliveryRecord(input, sequence, now);
+      if (record.type === "chat" && pendingPreparation) {
+        record.pendingPreparation = true;
+      }
       if (record.type === "reset") {
         meta.activeResetId = correlationId;
         meta.resetSequence = sequence;
@@ -161,8 +191,7 @@ export class DiscordDeliveryStore {
   }
 
   async getResetState() {
-    const meta = await this.storage.get<DiscordDeliveryMeta>(DISCORD_DELIVERY_META_KEY);
-    return { activeResetId: meta?.activeResetId, resetSequence: meta?.resetSequence };
+    return readDiscordResetState(this.storage);
   }
 
   async getDelivery(correlationId: string) {
@@ -358,6 +387,7 @@ export class DiscordDeliveryStore {
       return {
         ...record,
         request,
+        pendingPreparation: false,
         updatedAt: new Date().toISOString(),
       };
     });
@@ -578,7 +608,7 @@ export function getDeliveryCorrelationId(record: DiscordDeliveryRecord) {
   return record.correlationId;
 }
 
-function getDiscordDeliveryKey(correlationId: string) {
+export function getDiscordDeliveryKey(correlationId: string) {
   return `${DISCORD_DELIVERY_PREFIX}${correlationId}`;
 }
 

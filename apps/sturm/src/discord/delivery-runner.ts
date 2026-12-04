@@ -7,7 +7,7 @@ import {
   editOriginalInteractionResponse,
 } from "./api";
 import type { DiscordDeliveryStore } from "./delivery";
-import { getDeliveryCorrelationId } from "./delivery";
+import { getDeliveryCorrelationId, isDiscordInteractionExpired } from "./delivery";
 import type { DiscordDeliveryRecord, DiscordResetDeliveryRecord } from "./delivery";
 import {
   createAssistantHistoryText,
@@ -274,6 +274,9 @@ export class DiscordDeliveryRunner {
       return;
     }
 
+    if (isDiscordInteractionExpired(record)) {
+      throw new Error("Discord interaction expired before response delivery.");
+    }
     await waitForDiscordDeferredResponse(record);
     logInfo("Editing Discord interaction response", {
       sequence: record.sequence,
@@ -316,7 +319,7 @@ export class DiscordDeliveryRunner {
       return;
     }
 
-    if (record.responseTarget.type === "channel_message") {
+    if (record.responseTarget.type === "channel_message" || isDiscordInteractionExpired(record)) {
       return;
     }
 

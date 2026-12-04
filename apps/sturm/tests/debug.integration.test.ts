@@ -31,6 +31,52 @@ const surface = {
 } as const;
 
 describe("debug integration", () => {
+  it("persists unprepared admission and expires a confirmation across a reset", async () => {
+    const id = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
+    await runInDurableObject(agent, async (instance, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      const input = debugChat(id);
+      expect(await instance.acceptDiscordChat(input)).toBe(true);
+      expect(await deliveries.getDelivery(id)).toMatchObject({
+        pendingPreparation: true,
+        status: "pending",
+      });
+      expect(await instance["turns"].inspect(id)).toBeNull();
+      const prompt = await instance["componentPrompts"].create({
+        sourceCorrelationId: id,
+        channelId: id,
+        allowedUserId: "owner",
+        kind: "confirm",
+        presentation: "buttons",
+        question: "Apply the pending change?",
+        options: [{ label: "Yes", pendingAction: "Apply the change" }],
+      });
+      const resetId = `${id}-reset`;
+      const reset = await deliveries.create({
+        correlationId: resetId,
+        responseTarget: { type: "debug", id: resetId },
+      });
+      if (reset.record) {
+        await deliveries.completeDelivery(reset.record, "delivered");
+      }
+      expect(
+        await instance["componentPrompts"].select({
+          promptId: prompt.id,
+          optionId: "o1",
+          userId: "owner",
+          channelId: id,
+          interactionId: `${id}-click`,
+        }),
+      ).toMatchObject({ status: "expired" });
+      expect(await instance["componentPrompts"].listPendingContinuations()).toEqual([]);
+      const pending = await deliveries.getDelivery(id);
+      if (pending) {
+        await deliveries.completeDelivery(pending, "failed");
+      }
+    });
+  });
+
   it("leaves ambiguous creates uncertain and resumes only unconfirmed response parts", async () => {
     const dispatcher = env.DiscordRest.getByName(crypto.randomUUID());
     await runInDurableObject(dispatcher, async (_, state) => {

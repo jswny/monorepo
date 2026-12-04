@@ -20,8 +20,8 @@ import { formatDiscordRuntimeContext } from "./discord/context";
 import { getGuildIdFromDiscordConversationName } from "./discord/conversation";
 import {
   DiscordDeliveryStore,
-  DISCORD_CHANNEL_RESETTING,
   getDeliveryCorrelationId,
+  isDiscordInteractionExpired,
   isTerminalDelivery,
 } from "./discord/delivery";
 import type {
@@ -182,19 +182,31 @@ export class DiscordChannelAgent extends Agent<Env> {
 
     try {
       await this.scheduleEvery(HOUSEKEEPING_INTERVAL_SECONDS, "housekeeping");
+      await this.schedule(
+        DISCORD_ADMISSION_RETRY_SECONDS,
+        "reconcilePendingDiscordWork",
+        undefined,
+        { idempotent: true },
+      );
     } catch (error) {
       logError("Discord housekeeping schedule registration failed", error, {
         agentName: this.name,
       });
     }
+  }
 
+  async reconcilePendingDiscordWork() {
     await this.reconcileDiscordAdmissionsSafely("on_start");
     await this.reconcileComponentPromptContinuationsSafely("on_start");
   }
 
   private async preparePiTurn(id: string) {
     const record = await this.discordDeliveries.getDelivery(id);
-    if (record?.type !== "chat" || isTerminalDelivery(record)) {
+    if (
+      record?.type !== "chat" ||
+      isTerminalDelivery(record) ||
+      isDiscordInteractionExpired(record)
+    ) {
       return undefined;
     }
     const turn = record.request;
@@ -350,30 +362,28 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   async enqueueDiscordChat(input: DiscordChatAdmissionInput) {
-    const resolvedUser = await this.enrichDiscordUserSnapshot(input.request);
-
-    await this.withDiscordAdmission(async () => {
-      if (await this.discordDeliveries.getDelivery(input.request.correlationId)) {
-        return;
-      }
-      if ((await this.discordDeliveries.getResetState()).activeResetId) {
-        throw new Error(DISCORD_CHANNEL_RESETTING);
-      }
-      const frozenRequest = await freezeDiscordRequestAttachments(this.files, input.request);
-      const enrichedRequest =
-        resolvedUser === frozenRequest.user
-          ? frozenRequest
-          : { ...frozenRequest, user: resolvedUser };
-      const { created, record } = await this.discordDeliveries.create({
-        ...input,
-        request: enrichedRequest,
+    const id = input.request.correlationId;
+    if (await this.acceptDiscordChat(input)) {
+      await this.startAcceptedDiscordAdmission(id, async () => {
+        await this.retryDiscordAdmission(id);
       });
-      if (created && record?.type === "chat") {
-        await this.startAcceptedDiscordAdmission(record.correlationId, async () => {
-          await this.submitDiscordChatDelivery(record);
-          await this.startPiDeliveryObserver(record.correlationId);
-        });
-      }
+    }
+  }
+
+  async acceptDiscordChat(input: DiscordChatAdmissionInput) {
+    const { created } = await this.discordDeliveries.create(input, true);
+    if (created) {
+      await this.armDiscordAdmission(input.request.correlationId);
+    }
+    return created;
+  }
+
+  private async armDiscordAdmission(id: string) {
+    await this.startAcceptedDiscordAdmission(id, async () => {
+      await this.schedule(DISCORD_ADMISSION_RETRY_SECONDS, "retryDiscordAdmission", id, {
+        idempotent: true,
+        retry: SCHEDULED_CHANNEL_TASK_RETRY,
+      });
     });
   }
 
@@ -411,12 +421,19 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   async enqueueDiscordReset(input: DiscordDeliveryResetInput) {
-    const { created } = await this.withDiscordAdmission(() => this.discordDeliveries.create(input));
-    if (created) {
+    if (await this.acceptDiscordReset(input)) {
       await this.startAcceptedDiscordAdmission(input.correlationId, () =>
         this.startDiscordReset(input.correlationId),
       );
     }
+  }
+
+  async acceptDiscordReset(input: DiscordDeliveryResetInput) {
+    const { created } = await this.discordDeliveries.create(input);
+    if (created) {
+      await this.armDiscordAdmission(input.correlationId);
+    }
+    return created;
   }
 
   private async withDiscordAdmission<T>(admit: () => Promise<T>) {
@@ -878,7 +895,7 @@ export class DiscordChannelAgent extends Agent<Env> {
 
   private async reconcileDiscordAdmissionsSafely(source: "on_start" | "housekeeping") {
     try {
-      return await this.reconcileDiscordAdmissions();
+      return await this.reconcileDiscordAdmissions(source);
     } catch (error) {
       logError("Discord admission reconciliation failed", error, {
         agentName: this.name,
@@ -889,7 +906,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     }
   }
 
-  private async reconcileDiscordAdmissions() {
+  private async reconcileDiscordAdmissions(source: "on_start" | "housekeeping") {
     const result = createEmptyDiscordAdmissionReconciliationResult();
     const { activeResetId } = await this.discordDeliveries.getResetState();
     if (activeResetId) {
@@ -901,8 +918,11 @@ export class DiscordChannelAgent extends Agent<Env> {
       DISCORD_ADMISSION_RECONCILIATION_LIMIT,
     );
 
-    for (const record of records) {
-      if (record.type !== "chat") {
+    for (const record of records.sort((left, right) => left.sequence - right.sequence)) {
+      if (
+        record.type !== "chat" ||
+        (source === "on_start" && record.pendingPreparation === undefined)
+      ) {
         continue;
       }
       result.deliveriesInspected++;
@@ -930,6 +950,9 @@ export class DiscordChannelAgent extends Agent<Env> {
       if (record.type === "reset") {
         return { reset: true };
       }
+      if (isDiscordInteractionExpired(record)) {
+        return { expired: record };
+      }
 
       const { activeResetId, resetSequence } = await this.discordDeliveries.getResetState();
       if (activeResetId) {
@@ -940,13 +963,25 @@ export class DiscordChannelAgent extends Agent<Env> {
         return { canceled: record };
       }
       if (!existing) {
-        await this.submitDiscordChatDelivery(record);
+        const ready = await this.prepareDiscordAdmission(record);
+        if (isDiscordInteractionExpired(ready)) {
+          return { expired: ready };
+        }
+        if ((await this.discordDeliveries.getResetState()).activeResetId) {
+          return;
+        }
+        await this.submitDiscordChatDelivery(ready);
       }
       await this.startPiDeliveryObserver(id);
       return { repaired: !existing };
     });
     if (result?.reset) {
       await this.finishDiscordReset(id);
+    } else if (result?.expired) {
+      await this.createDiscordDeliveryRunner().failDelivery(
+        result.expired,
+        "Discord interaction expired before execution.",
+      );
     } else if (result?.canceled) {
       await this.startDiscordResponseDelivery(
         result.canceled,
@@ -959,6 +994,19 @@ export class DiscordChannelAgent extends Agent<Env> {
       );
     }
     return result?.repaired ?? false;
+  }
+
+  private async prepareDiscordAdmission(record: DiscordChatDeliveryRecord) {
+    if (!record.pendingPreparation) {
+      return record;
+    }
+    const [user, frozen] = await Promise.all([
+      this.enrichDiscordUserSnapshot(record.request),
+      freezeDiscordRequestAttachments(this.files, record.request),
+    ]);
+    const request = { ...frozen, user };
+    await this.discordDeliveries.updateChatRequest(record.correlationId, request);
+    return { ...record, request, pendingPreparation: false };
   }
 
   private createDiscordPiTools(
@@ -1111,29 +1159,54 @@ export class DiscordChannelAgent extends Agent<Env> {
   }
 
   async handleDiscordComponentPromptInteraction(input: DiscordComponentPromptInteractionInput) {
-    const user = await this.enrichDiscordUserSnapshot({
-      correlationId: input.interactionId,
-      discordInteractionId: input.interactionId,
-      text: "",
-      guildId: input.guildId,
-      channelId: input.channelId,
-      userId: input.userId,
-      user: input.user,
-    });
-
-    const result = await this.componentPrompts.select({ ...input, user });
+    const result = await this.componentPrompts.select(input);
 
     if (result.status === "accepted" && result.prompt.continuation) {
-      await this.submitComponentPromptContinuation(result.prompt);
+      await this.scheduleComponentContinuation(result.prompt.id, 0);
     }
 
     return result;
+  }
+
+  async retryComponentPromptContinuation(payload: { promptId: string; attempt: number }) {
+    const prompt = await this.componentPrompts.get(payload.promptId);
+    if (prompt) {
+      await this.submitComponentPromptContinuation(prompt);
+    }
+  }
+
+  private async scheduleComponentContinuation(promptId: string, attempt: number) {
+    try {
+      await this.schedule(
+        DISCORD_ADMISSION_RETRY_SECONDS,
+        "retryComponentPromptContinuation",
+        {
+          promptId,
+          attempt,
+        },
+        { idempotent: true },
+      );
+    } catch (error) {
+      logWarn("Discord confirmation retry could not be scheduled", {
+        promptId,
+        error: getErrorMessage(error),
+      });
+    }
   }
 
   private async submitComponentPromptContinuation(prompt: StoredComponentPrompt) {
     const continuation = prompt.continuation;
 
     if (!continuation || continuation.status !== "pending") {
+      return false;
+    }
+    if (Date.now() >= Date.parse(prompt.expiresAt)) {
+      await this.componentPrompts.recordContinuationFailure(
+        prompt.id,
+        continuation.correlationId,
+        "Discord confirmation expired.",
+        true,
+      );
       return false;
     }
 
@@ -1147,13 +1220,19 @@ export class DiscordChannelAgent extends Agent<Env> {
       return true;
     } catch (error) {
       const message = getErrorMessage(error);
+      const attempts = continuation.attempts + 1;
+      const terminal = attempts >= 4;
 
       try {
         await this.componentPrompts.recordContinuationFailure(
           prompt.id,
           continuation.correlationId,
           message,
+          terminal,
         );
+        if (!terminal) {
+          await this.scheduleComponentContinuation(prompt.id, attempts);
+        }
       } catch (recordError) {
         logError("Discord component continuation failure could not be recorded", recordError, {
           agentName: this.name,
@@ -1166,7 +1245,7 @@ export class DiscordChannelAgent extends Agent<Env> {
         agentName: this.name,
         promptId: prompt.id,
         correlationId: continuation.correlationId,
-        attempts: continuation.attempts + 1,
+        attempts,
         error: message,
       });
 
