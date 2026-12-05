@@ -130,7 +130,9 @@ export class DiscordChannelAgent extends Agent<Env> {
   );
   readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
 
-  private discordDeliveries = new DiscordDeliveryStore(this.ctx.storage);
+  private discordDeliveries = new DiscordDeliveryStore(this.ctx.storage, (id) =>
+    this.scheduleDiscordAdmission(id),
+  );
   private componentPrompts = new DiscordComponentPromptStore(this.ctx.storage);
   private memoryReflections = new GuildMemoryReflectionStore(this.ctx.storage);
   private channelContext = new ChannelContextStore(this.ctx.storage);
@@ -355,22 +357,16 @@ export class DiscordChannelAgent extends Agent<Env> {
     input: DiscordChatAdmissionInput,
   ) {
     const { created } = yield* this.discordDeliveries.create(input, true);
-    if (created) {
-      yield* this.armDiscordAdmission(input.request.correlationId);
-    }
     return created;
   });
 
-  private armDiscordAdmission(id: string) {
-    return this.startAcceptedDiscordAdmission(
-      id,
-      platform(() =>
-        this.schedule(DISCORD_ADMISSION_RETRY_SECONDS, "retryDiscordAdmission", id, {
-          idempotent: true,
-          retry: SCHEDULED_CHANNEL_TASK_RETRY,
-        }),
-      ),
-    );
+  private scheduleDiscordAdmission(id: string) {
+    return platform(() =>
+      this.schedule(DISCORD_ADMISSION_RETRY_SECONDS, "retryDiscordAdmission", id, {
+        idempotent: true,
+        retry: SCHEDULED_CHANNEL_TASK_RETRY,
+      }),
+    ).pipe(Effect.asVoid);
   }
 
   private enrichDiscordUserSnapshot = Effect.fn("enrichDiscordUserSnapshot")(function* (
@@ -424,9 +420,6 @@ export class DiscordChannelAgent extends Agent<Env> {
     input: DiscordDeliveryResetInput,
   ) {
     const { created } = yield* this.discordDeliveries.create(input);
-    if (created) {
-      yield* this.armDiscordAdmission(input.correlationId);
-    }
     return created;
   });
 
@@ -439,24 +432,11 @@ export class DiscordChannelAgent extends Agent<Env> {
     return start.pipe(
       Effect.asVoid,
       Effect.catch((error) =>
-        Effect.gen({ self: this }, function* () {
+        Effect.sync(() => {
           logWarn("Accepted Discord request needs admission repair", {
             correlationId: id,
             error: getErrorMessage(error),
           });
-          yield* platform(() =>
-            this.schedule(DISCORD_ADMISSION_RETRY_SECONDS, "retryDiscordAdmission", id, {
-              idempotent: true,
-            }),
-          ).pipe(
-            Effect.catch((scheduleError) =>
-              Effect.sync(() => {
-                logError("Discord admission retry could not be scheduled", scheduleError, {
-                  correlationId: id,
-                });
-              }),
-            ),
-          );
         }),
       ),
     );
@@ -466,12 +446,6 @@ export class DiscordChannelAgent extends Agent<Env> {
     this: DiscordChannelAgent,
     id: string,
   ): Effect.fn.Return<void, Error> {
-    // A fiber can fail after startFiber returns. Recheck it on a durable alarm.
-    yield* platform(() =>
-      this.schedule(DISCORD_ADMISSION_RETRY_SECONDS, "retryDiscordAdmission", id, {
-        idempotent: true,
-      }),
-    );
     yield* this.startDiscordResetAttempt(id, `${DISCORD_RESET_FIBER_PREFIX}${id}`);
   });
 
@@ -986,6 +960,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     const result = createEmptyDiscordAdmissionReconciliationResult();
     const { activeResetId } = yield* this.discordDeliveries.getResetState();
     if (activeResetId) {
+      yield* this.scheduleDiscordAdmission(activeResetId);
       yield* this.startDiscordReset(activeResetId);
       return result;
     }

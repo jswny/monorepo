@@ -143,7 +143,10 @@ class DiscordDeliveryStateError extends Data.TaggedError("DiscordDeliveryStateEr
 }> {}
 
 export class DiscordDeliveryStore {
-  constructor(private storage: DurableObjectStorage) {}
+  constructor(
+    private storage: DurableObjectStorage,
+    private readonly armAdmission?: (correlationId: string) => Effect.Effect<void, Error>,
+  ) {}
 
   create = Effect.fn("create")(function* (
     this: DiscordDeliveryStore,
@@ -198,6 +201,8 @@ export class DiscordDeliveryStore {
         yield* platform(() => txn.put(DISCORD_DELIVERY_META_KEY, meta));
         yield* platform(() => txn.put(deliveryKey, record));
         yield* platform(() => txn.put(getDiscordActiveDeliveryKey(correlationId), true));
+        // The Agents Scheduler persists its Lifecycle job in this SQLite transaction.
+        yield* this.armAdmission?.(correlationId) ?? Effect.void;
 
         return { created: true, record };
       }),

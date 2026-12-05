@@ -65,6 +65,37 @@ it("registers a closed object schema for tools with no arguments", async () => {
 });
 
 describe("debug integration", () => {
+  it("rolls back reset admission and its wake together when scheduling fails", async () => {
+    const id = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(
+      `discord:guild:test-guild:channel:${crypto.randomUUID()}`,
+    );
+    await agent.getDebugDiscordStatus(id);
+    await runInDurableObject(agent, async (instance, state) => {
+      const schedule = instance.schedule.bind(instance);
+      const fail = vi.spyOn(instance, "schedule").mockImplementation(async (...args) => {
+        const wake = await schedule(...args);
+        if (args[1] === "retryDiscordAdmission" && args[2] === id) {
+          throw new Error("Injected admission wake failure");
+        }
+        return wake;
+      });
+      try {
+        await expect(
+          instance.acceptDiscordReset({ correlationId: id, responseTarget: { type: "debug", id } }),
+        ).rejects.toThrow("Injected admission wake failure");
+      } finally {
+        fail.mockRestore();
+      }
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      expect(await Effect.runPromise(deliveries.getDelivery(id))).toBeUndefined();
+      expect((await Effect.runPromise(deliveries.getResetState())).activeResetId).toBeUndefined();
+      expect(await instance.listSchedules({ type: "delayed" })).not.toContainEqual(
+        expect.objectContaining({ callback: "retryDiscordAdmission", payload: id }),
+      );
+    });
+  });
+
   it("persists unprepared admission and expires a confirmation across a reset", async () => {
     const id = crypto.randomUUID();
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);

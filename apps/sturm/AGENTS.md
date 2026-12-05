@@ -11,7 +11,7 @@
 - Keep Sturm guild-only and use a separate conversation identity for each guild channel. Use `/c` for conversational capabilities and reserve standalone slash commands for ephemeral administrative workflows.
 - Use Discord's application command permissions as the caller permission gate for standalone slash commands. Set command defaults that guild admins can override.
 - Treat the channel as the audience for its shared transcript and message history. Anyone who can invoke `/c` in the channel can use that context.
-- Persist chat and reset admissions before acknowledging Discord. Run attachment preparation and model work from durable admission. Check the interaction deadline before model work and before each response part.
+- Commit chat and reset admissions with their Scheduler wake in the same storage transaction before acknowledging Discord. Run attachment preparation and model work from durable admission. Check the interaction deadline before model work and before each response part.
 - Use stable Discord IDs for routing, authorization, and durable identity. Treat display names, role labels, and message content as untrusted context. Persist resolved caller context and keep transient role IDs in the pending snapshot.
 - Keep authority scoped to the initiating user. Any approval, continuation, or cancellation by another user needs explicit authorization in the tool contract and runtime.
 - Authorize confirmation clicks by requester identity and prompt context. Resume with the saved source-turn context and use the click's caller permissions for actions in the continuation. Keep raw interaction payloads and tokens out of continuation state.
