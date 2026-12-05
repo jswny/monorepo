@@ -610,7 +610,7 @@ export class DiscordChannelAgent extends Agent<Env> {
 
   runScheduledChannelTask(
     payload: ScheduledChannelTaskPayload,
-    schedule?: ScheduledChannelTaskExecution,
+    schedule: ScheduledChannelTaskExecution,
   ) {
     return Effect.runPromise(
       Effect.gen({ self: this }, function* () {
@@ -625,9 +625,7 @@ export class DiscordChannelAgent extends Agent<Env> {
           .run(
             Effect.gen({ self: this }, function* () {
               if (!(yield* this.scheduledTaskRevisions.isCurrent(task))) {
-                if (schedule) {
-                  yield* platform(() => this.cancelSchedule(schedule.id));
-                }
+                yield* platform(() => this.cancelSchedule(schedule.id));
                 return;
               }
 
@@ -655,8 +653,8 @@ export class DiscordChannelAgent extends Agent<Env> {
                 const context = {
                   agentName: this.name,
                   taskId: task.taskId,
-                  scheduleId: schedule?.id,
-                  scheduleType: schedule?.type,
+                  scheduleId: schedule.id,
+                  scheduleType: schedule.type,
                   scheduledFor: getScheduledChannelTaskExecutionTime(schedule),
                   correlationId,
                   guildId: task.guildId,
@@ -1730,19 +1728,17 @@ function getDeliveryLogContext(record: DiscordDeliveryRecord) {
 
 function createScheduledChannelTaskCorrelationId(
   task: ScheduledChannelTaskPayload,
-  schedule: ScheduledChannelTaskExecution | undefined,
+  schedule: ScheduledChannelTaskExecution,
 ) {
-  const executionId = schedule
-    ? `${sanitizeCorrelationIdFragment(schedule.id)}-${sanitizeCorrelationIdFragment(
-        Math.trunc(schedule.time),
-      )}`
-    : crypto.randomUUID();
+  const executionId = `${sanitizeCorrelationIdFragment(schedule.id)}-${sanitizeCorrelationIdFragment(
+    Math.trunc(schedule.time),
+  )}`;
 
   return `scheduled-${sanitizeCorrelationIdFragment(task.taskId)}-${executionId}`;
 }
 
-function getScheduledChannelTaskExecutionTime(schedule: ScheduledChannelTaskExecution | undefined) {
-  if (!schedule || !Number.isFinite(schedule.time)) {
+function getScheduledChannelTaskExecutionTime(schedule: ScheduledChannelTaskExecution) {
+  if (!Number.isFinite(schedule.time)) {
     return undefined;
   }
   const date = new Date(schedule.time * 1000);
