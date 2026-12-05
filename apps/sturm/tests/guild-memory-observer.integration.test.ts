@@ -7,6 +7,8 @@ import { getChannelMessages } from "../src/discord/api";
 import { getGuildMemoryObserverName } from "../src/guild-memory-observer";
 import type { GuildMemoryObserverAgent } from "../src/guild-memory-observer";
 import type { GuildMemoryChannelMessageEvidence } from "../src/guild-memory-reflection-evidence-snapshot";
+import { getGuildMemoryObject } from "../src/memory";
+import type { GuildMemorySource } from "../src/memory";
 
 vi.mock("../src/discord/api", async (importOriginal) => {
   const actual = await importOriginal<{ getChannelMessages: typeof getChannelMessages }>();
@@ -30,12 +32,67 @@ type ObserverInternals = {
 };
 
 describe("guild memory observer", () => {
+  it("rejects stale writes after disabling and re-enabling a source", async () => {
+    const guildId = uniqueId("approval-guild");
+    const channelId = uniqueId("approval-channel");
+    const observer = await createObserver(guildId);
+    await runInDurableObject(observer, (_instance, state) => seedSource(state, guildId, channelId));
+    const memory = getGuildMemoryObject(env.GuildMemory, guildId);
+    const approval = await memory.getSourceApproval(channelId);
+    if (!approval) {
+      throw new Error("Expected an approved source.");
+    }
+    const { epoch } = await memory.getMemoryCatalog();
+    const content = "The server mascot is a sloth.";
+    const commit = (source: GuildMemorySource, sourceApproval = approval, suffix = "") =>
+      memory.commitMemoryChanges({
+        correlationId: `approval:${source}:${suffix}`,
+        baseEpoch: epoch,
+        source,
+        approval: sourceApproval,
+        mutations: [{ type: "add", kind: "guild", content, subjectUserIds: [] }],
+      });
+    await expect(commit("discord_turn", approval, "before")).resolves.toMatchObject({
+      status: "committed",
+      changed: true,
+    });
+    await expect(
+      observer.disableSource({ guildId, channelId, boundarySnowflake: "1" }),
+    ).resolves.toMatchObject({ status: "disabled" });
+    await expect(commit("discord_turn")).resolves.toEqual({
+      status: "conflict",
+      reason: "source_approval_changed",
+    });
+    await expect(commit("discord_turn", approval, "before")).resolves.toMatchObject({
+      status: "committed",
+      changed: true,
+    });
+    const read = vi.mocked(getChannelMessages).mockReturnValue(Effect.succeed([]));
+    try {
+      await expect(
+        observer.enableSource({ guildId, channelId, boundarySnowflake: "2" }),
+      ).resolves.toMatchObject({ status: "enabled" });
+    } finally {
+      read.mockReset();
+    }
+    for (const source of ["discord_turn", "ambient_channel", "channel_backfill"] as const) {
+      await expect(commit(source)).resolves.toEqual({
+        status: "conflict",
+        reason: "source_approval_changed",
+      });
+    }
+    expect(await memory.getSourceApproval(channelId)).toEqual({ channelId, revision: "2" });
+    expect((await memory.getMemoryCatalog()).records).toEqual([
+      expect.objectContaining({ content }),
+    ]);
+  });
+
   it("resumes an oversized ambient poll and reflects its oldest evidence first", async () => {
     const guildId = uniqueId("ambient-catchup");
     const channelId = uniqueId("channel");
     const observer = await createObserver(guildId);
     await runInDurableObject(observer, async (instance: GuildMemoryObserverAgent, state) => {
-      seedSource(state, channelId);
+      await seedSource(state, guildId, channelId);
       const transcript = Array.from({ length: 1050 }, (_, index): APIMessage => {
         const id = 1150 - index;
         return {
@@ -105,8 +162,8 @@ describe("guild memory observer", () => {
     const observer = await createObserver(guildId);
 
     await runInDurableObject(observer, async (_instance: GuildMemoryObserverAgent, state) => {
-      seedSource(state, removedChannelId);
-      seedSource(state, survivingChannelId);
+      await seedSource(state, guildId, removedChannelId);
+      await seedSource(state, guildId, survivingChannelId);
       seedBackfill(state, {
         backfillId,
         channelId: survivingChannelId,
@@ -188,7 +245,7 @@ describe("guild memory observer", () => {
     const result = await runInDurableObject(
       observer,
       async (instance: GuildMemoryObserverAgent, state) => {
-        seedSource(state, channelId);
+        await seedSource(state, guildId, channelId);
         seedBackfill(state, { backfillId, channelId, generation: 0 });
         const internals = observerInternals(instance);
         const observedAtUtc = new Date().toISOString();
@@ -229,8 +286,8 @@ describe("guild memory observer", () => {
     const result = await runInDurableObject(
       observer,
       async (instance: GuildMemoryObserverAgent, state) => {
-        seedSource(state, failingChannelId);
-        seedSource(state, healthyChannelId);
+        await seedSource(state, guildId, failingChannelId);
+        await seedSource(state, guildId, healthyChannelId);
         seedAmbientMessage(state, {
           channelId: failingChannelId,
           messageId: "101",
@@ -299,7 +356,7 @@ describe("guild memory observer", () => {
     const result = await runInDurableObject(
       observer,
       async (instance: GuildMemoryObserverAgent, state) => {
-        seedSource(state, channelId);
+        await seedSource(state, guildId, channelId);
         seedAmbientMessage(state, {
           channelId,
           messageId: "201",
@@ -350,7 +407,7 @@ describe("guild memory observer", () => {
     const observer = await createObserver(guildId);
 
     await runInDurableObject(observer, async (_instance: GuildMemoryObserverAgent, state) => {
-      seedSource(state, channelId);
+      await seedSource(state, guildId, channelId);
       seedBackfill(state, { backfillId, channelId, generation: 0 });
       state.storage.sql.exec(
         `INSERT INTO guild_memory_reflection_lease (
@@ -395,7 +452,7 @@ async function createObserver(guildId: string) {
   return observer;
 }
 
-function seedSource(state: DurableObjectState, channelId: string) {
+async function seedSource(state: DurableObjectState, guildId: string, channelId: string) {
   const now = new Date().toISOString();
   state.storage.sql.exec(
     `INSERT INTO guild_memory_observer_sources (
@@ -416,6 +473,7 @@ function seedSource(state: DurableObjectState, channelId: string) {
     now,
     now,
   );
+  await getGuildMemoryObject(env.GuildMemory, guildId).setSourceApproval(channelId, "0", true);
 }
 
 function seedBackfill(

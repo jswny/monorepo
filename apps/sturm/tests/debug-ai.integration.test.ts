@@ -132,6 +132,8 @@ describe("debug AI integration", () => {
     const correlationId = `debug-ai-integration-${crypto.randomUUID()}`;
     const resetCorrelationId = `${correlationId}-reset`;
     const memory = getGuildMemoryObject(env.GuildMemory, surface.guildId);
+    const revision = String(Date.now());
+    await memory.setSourceApproval(surface.channelId, revision, true);
     const { epoch } = await memory.getMemoryCatalog();
     const phrase = "copper comet handshake";
     const content = `The build verification phrase is "${phrase}".`;
@@ -139,6 +141,7 @@ describe("debug AI integration", () => {
       correlationId: `${correlationId}-memory`,
       baseEpoch: epoch,
       source: "ambient_channel",
+      approval: { channelId: surface.channelId, revision },
       mutations: [{ type: "add", kind: "guild", content, subjectUserIds: [] }],
     });
 

@@ -1,6 +1,6 @@
-import { Cause, Clock, Data, Effect } from "effect";
+import { Cause, Clock, Data, Effect, Semaphore } from "effect";
 import { platform } from "./platform";
-import { Agent } from "agents";
+import { Agent, getAgentByName } from "agents";
 import { getChannelMessages } from "./discord/api";
 import {
   getOldestDiscordMessageId,
@@ -16,9 +16,10 @@ import {
 } from "./guild-memory-channel-evidence";
 import type { GuildMemoryStoredChannelMessage } from "./guild-memory-channel-evidence";
 import { GuildMemoryReflectionRunner } from "./guild-memory-reflection-runner";
+import { getGuildMemoryEvidenceChannelId } from "./guild-memory-reflection-evidence-snapshot";
 import type { GuildMemoryChannelMessageEvidence } from "./guild-memory-reflection-evidence-snapshot";
 import { getErrorMessage, logError, logInfo, logWarn } from "./logging";
-import { GuildMemoryProvider } from "./memory";
+import { getGuildMemoryObject, GuildMemoryProvider } from "./memory";
 import {
   createAmbientGuildMemoryReflectionSnapshot,
   createBackfillGuildMemoryReflectionSnapshot,
@@ -169,6 +170,7 @@ class InvalidBackfillRequest extends Data.TaggedError("InvalidBackfillRequest")<
 export class GuildMemoryObserverAgent extends Agent<Env> {
   private memoryReflections = new GuildMemoryReflectionStore(this.ctx.storage);
   private readonly ai = createSturmPiAI(this.env);
+  private readonly sourceChanges = Semaphore.makeUnsafe(1);
 
   override onStart(props?: Parameters<Agent<Env>["onStart"]>[0]) {
     const start = async () => super.onStart(props);
@@ -176,6 +178,9 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       Effect.gen({ self: this }, function* () {
         yield* platform(start);
         this.initializeStorage();
+        if (!this.sourceChannelIds().length) {
+          return;
+        }
         yield* this.ensureObserverPollSchedule().pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
@@ -189,6 +194,17 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     );
   }
 
+  private sourceChannelIds() {
+    return this.sql<{ channel_id: string }>`
+      SELECT channel_id FROM guild_memory_observer_sources
+    `.map(({ channel_id }) => channel_id);
+  }
+
+  private getSourceApprovals(guildId: string) {
+    const memory = getGuildMemoryObject(this.env.GuildMemory, guildId);
+    return platform(() => memory.listSourceApprovals());
+  }
+
   enableSource(input: GuildMemorySourceInput): Promise<GuildMemorySourceMutationResult> {
     return Effect.runPromise(
       Effect.gen({ self: this }, function* (): Effect.fn.Return<
@@ -196,9 +212,10 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         Error
       > {
         this.requireGuild(input.guildId);
+        const approvals = yield* this.getSourceApprovals(input.guildId);
         const existing = this.getSource(input.channelId);
 
-        if (existing) {
+        if (existing && approvals.some((approval) => approval.channelId === input.channelId)) {
           return {
             status: "already_enabled",
             ...describeMemoryChannel(existing.channel_id, existing.channel_name),
@@ -211,6 +228,9 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
 
         const cursorMessageId = latest[0]?.id ?? input.boundarySnowflake;
         const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+        if (existing) {
+          this.removeSourceState(input.channelId, this.requireGuild(input.guildId).generation);
+        }
         void this.sql`
       INSERT OR IGNORE INTO guild_memory_observer_sources (
         channel_id,
@@ -233,6 +253,18 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       )
     `;
 
+        yield* this.ensureObserverPollSchedule();
+        const memory = getGuildMemoryObject(this.env.GuildMemory, input.guildId);
+        const approved = yield* platform(() =>
+          memory.setSourceApproval(input.channelId, input.boundarySnowflake, true),
+        );
+        if (!approved) {
+          return {
+            status: "not_enabled",
+            ...describeMemoryChannel(input.channelId, input.channelName),
+          };
+        }
+
         logInfo("Guild memory observation source enabled", {
           agentName: this.name,
           guildId: input.guildId,
@@ -244,7 +276,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
           status: "enabled",
           ...describeMemoryChannel(input.channelId, input.channelName),
         };
-      }),
+      }).pipe((effect) => this.sourceChanges.withPermit(effect)),
     );
   }
 
@@ -261,8 +293,9 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       > {
         const metadata = this.requireGuild(input.guildId);
         const source = this.getSource(input.channelId);
+        const approvals = yield* this.getSourceApprovals(input.guildId);
 
-        if (!source) {
+        if (!source || !approvals.some((approval) => approval.channelId === input.channelId)) {
           return {
             status: "source_not_enabled",
             ...describeMemoryChannel(input.channelId, input.channelName),
@@ -356,57 +389,68 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
           ...describeMemoryChannel(input.channelId, job.channel_name),
           backfill: formatBackfillStatus(job),
         };
-      }),
+      }).pipe((effect) => this.sourceChanges.withPermit(effect)),
     );
   }
 
-  async disableSource(input: GuildMemorySourceInput): Promise<GuildMemorySourceMutationResult> {
-    const metadata = this.requireGuild(input.guildId);
-    const existing = this.getSource(input.channelId);
+  disableSource(input: GuildMemorySourceInput): Promise<GuildMemorySourceMutationResult> {
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* () {
+        this.requireGuild(input.guildId);
+        const approvals = yield* this.getSourceApprovals(input.guildId);
+        const memory = getGuildMemoryObject(this.env.GuildMemory, input.guildId);
+        const stillApproved = yield* platform(() =>
+          memory.setSourceApproval(input.channelId, input.boundarySnowflake, false),
+        );
+        const channel = this.getSource(input.channelId);
+        const identity = describeMemoryChannel(
+          input.channelId,
+          channel?.channel_name ?? input.channelName,
+        );
+        if (stillApproved) {
+          return { status: "already_enabled", ...identity } as const;
+        }
+        if (channel) {
+          this.removeSourceState(input.channelId, this.requireGuild(input.guildId).generation);
+        }
+        return {
+          status: approvals.some((approval) => approval.channelId === input.channelId)
+            ? "disabled"
+            : "not_enabled",
+          ...identity,
+        } as const;
+      }).pipe((effect) => this.sourceChanges.withPermit(effect)),
+    );
+  }
 
-    if (!existing) {
-      return {
-        status: "not_enabled",
-        ...describeMemoryChannel(input.channelId, input.channelName),
-      };
-    }
-
-    void this.sql`
+  private removeSourceState(channelId: string, generation: number) {
+    this.ctx.storage.transactionSync(() => {
+      void this.sql`
       DELETE FROM guild_memory_observer_messages
-      WHERE channel_id = ${input.channelId}
+      WHERE channel_id = ${channelId}
     `;
-    void this.sql`
+      void this.sql`
       DELETE FROM guild_memory_ambient_retries
-      WHERE channel_id = ${input.channelId}
+      WHERE channel_id = ${channelId}
     `;
-    const nextGeneration = metadata.generation + 1;
-    void this.sql`
+      void this.sql`
       DELETE FROM guild_memory_backfill_messages
       WHERE backfill_id IN (
         SELECT backfill_id
         FROM guild_memory_backfill_jobs
-        WHERE channel_id = ${input.channelId}
+        WHERE channel_id = ${channelId}
       )
     `;
-    void this.sql`
+      void this.sql`
       DELETE FROM guild_memory_backfill_jobs
-      WHERE channel_id = ${input.channelId}
+      WHERE channel_id = ${channelId}
     `;
-    void this.sql`
+      void this.sql`
       DELETE FROM guild_memory_observer_sources
-      WHERE channel_id = ${input.channelId}
+      WHERE channel_id = ${channelId}
     `;
-    this.advanceObservationGeneration(metadata.generation, nextGeneration);
-    logInfo("Guild memory observation source disabled", {
-      agentName: this.name,
-      guildId: input.guildId,
-      channelId: input.channelId,
+      this.advanceObservationGeneration(generation, generation + 1);
     });
-
-    return {
-      status: "disabled",
-      ...describeMemoryChannel(input.channelId, existing.channel_name),
-    };
   }
 
   async listSources(guildId: string): Promise<Array<GuildMemorySourceStatus>> {
@@ -430,27 +474,34 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       ORDER BY source.enabled_at_utc ASC, source.channel_id ASC
     `;
 
-    return sources.map((source) => {
-      const latestBackfill = this.getLatestBackfill(source.channel_id);
+    if (!sources.length) {
+      return [];
+    }
+    const approvals = await Effect.runPromise(this.getSourceApprovals(guildId));
+    const approvedIds = new Set(approvals.map(({ channelId }) => channelId));
+    return sources
+      .filter((source) => approvedIds.has(source.channel_id))
+      .map((source) => {
+        const latestBackfill = this.getLatestBackfill(source.channel_id);
 
-      const status: GuildMemorySourceStatus = {
-        ...describeMemoryChannel(source.channel_id, source.channel_name),
-        cursorMessageId: source.cursor_message_id,
-        enabledAtUtc: source.enabled_at_utc,
-        updatedAtUtc: source.updated_at_utc,
-        pendingMessageCount: source.pending_count,
-      };
-      if (source.last_polled_at_utc) {
-        status.lastPolledAtUtc = source.last_polled_at_utc;
-      }
-      if (source.last_error) {
-        status.lastError = source.last_error;
-      }
-      if (latestBackfill) {
-        status.latestBackfill = formatBackfillStatus(latestBackfill);
-      }
-      return status;
-    });
+        const status: GuildMemorySourceStatus = {
+          ...describeMemoryChannel(source.channel_id, source.channel_name),
+          cursorMessageId: source.cursor_message_id,
+          enabledAtUtc: source.enabled_at_utc,
+          updatedAtUtc: source.updated_at_utc,
+          pendingMessageCount: source.pending_count,
+        };
+        if (source.last_polled_at_utc) {
+          status.lastPolledAtUtc = source.last_polled_at_utc;
+        }
+        if (source.last_error) {
+          status.lastError = source.last_error;
+        }
+        if (latestBackfill) {
+          status.latestBackfill = formatBackfillStatus(latestBackfill);
+        }
+        return status;
+      });
   }
 
   async resetObservationBoundary(input: { guildId: string; boundarySnowflake: string }) {
@@ -490,9 +541,23 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
   private pollSources = Effect.fn("pollGuildMemorySources")(function* (
     this: GuildMemoryObserverAgent,
   ) {
-    const metadata = this.getMetadata();
-
-    if (!metadata) {
+    const observed = yield* this.sourceChanges.withPermit(
+      Effect.gen({ self: this }, function* () {
+        const metadata = this.getMetadata();
+        if (!metadata) {
+          return undefined;
+        }
+        const approvals = yield* this.getSourceApprovals(metadata.guild_id);
+        const approvedIds = new Set(approvals.map(({ channelId }) => channelId));
+        for (const channelId of this.sourceChannelIds()) {
+          if (!approvedIds.has(channelId)) {
+            this.removeSourceState(channelId, this.requireGuild(metadata.guild_id).generation);
+          }
+        }
+        return this.requireGuild(metadata.guild_id);
+      }),
+    );
+    if (!observed) {
       return;
     }
 
@@ -512,11 +577,11 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       ORDER BY channel_id ASC
     `;
 
-    yield* Effect.forEach(sources, (source) => this.pollSource(metadata, source), {
+    yield* Effect.forEach(sources, (source) => this.pollSource(observed, source), {
       discard: true,
     });
 
-    yield* this.reflectNextReadyAmbientChannel(metadata.guild_id);
+    yield* this.reflectNextReadyAmbientChannel(observed.guild_id);
     const activeBackfill = this.getOldestActiveBackfill();
 
     if (activeBackfill) {
@@ -974,7 +1039,12 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       assertCanCommit: () => input.assertCanCommit(),
     });
 
-    return yield* runner.run(snapshot).pipe(
+    return yield* Effect.gen({ self: this }, function* () {
+      const channelId = getGuildMemoryEvidenceChannelId(snapshot.evidence);
+      const approvals = yield* this.getSourceApprovals(input.guildId);
+      const approval = approvals.find((source) => source.channelId === channelId);
+      return yield* runner.run(snapshot, approval);
+    }).pipe(
       Effect.map((reflection) => ({ status: "completed", reflection }) as const),
       Effect.ensuring(Effect.sync(() => this.releaseReflectionLease(leaseOwner))),
     );
@@ -1859,3 +1929,12 @@ function discordSnowflakeAtEndOfTimestamp(timestampUtc: string) {
 export function getGuildMemoryObserverName(guildId: string) {
   return `discord:guild:${guildId}:memory-observer`;
 }
+
+export const getGuildMemoryObserver = Effect.fn("getGuildMemoryObserver")(function* (
+  env: Pick<Env, "GuildMemoryObserver">,
+  guildId: string,
+) {
+  return yield* platform(() =>
+    getAgentByName(env.GuildMemoryObserver, getGuildMemoryObserverName(guildId)),
+  );
+});

@@ -3,7 +3,6 @@ import { Effect } from "effect";
 import { describeMemoryChannel } from "../guild-memory-channel-evidence";
 import { ApplicationCommandOptionType } from "discord-api-types/v10";
 import type { APIEmbed, APIChatInputApplicationCommandInteraction } from "discord-api-types/v10";
-import { getAgentByName } from "agents";
 import { editOriginalInteractionResponse, editOriginalInteractionResponseWithEmbeds } from "./api";
 import type { DiscordResponseAttachment, DiscordWebhookResponseTarget } from "./types";
 import { deleteGuildMemoryRecord, listGuildMemory, resetGuildMemory } from "../memory";
@@ -14,7 +13,7 @@ import type {
   GuildMemoryResetResult,
 } from "../memory";
 import {
-  getGuildMemoryObserverName,
+  getGuildMemoryObserver,
   MEMORY_BACKFILL_DEFAULT_MESSAGE_LIMIT,
 } from "../guild-memory-observer";
 import type {
@@ -226,15 +225,6 @@ function getNestedIntegerOption(
   return option.value;
 }
 
-const getGuildMemoryObserver = Effect.fn("getGuildMemoryObserver")(function* (
-  env: Env,
-  guildId: string,
-) {
-  return yield* platform(() =>
-    getAgentByName(env.GuildMemoryObserver, getGuildMemoryObserverName(guildId)),
-  );
-});
-
 function getResponseTarget(
   interaction: APIChatInputApplicationCommandInteraction,
 ): DiscordWebhookResponseTarget {
@@ -351,13 +341,13 @@ function formatMemorySourceMutationResult(result: GuildMemorySourceMutationResul
 
   switch (result.status) {
     case "enabled":
-      return `${channel} is now an ambient memory source. Sturm will observe only new human messages.`;
+      return `${channel} can now contribute to guild memory. Sturm will observe new human messages and reflect on chats in this channel.`;
     case "already_enabled":
-      return `${channel} is already an ambient memory source.`;
+      return `${channel} is already approved to contribute to guild memory.`;
     case "disabled":
-      return `${channel} is no longer an ambient memory source. Its pending observations were discarded.`;
+      return `Guild memory contributions from ${channel} are disabled. Its pending observations were discarded.`;
     case "not_enabled":
-      return `${channel} was not an ambient memory source.`;
+      return `${channel} has no active guild memory approval.`;
   }
 }
 

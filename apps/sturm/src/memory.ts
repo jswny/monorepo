@@ -9,6 +9,8 @@ export type GuildMemoryKind = "guild" | "user" | "relationship";
 
 export type GuildMemorySource = "discord_turn" | "ambient_channel" | "channel_backfill";
 
+export type GuildMemorySourceApproval = { channelId: string; revision: string };
+
 export type GuildMemoryRecord = {
   memoryId: string;
   kind: GuildMemoryKind;
@@ -45,6 +47,7 @@ export type GuildMemoryCommitInput = {
   correlationId: string;
   baseEpoch: number;
   source: GuildMemorySource;
+  approval: GuildMemorySourceApproval;
   assertedByUserId?: string;
   mutations: Array<GuildMemoryMutation>;
 };
@@ -58,7 +61,7 @@ export type GuildMemoryCommitResult = {
 
 export type GuildMemoryCommitConflict = {
   status: "conflict";
-  reason: "reset" | "missing_records";
+  reason: "reset" | "missing_records" | "source_approval_changed";
   missingMemoryIds?: Array<string>;
 };
 
@@ -96,6 +99,8 @@ type StoredCommitRow = {
   result_json: string;
 };
 
+type SourceApprovalRow = { revision: string; enabled: number };
+
 class GuildMemoryUnavailable extends Data.TaggedError("GuildMemoryUnavailable")<{
   message: string;
 }> {}
@@ -115,6 +120,14 @@ export class GuildMemoryProvider {
   getCatalog() {
     return this.guildId().pipe(
       Effect.flatMap((guildId) => listGuildMemory(this.namespace, guildId)),
+    );
+  }
+
+  getSourceApproval(channelId: string) {
+    return this.guildId().pipe(
+      Effect.flatMap((guildId) =>
+        platform(() => getGuildMemoryObject(this.namespace, guildId).getSourceApproval(channelId)),
+      ),
     );
   }
 
@@ -155,9 +168,55 @@ export class GuildMemoryObject extends DurableObject<Env> {
     return this.readCatalogRow().revision;
   }
 
+  async getSourceApproval(channelId: string) {
+    const row = this.readSourceApproval(channelId);
+    return row?.enabled ? { channelId, revision: row.revision } : undefined;
+  }
+
+  async listSourceApprovals() {
+    return this.ctx.storage.sql
+      .exec<GuildMemorySourceApproval>(
+        "SELECT channel_id AS channelId, revision FROM guild_memory_source_approvals WHERE enabled = 1",
+      )
+      .toArray();
+  }
+
+  async setSourceApproval(channelId: string, revision: string, enabled: boolean) {
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.readSourceApproval(channelId);
+      // Use the signed admin interaction ID to order retries and overlapping changes.
+      if (!current || BigInt(revision) > BigInt(current.revision)) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO guild_memory_source_approvals (channel_id, revision, enabled) VALUES (?, ?, ?)
+           ON CONFLICT(channel_id) DO UPDATE SET revision = excluded.revision, enabled = excluded.enabled`,
+          channelId,
+          revision,
+          enabled ? 1 : 0,
+        );
+        return enabled;
+      }
+      return Boolean(current.enabled);
+    });
+  }
+
+  private readSourceApproval(channelId: string) {
+    return this.ctx.storage.sql
+      .exec<SourceApprovalRow>(
+        "SELECT revision, enabled FROM guild_memory_source_approvals WHERE channel_id = ?",
+        channelId,
+      )
+      .toArray()[0];
+  }
+
   async commitMemoryChanges(
     input: GuildMemoryCommitInput,
   ): Promise<GuildMemoryCommitResult | GuildMemoryCommitConflict> {
+    return this.ctx.storage.transactionSync(() => this.applyMemoryChanges(input));
+  }
+
+  private applyMemoryChanges(
+    input: GuildMemoryCommitInput,
+  ): GuildMemoryCommitResult | GuildMemoryCommitConflict {
     if (!isGuildMemorySource(input.source)) {
       throw new Error("Guild memory commit requires a valid source.");
     }
@@ -171,6 +230,11 @@ export class GuildMemoryObject extends DurableObject<Env> {
 
     if (existingCommit) {
       return parseStoredCommitResult(existingCommit.result_json);
+    }
+
+    const approval = input.approval && this.readSourceApproval(input.approval.channelId);
+    if (!approval?.enabled || approval.revision !== input.approval.revision) {
+      return { status: "conflict", reason: "source_approval_changed" };
     }
 
     const catalog = this.readCatalogRow();
@@ -460,6 +524,19 @@ export class GuildMemoryObject extends DurableObject<Env> {
           ALTER TABLE guild_memory_records_v3 RENAME TO guild_memory_records;
           INSERT INTO _sql_schema_migrations (id, applied_at)
           VALUES (3, datetime('now'));
+        `);
+      });
+    }
+
+    if (schemaVersion < 4) {
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(`
+          CREATE TABLE IF NOT EXISTS guild_memory_source_approvals (
+            channel_id TEXT PRIMARY KEY,
+            revision TEXT NOT NULL,
+            enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+          );
+          INSERT INTO _sql_schema_migrations (id, applied_at) VALUES (4, datetime('now'));
         `);
       });
     }

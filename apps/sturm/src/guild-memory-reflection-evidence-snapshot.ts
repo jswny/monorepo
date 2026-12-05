@@ -34,6 +34,16 @@ export type GuildMemoryReflectionEvidence =
   | GuildMemoryAmbientBatchEvidence
   | GuildMemoryBackfillBatchEvidence;
 
+export function getGuildMemoryEvidenceChannelId(evidence: GuildMemoryReflectionEvidence) {
+  if (evidence.kind === "completed_turn") {
+    return evidence.request.channelId;
+  }
+  const channelId = evidence.messages[0]?.channelId;
+  return evidence.messages.every((message) => message.channelId === channelId)
+    ? channelId
+    : undefined;
+}
+
 export function createCompletedTurnMemoryEvidence(
   request: DiscordChatRequest,
   assistantText: string,

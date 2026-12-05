@@ -8,6 +8,7 @@ import { ToolResultEntry } from "@earendil-works/pi-durable";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
+  ChannelType,
   ComponentType,
   InteractionResponseType,
   InteractionType,
@@ -22,6 +23,8 @@ import { Effect, Schema } from "effect";
 import { http, HttpResponse } from "msw";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vite-plus/test";
 import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
+import { getGuildMemoryObserver } from "../src/guild-memory-observer";
+import { getGuildMemoryObject } from "../src/memory";
 import { createSturmPiAI } from "../src/model";
 import {
   getScheduledChannelTaskPayload,
@@ -121,6 +124,16 @@ function modelStream(
 }
 
 async function scriptModel(...responses: Array<AssistantMessage["content"]>) {
+  return scriptModelAndReflection(
+    [{ type: "toolCall", id: "test-memory-no-change", name: "noMemoryUpdate", arguments: {} }],
+    responses,
+  );
+}
+
+async function scriptModelAndReflection(
+  reflection: AssistantMessage["content"],
+  responses: Array<AssistantMessage["content"]>,
+) {
   const receivedPrompts: Array<unknown> = [];
   const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>("../src/model");
   vi.mocked(createSturmPiAI).mockImplementation((bindings) => {
@@ -133,11 +146,7 @@ async function scriptModel(...responses: Array<AssistantMessage["content"]>) {
       }
       return modelStream(model, content);
     });
-    vi.spyOn(ai, "streamFn").mockImplementation((model) =>
-      modelStream(model, [
-        { type: "toolCall", id: "test-memory-no-change", name: "noMemoryUpdate", arguments: {} },
-      ]),
-    );
+    vi.spyOn(ai, "streamFn").mockImplementation((model) => modelStream(model, reflection));
     return ai;
   });
   return receivedPrompts;
@@ -158,7 +167,7 @@ async function scriptConfirmation(...afterPrompt: Array<AssistantMessage["conten
   );
 }
 
-function discordChannel(channelId: string) {
+function discordChannel(channelId: string, parentId?: string) {
   const surface = { type: "guild_channel", guildId, channelId };
   const edits: Array<{ token: string; contentType: string | null; body: unknown }> = [];
   const messages: Array<{ authorization: string | null; body: unknown }> = [];
@@ -206,6 +215,9 @@ function discordChannel(channelId: string) {
           application_id: applicationId,
           guild_id: guildId,
           channel_id: channelId,
+          ...(parentId && {
+            channel: { id: channelId, type: ChannelType.PublicThread, parent_id: parentId },
+          }),
           token: `test-interaction-${interactionId}`,
           member: { user: { id: userId, username: "test-user" }, roles: [], permissions },
           ...details,
@@ -227,7 +239,7 @@ function discordChannel(channelId: string) {
   async function chat(
     interactionId: string,
     prompt: string,
-    caller: { userId?: string; permissions?: string } = {},
+    caller: { userId?: string; permissions?: string; memoryApproved?: boolean } = {},
   ) {
     const ack = await interaction(
       interactionId,
@@ -252,7 +264,7 @@ function discordChannel(channelId: string) {
       .toMatchObject({
         delivery: { status: "delivered" },
         submission: { status: "completed" },
-        memoryReflection: { status: "completed" },
+        memoryReflection: caller.memoryApproved ? { status: "completed" } : null,
         channelContextReflection: { status: "completed" },
       });
     expect(edits.at(-1)?.token).toBe(`test-interaction-${interactionId}`);
@@ -349,6 +361,68 @@ it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", 
   ]);
   expect(discord.messages).toEqual([]);
   expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("reflects on a signed /c turn only after its exact source has been approved", async () => {
+  const parentId = "120000000000000061";
+  const channelId = "120000000000000062";
+  const discord = discordChannel(channelId, parentId);
+  network.use(
+    http.get(`https://discord.com/api/v10/channels/${parentId}/messages`, () =>
+      HttpResponse.json([]),
+    ),
+  );
+  const observer = await Effect.runPromise(getGuildMemoryObserver(env, guildId));
+  const memory = getGuildMemoryObject(env.GuildMemory, guildId);
+  const approve = (sourceId: string, boundarySnowflake: string) =>
+    observer.enableSource({ guildId, channelId: sourceId, boundarySnowflake });
+  try {
+    expect(await approve(parentId, "120000000000000063")).toMatchObject({ status: "enabled" });
+    const content = "The astronomy meetup needs a red flashlight.";
+    await scriptModelAndReflection(
+      [
+        {
+          type: "toolCall",
+          id: "test-memory-fact",
+          name: "rememberGuildFact",
+          arguments: { content },
+        },
+        { type: "toolCall", id: "test-memory-commit", name: "commitMemoryChanges", arguments: {} },
+      ],
+      [[{ type: "text", text: followUp }], [{ type: "text", text: followUp }]],
+    );
+
+    const prompt = `Remember this in guild memory: ${content}`;
+    const beforeApproval = "120000000000000064";
+    await discord.chat(beforeApproval, prompt);
+    expect(await memory.getSourceApproval(channelId)).toBeUndefined();
+    expect((await discord.status(beforeApproval)).memoryReflection).toBeNull();
+
+    expect(await approve(channelId, "120000000000000065")).toMatchObject({ status: "enabled" });
+    const afterApproval = "120000000000000066";
+    await discord.chat(afterApproval, prompt, { memoryApproved: true });
+    expect((await discord.status(afterApproval)).memoryReflection).toMatchObject({
+      status: "completed",
+    });
+    expect((await memory.getMemoryCatalog()).records).toContainEqual(
+      expect.objectContaining({
+        content,
+        sourceCorrelationId: afterApproval,
+        source: "discord_turn",
+      }),
+    );
+    expect(
+      discord.edits.filter(({ token }) => token === `test-interaction-${beforeApproval}`),
+    ).toHaveLength(1);
+    expect(discord.unexpectedRequests).toEqual([]);
+  } finally {
+    await observer.disableSource({ guildId, channelId, boundarySnowflake: "120000000000000067" });
+    await observer.disableSource({
+      guildId,
+      channelId: parentId,
+      boundarySnowflake: "120000000000000068",
+    });
+  }
 });
 
 it("enforces timeout permissions for each caller and for scheduled turns", async () => {

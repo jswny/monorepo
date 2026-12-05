@@ -838,6 +838,7 @@ describe("debug integration", () => {
     const guildId = `test-guild-${crypto.randomUUID()}`;
     const channelId = "test-channel";
     const memory = getGuildMemoryObject(env.GuildMemory, guildId);
+    await memory.setSourceApproval("memory-source-channel", "1", true);
     const { epoch } = await memory.getMemoryCatalog();
     const content = "The guild mascot is a small orange fox.";
     const correlationId = crypto.randomUUID();
@@ -845,6 +846,7 @@ describe("debug integration", () => {
       correlationId: `${correlationId}-memory`,
       baseEpoch: epoch,
       source: "ambient_channel",
+      approval: { channelId: "memory-source-channel", revision: "1" },
       mutations: [{ type: "add", kind: "guild", content, subjectUserIds: [] }],
     });
 

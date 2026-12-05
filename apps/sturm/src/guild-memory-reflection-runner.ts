@@ -3,7 +3,8 @@ import { platform } from "./platform";
 import { defineTask } from "@earendil-works/pi-durable";
 import type { createAI } from "agents/models/pi-ai";
 import { getErrorMessage, logInfo, logWarn } from "./logging";
-import type { GuildMemoryProvider, GuildMemorySource } from "./memory";
+import { getGuildMemoryEvidenceChannelId } from "./guild-memory-reflection-evidence-snapshot";
+import type { GuildMemoryProvider, GuildMemorySource, GuildMemorySourceApproval } from "./memory";
 import { getGuildMemoryReflectionSummary, reflectGuildMemory } from "./memory-reflection";
 import type {
   GuildMemoryReflectionPlan,
@@ -35,10 +36,12 @@ export type GuildMemoryReflectionRunnerOptions = {
 };
 
 type ReflectionProposal = { baseEpoch: number; plan: GuildMemoryReflectionPlan };
+type ReflectionEvaluation = ReflectionProposal | { reason: "source_approval_changed" } | null;
 
 export type GuildMemoryReflectionTaskInput = {
   correlationId: string;
   guildMemoryEpoch: number;
+  sourceApproval: GuildMemorySourceApproval;
 };
 
 class ReflectionConflict extends Data.TaggedError("ReflectionConflict")<{ message: string }> {}
@@ -47,14 +50,15 @@ type ReflectionControls = {
   epoch: number;
   checkpoint: (
     key: string,
-    evaluate: Effect.Effect<ReflectionProposal | null, Error>,
-  ) => Effect.Effect<ReflectionProposal | null, Error>;
+    evaluate: Effect.Effect<ReflectionEvaluation, Error>,
+  ) => Effect.Effect<ReflectionEvaluation, Error>;
 };
 
 export function createGuildMemoryReflectionTask(options: {
   store: GuildMemoryReflectionStore;
   run: (
     snapshot: GuildMemoryReflectionSnapshot,
+    sourceApproval: GuildMemorySourceApproval | undefined,
     controls: ReflectionControls,
   ) => Effect.Effect<GuildMemoryReflectionSummary | null, Error>;
   loadSnapshot: (
@@ -84,7 +88,7 @@ export function createGuildMemoryReflectionTask(options: {
       reflect: (task, runtime, context) =>
         Effect.runPromise(
           Effect.gen(function* () {
-            const { correlationId, guildMemoryEpoch } = task.input;
+            const { correlationId, guildMemoryEpoch, sourceApproval } = task.input;
             const result = yield* Effect.result(
               Effect.gen(function* () {
                 const snapshot = yield* options.loadSnapshot(correlationId);
@@ -93,12 +97,12 @@ export function createGuildMemoryReflectionTask(options: {
                     message: "Guild memory reflection is missing its delivered turn.",
                   });
                 }
-                return yield* options.run(snapshot, {
+                return yield* options.run(snapshot, sourceApproval, {
                   epoch: guildMemoryEpoch,
                   checkpoint: (key, evaluate) =>
                     Effect.gen(function* () {
                       const saved = yield* platform(() =>
-                        runtime.memo<ReflectionProposal | null>(key, context),
+                        runtime.memo<ReflectionEvaluation>(key, context),
                       );
                       if (saved !== undefined) {
                         return saved;
@@ -149,6 +153,7 @@ export class GuildMemoryReflectionRunner {
   run = Effect.fn("runGuildMemoryReflection")(function* (
     this: GuildMemoryReflectionRunner,
     snapshot: GuildMemoryReflectionSnapshot,
+    sourceApproval: GuildMemorySourceApproval | undefined,
     controls?: ReflectionControls,
   ) {
     const { correlationId, discordInteractionId, evidence } = snapshot;
@@ -160,12 +165,16 @@ export class GuildMemoryReflectionRunner {
     return yield* Effect.gen({ self: this }, function* () {
       const { ai, modelConfig, searchGuildMembers } = this.options;
       const provider = this.options.getProvider();
+      const channelId = getGuildMemoryEvidenceChannelId(evidence);
+      if (!sourceApproval || sourceApproval.channelId !== channelId) {
+        return yield* this.completeWithoutChanges(correlationId, 0, "source_approval_changed");
+      }
       const provenance = getMemoryCommitProvenance(snapshot);
       const model = ai(`openai/${modelConfig.id}`, {
         metadata: createChatAiGatewayMetadata(CHAT_AI_GATEWAY_FLOWS.memoryReflection, {
           correlationId,
           guildId: evidence.kind === "completed_turn" ? evidence.request.guildId : evidence.guildId,
-          channelId: evidence.kind === "completed_turn" ? evidence.request.channelId : undefined,
+          channelId,
         }),
         sessionAffinity: this.options.affinity?.(),
       });
@@ -173,7 +182,12 @@ export class GuildMemoryReflectionRunner {
       let totalModelAttempts = 0;
 
       for (let commitAttempt = 1; commitAttempt <= GUILD_MEMORY_COMMIT_ATTEMPTS; commitAttempt++) {
-        const evaluate = Effect.gen(function* () {
+        // A recovered proposal goes to the catalog, which can replay a committed receipt.
+        const evaluate = Effect.gen(function* (): Effect.fn.Return<ReflectionEvaluation, Error> {
+          const currentApproval = yield* provider.getSourceApproval(channelId);
+          if (currentApproval?.revision !== sourceApproval.revision) {
+            return { reason: "source_approval_changed" };
+          }
           const currentCatalog = yield* provider.getCatalog();
           if (epoch !== undefined && currentCatalog.epoch !== epoch) {
             return null;
@@ -195,7 +209,18 @@ export class GuildMemoryReflectionRunner {
           : yield* evaluate;
 
         if (!proposal) {
-          return yield* this.completeReset(correlationId, totalModelAttempts);
+          return yield* this.completeWithoutChanges(
+            correlationId,
+            totalModelAttempts,
+            "guild_memory_reset",
+          );
+        }
+        if ("reason" in proposal) {
+          return yield* this.completeWithoutChanges(
+            correlationId,
+            totalModelAttempts,
+            proposal.reason,
+          );
         }
 
         epoch = proposal.baseEpoch;
@@ -216,12 +241,24 @@ export class GuildMemoryReflectionRunner {
           correlationId,
           baseEpoch,
           ...provenance,
+          approval: sourceApproval,
           mutations: plan.mutations,
         });
 
         if (commit.status === "conflict") {
           if (commit.reason === "reset") {
-            return yield* this.completeReset(correlationId, totalModelAttempts);
+            return yield* this.completeWithoutChanges(
+              correlationId,
+              totalModelAttempts,
+              "guild_memory_reset",
+            );
+          }
+          if (commit.reason === "source_approval_changed") {
+            return yield* this.completeWithoutChanges(
+              correlationId,
+              totalModelAttempts,
+              commit.reason,
+            );
           }
           if (commitAttempt < GUILD_MEMORY_COMMIT_ATTEMPTS) {
             continue;
@@ -248,20 +285,23 @@ export class GuildMemoryReflectionRunner {
     );
   });
 
-  private completeReset = Effect.fn("completeGuildMemoryReflectionAfterReset")(function* (
-    this: GuildMemoryReflectionRunner,
-    correlationId: string,
-    attempts: number,
-  ) {
-    const summary = {
-      changed: false,
-      operation: "no_change",
-      attempts,
-      reason: "guild_memory_reset",
-    } satisfies GuildMemoryReflectionSummary;
-    yield* this.options.store.complete(correlationId, summary);
-    return summary;
-  });
+  private completeWithoutChanges = Effect.fn("completeGuildMemoryReflectionWithoutChanges")(
+    function* (
+      this: GuildMemoryReflectionRunner,
+      correlationId: string,
+      attempts: number,
+      reason: "guild_memory_reset" | "source_approval_changed",
+    ) {
+      const summary = {
+        changed: false,
+        operation: "no_change",
+        attempts,
+        reason,
+      } satisfies GuildMemoryReflectionSummary;
+      yield* this.options.store.complete(correlationId, summary);
+      return summary;
+    },
+  );
 }
 
 function getMemoryCommitProvenance(

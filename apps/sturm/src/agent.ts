@@ -161,7 +161,7 @@ export class DiscordChannelAgent extends Agent<Env> {
       return {
         store: this.memoryReflections,
         loadSnapshot: (id) => this.loadGuildMemoryReflectionSnapshot(id),
-        run: (snapshot, controls) => runner.run(snapshot, controls),
+        run: (snapshot, approval, controls) => runner.run(snapshot, approval, controls),
       };
     },
     loadChannelContextReflectionSnapshot: (id) => this.loadChannelContextReflectionSnapshot(id),
@@ -1063,14 +1063,28 @@ export class DiscordChannelAgent extends Agent<Env> {
     if (!record.pendingPreparation) {
       return record;
     }
-    const [user, frozen] = yield* Effect.all(
+    const { guildId, channelId } = record.request;
+    const [user, frozen, guildMemorySourceApproval] = yield* Effect.all(
       [
         this.enrichDiscordUserSnapshot(record.request),
         freezeDiscordRequestAttachments(this.files, record.request),
+        record.responseTarget.type !== "channel_message" && guildId && channelId
+          ? this.guildMemoryProvider.getSourceApproval(channelId).pipe(
+              Effect.catch((error) =>
+                Effect.sync(() => {
+                  logWarn("Guild memory source approval lookup failed", {
+                    correlationId: record.correlationId,
+                    error: getErrorMessage(error),
+                  });
+                  return undefined;
+                }),
+              ),
+            )
+          : Effect.undefined,
       ],
       { concurrency: "unbounded" },
     );
-    const request = { ...frozen, user };
+    const request = { ...frozen, user, guildMemorySourceApproval };
     yield* this.discordDeliveries.updateChatRequest(record.correlationId, request);
     return { ...record, request, pendingPreparation: false };
   });
@@ -1350,6 +1364,12 @@ export class DiscordChannelAgent extends Agent<Env> {
       { concurrency: "unbounded" },
     );
 
+    sections.push(
+      turn.guildMemorySourceApproval
+        ? "Guild memory contribution for this turn: eligible for background reflection."
+        : "Guild memory contribution for this turn: unavailable.",
+    );
+
     const formattedLiveChannelSnapshot = formatLiveDiscordChannelSnapshot(liveChannelSnapshot);
 
     const durableChannelContext = formatChannelContextForPrompt(channelContext);
@@ -1456,14 +1476,19 @@ export class DiscordChannelAgent extends Agent<Env> {
     this: DiscordChannelAgent,
     record: DiscordChatDeliveryRecord,
   ) {
-    if (record.responseTarget.type === "channel_message" || !record.request.guildId) {
+    const sourceApproval = record.request.guildMemorySourceApproval;
+    if (!sourceApproval) {
       return;
     }
 
     const correlationId = getDeliveryCorrelationId(record);
     yield* Effect.gen({ self: this }, function* () {
       const { epoch } = yield* this.guildMemoryProvider.getCatalog();
-      yield* this.turns.enqueueGuildMemoryReflection({ correlationId, guildMemoryEpoch: epoch });
+      yield* this.turns.enqueueGuildMemoryReflection({
+        correlationId,
+        guildMemoryEpoch: epoch,
+        sourceApproval,
+      });
     }).pipe(
       Effect.tapError((error) =>
         this.memoryReflections.fail(correlationId, getErrorMessage(error)),

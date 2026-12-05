@@ -1,5 +1,6 @@
 import type { APIMessageTopLevelComponent, MessageFlags } from "discord-api-types/v10";
 import type { StoredResponseArtifact } from "../artifacts";
+import type { GuildMemorySourceApproval } from "../memory";
 
 export type DiscordChatRequest = {
   correlationId: string;
@@ -19,6 +20,7 @@ export type DiscordChatRequest = {
   userId?: string;
   user?: DiscordUserSnapshot;
   userPermissions?: string;
+  guildMemorySourceApproval?: GuildMemorySourceApproval;
 };
 
 export type DiscordSourceTurnContext = Pick<
