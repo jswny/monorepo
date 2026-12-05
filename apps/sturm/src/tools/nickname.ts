@@ -1,11 +1,13 @@
 import { defineDiscordTool } from "./definition";
 import { Effect, Schema } from "effect";
 import { PermissionFlagsBits } from "discord-api-types/v10";
+import { isDiscordSnowflake } from "../discord/rest-routes";
 import {
   GUILD_MEMBER_SEARCH_DEFAULT_LIMIT,
   GUILD_MEMBER_SEARCH_MAX_LIMIT,
   GUILD_MEMBER_SEARCH_MIN_LIMIT,
   clearNicknamePostfix,
+  lookupGuildMember,
   setNicknamePostfix,
   searchGuildMembers,
 } from "../nickname";
@@ -72,6 +74,19 @@ export function createNicknameTools(env: NicknameEnv, context: NicknameRequestCo
       }),
       execute: ({ query, limit }) => searchGuildMembers(env, context, query, limit),
       format: formatGuildMemberSearchOutput,
+    }),
+    getGuildMember: defineDiscordTool({
+      recovery: "read",
+      description:
+        "Look up a member of the current Discord server by exact user ID. Use this when you already have an ID and need the member's current display name, username, or server nickname.",
+      input: Schema.Struct({
+        userId: Schema.String.check(
+          Schema.makeFilter(
+            (value) => isDiscordSnowflake(value) || "Expected a raw Discord user ID",
+          ),
+        ).annotate({ description: "Raw Discord user ID" }),
+      }),
+      execute: ({ userId }) => lookupGuildMember(env, context, userId),
     }),
     setNicknamePostfix: defineDiscordTool({
       recovery: "receiptedWrite",

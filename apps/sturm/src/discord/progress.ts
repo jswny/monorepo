@@ -218,6 +218,11 @@ const TOOL_PROGRESS_COPY = new Map<string, ToolProgressCopy>(
       finished: "Found server members",
       failed: "Server member search failed",
     },
+    getGuildMember: {
+      started: "Looking up a server member",
+      finished: "Found a server member",
+      failed: "Server member lookup failed",
+    },
     setNicknamePostfix: {
       started: "Updating a nickname",
       finished: "Updated a nickname",

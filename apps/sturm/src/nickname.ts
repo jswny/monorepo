@@ -1,4 +1,5 @@
 import { Cause, Effect } from "effect";
+import type { RESTGetAPIGuildMemberResult } from "discord-api-types/v10";
 import {
   DiscordApiError,
   getGuildMember,
@@ -44,11 +45,11 @@ export type GuildMemberSearchResult = {
   ok: boolean;
   guildId?: string;
   query: string;
-  results?: Array<GuildMemberSearchMatch>;
+  results?: Array<GuildMemberIdentity>;
   error?: string;
 };
 
-export type GuildMemberSearchMatch = {
+type GuildMemberIdentity = {
   id: string;
   username: string;
   globalName?: string;
@@ -56,6 +57,31 @@ export type GuildMemberSearchMatch = {
   displayName: string;
   bot: boolean;
 };
+
+export const lookupGuildMember = Effect.fn("lookupGuildMember")(function* (
+  env: NicknameEnv,
+  context: NicknameRequestContext,
+  userId: string,
+) {
+  const { guildId } = context;
+  if (!guildId) {
+    return { ok: false, error: "Guild member lookup requires a server context." };
+  }
+
+  return yield* getGuildMember(env, guildId, userId, { cache: "reload" }).pipe(
+    Effect.map((member) => ({ ok: true, member: toGuildMemberIdentity(member) })),
+    Effect.catch((error) =>
+      Effect.succeed({
+        ok: false,
+        error: formatDiscordMemberActionError(error, {
+          forbidden: "Discord rejected the guild member lookup.",
+          notFound: "Discord could not find that member in this server.",
+          invalidRequest: "Discord rejected the member ID.",
+        }),
+      }),
+    ),
+  );
+});
 
 export const searchGuildMembers = Effect.fn("searchGuildMembers")(function* (
   env: NicknameEnv,
@@ -104,19 +130,7 @@ export const searchGuildMembers = Effect.fn("searchGuildMembers")(function* (
       ok: true,
       guildId: context.guildId,
       query: preparedQuery,
-      results: members.map((member) => {
-        const globalName = member.user.global_name ?? undefined;
-        const nickname = member.nick ?? undefined;
-
-        return {
-          id: member.user.id,
-          username: member.user.username,
-          globalName,
-          nickname,
-          displayName: resolveDiscordMemberDisplayName(member),
-          bot: member.user.bot ?? false,
-        };
-      }),
+      results: members.map(toGuildMemberIdentity),
     };
   }).pipe(
     Effect.catchCause((cause) =>
@@ -134,6 +148,17 @@ export const searchGuildMembers = Effect.fn("searchGuildMembers")(function* (
     ),
   );
 });
+
+function toGuildMemberIdentity(member: RESTGetAPIGuildMemberResult): GuildMemberIdentity {
+  return {
+    id: member.user.id,
+    username: member.user.username,
+    globalName: member.user.global_name ?? undefined,
+    nickname: member.nick ?? undefined,
+    displayName: resolveDiscordMemberDisplayName(member),
+    bot: member.user.bot ?? false,
+  };
+}
 
 export const setNicknamePostfix = Effect.fn("setNicknamePostfix")(function* (
   env: NicknameEnv,
