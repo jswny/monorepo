@@ -3,6 +3,7 @@ import { getGuildMember } from "./api";
 import type { DiscordApiEnv } from "./api";
 import { resolveDiscordMemberDisplayName } from "./display-name";
 import type { DiscordChannelMessage } from "./message-format";
+import type { DiscordUserIdentitySnapshot } from "./types";
 
 export const resolveDiscordMessageAuthorDisplayNames = Effect.fn(
   "resolveDiscordMessageAuthorDisplayNames",
@@ -11,6 +12,7 @@ export const resolveDiscordMessageAuthorDisplayNames = Effect.fn(
   guildId: string | undefined,
   messages: ReadonlyArray<DiscordChannelMessage>,
   maxWaitMs: number,
+  knownAuthor?: DiscordUserIdentitySnapshot,
 ) {
   if (!guildId) {
     return new Map<string, string>();
@@ -27,10 +29,12 @@ export const resolveDiscordMessageAuthorDisplayNames = Effect.fn(
   const results = yield* Effect.forEach(
     authorIds,
     (authorId) =>
-      getGuildMember(env, guildId, authorId, { maxWaitMs }).pipe(
-        Effect.map((member) => [authorId, resolveDiscordMemberDisplayName(member)] as const),
-        Effect.catch(() => Effect.undefined),
-      ),
+      knownAuthor?.id === authorId && knownAuthor.displayName
+        ? Effect.succeed([authorId, knownAuthor.displayName] as const)
+        : getGuildMember(env, guildId, authorId, { maxWaitMs }).pipe(
+            Effect.map((member) => [authorId, resolveDiscordMemberDisplayName(member)] as const),
+            Effect.catch(() => Effect.undefined),
+          ),
     { concurrency: "unbounded" },
   );
 

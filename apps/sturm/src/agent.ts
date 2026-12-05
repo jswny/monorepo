@@ -50,6 +50,7 @@ import type {
   DiscordChatAdmissionRequest,
   DiscordChatRequest,
   DiscordChatResponse,
+  DiscordUserIdentitySnapshot,
   DiscordUserSnapshot,
 } from "./discord/types";
 import {
@@ -1358,9 +1359,17 @@ export class DiscordChannelAgent extends Agent<Env> {
   ) {
     const runtimeTurn = yield* this.withResolvedDiscordAppContext(turn);
     const sections = [formatDiscordRuntimeContext(runtimeTurn)];
+    // Button continuations carry the source turn's saved user snapshot.
+    const interactionCaller =
+      runtimeTurn.discordInteractionId && !runtimeTurn.sourceCorrelationId
+        ? runtimeTurn.user
+        : undefined;
 
     const [channelContext, liveChannelSnapshot] = yield* Effect.all(
-      [this.channelContext.get(), this.getLiveDiscordChannelSnapshot(runtimeTurn)],
+      [
+        this.channelContext.get(),
+        this.getLiveDiscordChannelSnapshot(runtimeTurn, interactionCaller),
+      ],
       { concurrency: "unbounded" },
     );
 
@@ -1439,8 +1448,11 @@ export class DiscordChannelAgent extends Agent<Env> {
     );
   });
 
-  private getLiveDiscordChannelSnapshot(turn: DiscordChatRequest) {
-    return createLiveDiscordChannelSnapshot(this.env, turn).pipe(
+  private getLiveDiscordChannelSnapshot(
+    turn: DiscordChatRequest,
+    knownAuthor?: DiscordUserIdentitySnapshot,
+  ) {
+    return createLiveDiscordChannelSnapshot(this.env, turn, knownAuthor).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
           logWarn("Discord live channel snapshot fetch failed", {

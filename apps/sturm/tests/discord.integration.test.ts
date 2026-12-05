@@ -1,7 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
 import { setupNetwork } from "@msw/cloudflare";
-import { contentText } from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
@@ -135,21 +135,36 @@ async function scriptModelAndReflection(
   responses: Array<AssistantMessage["content"]>,
 ) {
   const receivedPrompts: Array<unknown> = [];
+  const systemPrompts: Array<string> = [];
   const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>("../src/model");
   vi.mocked(createSturmPiAI).mockImplementation((bindings) => {
     const ai = actual.createSturmPiAI(bindings);
     vi.spyOn(ai.provider, "streamSimple").mockImplementation((model, { messages }) => {
       const content = responses[receivedPrompts.length];
       receivedPrompts.push(messages.findLast((message) => message.role === "user")?.content);
+      systemPrompts.push(getCurrentSystemPrompt(messages));
       if (!content) {
         throw new Error("Unexpected Discord model call");
       }
       return modelStream(model, content);
     });
     vi.spyOn(ai, "streamFn").mockImplementation((model) => modelStream(model, reflection));
+    vi.spyOn(ai, "completeSimple").mockImplementation((model, { tools }) => {
+      if (!tools?.some(({ name }) => name === "noChannelContextUpdate")) {
+        throw new Error("Unexpected Discord background model call");
+      }
+      return modelStream(model, [
+        {
+          type: "toolCall",
+          id: "test-context-no-change",
+          name: "noChannelContextUpdate",
+          arguments: {},
+        },
+      ]).result();
+    });
     return ai;
   });
-  return receivedPrompts;
+  return { receivedPrompts, systemPrompts };
 }
 
 async function scriptConfirmation(...afterPrompt: Array<AssistantMessage["content"]>) {
@@ -206,7 +221,7 @@ function discordChannel(channelId: string, parentId?: string) {
     interactionId: string,
     userId: string,
     details: TestInteraction,
-    permissions = "0",
+    { permissions = "0", nickname }: { permissions?: string; nickname?: string } = {},
   ) {
     return worker.fetch(
       await signDiscordInteraction(
@@ -219,7 +234,12 @@ function discordChannel(channelId: string, parentId?: string) {
             channel: { id: channelId, type: ChannelType.PublicThread, parent_id: parentId },
           }),
           token: `test-interaction-${interactionId}`,
-          member: { user: { id: userId, username: "test-user" }, roles: [], permissions },
+          member: {
+            user: { id: userId, username: "test-user" },
+            nick: nickname,
+            roles: [],
+            permissions,
+          },
           ...details,
         }),
       ),
@@ -239,7 +259,12 @@ function discordChannel(channelId: string, parentId?: string) {
   async function chat(
     interactionId: string,
     prompt: string,
-    caller: { userId?: string; permissions?: string; memoryApproved?: boolean } = {},
+    caller: {
+      userId?: string;
+      nickname?: string;
+      permissions?: string;
+      memoryApproved?: boolean;
+    } = {},
   ) {
     const ack = await interaction(
       interactionId,
@@ -253,7 +278,7 @@ function discordChannel(channelId: string, parentId?: string) {
           options: [{ type: ApplicationCommandOptionType.String, name: "text", value: prompt }],
         },
       },
-      caller.permissions,
+      caller,
     );
     expect(ack.status).toBe(200);
     await expect(ack.json()).resolves.toMatchObject({
@@ -347,7 +372,7 @@ const blockedTimeout = expect.objectContaining({
 it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", async () => {
   const discord = discordChannel("120000000000000011");
   const prompt = "What should I bring to the astronomy meetup?";
-  const receivedPrompts = await scriptModel([{ type: "text", text: followUp }]);
+  const { receivedPrompts } = await scriptModel([{ type: "text", text: followUp }]);
   await discord.chat("120000000000000021", prompt);
   expect(receivedPrompts).toEqual([
     expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(prompt) })]),
@@ -360,6 +385,54 @@ it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", 
     },
   ]);
   expect(discord.messages).toEqual([]);
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("labels the caller's recent messages with the nickname in the signed interaction", async () => {
+  const channelId = "120000000000000071";
+  const authorId = "120000000000000072";
+  const discord = discordChannel(channelId);
+  const content = "The meetup starts at dusk.";
+  const oldNickname = "Old server nickname";
+  const newNickname = "New server nickname";
+  let memberLookups = 0;
+  network.use(
+    http.get(`https://discord.com/api/v10/channels/${channelId}/messages`, () =>
+      HttpResponse.json([
+        {
+          id: "120000000000000073",
+          channel_id: channelId,
+          author: { id: authorId, username: "test-user" },
+          timestamp: "2026-11-30T18:00:00.000Z",
+          content,
+          attachments: [],
+          embeds: [],
+        },
+      ]),
+    ),
+    http.get(`https://discord.com/api/v10/guilds/${guildId}/members/${authorId}`, () => {
+      memberLookups += 1;
+      return HttpResponse.json({
+        user: { id: authorId, username: "test-user" },
+        nick: oldNickname,
+        roles: [],
+      });
+    }),
+  );
+  const { systemPrompts } = await scriptModel(
+    [{ type: "text", text: followUp }],
+    [{ type: "text", text: followUp }],
+  );
+
+  await discord.chat("120000000000000074", "When does the meetup start?");
+  await discord.chat("120000000000000075", "Remind me when it starts.", {
+    userId: authorId,
+    nickname: newNickname,
+  });
+
+  expect(systemPrompts[0]).toContain(`${oldNickname} (id: ${authorId}): ${content}`);
+  expect(systemPrompts[1]).toContain(`${newNickname} (id: ${authorId}): ${content}`);
+  expect(memberLookups).toBe(1);
   expect(discord.unexpectedRequests).toEqual([]);
 });
 
@@ -558,7 +631,7 @@ it("accepts the requester's confirmation and checks the click's permissions for 
 
 it("continues a signed confirmation in a new turn after another chat has finished", async () => {
   const discord = discordChannel("120000000000000012");
-  const receivedPrompts = await scriptConfirmation(
+  const { receivedPrompts } = await scriptConfirmation(
     [{ type: "text", text: "The meetup is at nine." }],
     [{ type: "text", text: followUp }],
   );
@@ -586,7 +659,7 @@ it("continues a signed confirmation in a new turn after another chat has finishe
 
 it("rejects another user's signed confirmation click and leaves the prompt available", async () => {
   const discord = discordChannel("120000000000000013");
-  const receivedPrompts = await scriptConfirmation();
+  const { receivedPrompts } = await scriptConfirmation();
   const customId = await discord.confirmButton("120000000000000025");
   const clickId = "120000000000000026";
   const denied = {
@@ -606,7 +679,7 @@ it("rejects another user's signed confirmation click and leaves the prompt avail
 
 it("delivers only one continuation when the requester clicks the confirmation twice", async () => {
   const discord = discordChannel("120000000000000014");
-  const receivedPrompts = await scriptConfirmation([{ type: "text", text: followUp }]);
+  const { receivedPrompts } = await scriptConfirmation([{ type: "text", text: followUp }]);
   const customId = await discord.confirmButton("120000000000000027");
   const firstClickId = "120000000000000028";
   const repeatedClickId = "120000000000000029";

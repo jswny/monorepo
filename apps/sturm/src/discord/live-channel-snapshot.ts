@@ -4,7 +4,7 @@ import { getChannelMessages } from "./api";
 import type { DiscordApiEnv } from "./api";
 import { resolveDiscordMessageAuthorDisplayNames } from "./message-authors";
 import type { DiscordMessageFormatContext } from "./message-format";
-import type { DiscordChatRequest } from "./types";
+import type { DiscordChatRequest, DiscordUserIdentitySnapshot } from "./types";
 
 const LIVE_CHANNEL_MESSAGE_LIMIT = 30;
 const LIVE_CHANNEL_SNAPSHOT_MAX_WAIT_MS = 1500;
@@ -24,6 +24,7 @@ export const createLiveDiscordChannelSnapshot = Effect.fn("createLiveDiscordChan
   function* (
     env: DiscordLiveChannelSnapshotEnv,
     request: DiscordChatRequest,
+    knownAuthor?: DiscordUserIdentitySnapshot,
   ): Effect.fn.Return<LiveDiscordChannelSnapshot | undefined, Error> {
     const { channelId } = request;
     if (!channelId || !isDiscordSnowflake(channelId)) {
@@ -40,6 +41,7 @@ export const createLiveDiscordChannelSnapshot = Effect.fn("createLiveDiscordChan
       request.guildId,
       messages,
       LIVE_CHANNEL_SNAPSHOT_MAX_WAIT_MS,
+      knownAuthor,
     );
 
     return {
