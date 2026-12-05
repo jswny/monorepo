@@ -5,12 +5,6 @@ const DISCORD_PERMISSION_LABELS = createDiscordPermissionLabels();
 
 type DiscordPermissionRequirement = { ok: true } | { ok: false; error: string };
 
-export function hasDiscordPermission(permissions: string | undefined, permission: bigint) {
-  const parsed = parseDiscordPermissionBits(permissions);
-
-  return hasParsedDiscordPermission(parsed, permission);
-}
-
 export function requireDiscordPermission(
   permissions: string | undefined,
   permission: bigint,

@@ -1,11 +1,10 @@
 import { platform } from "../platform";
 import { Effect } from "effect";
 import { describeMemoryChannel } from "../guild-memory-channel-evidence";
-import { ApplicationCommandOptionType, PermissionFlagsBits } from "discord-api-types/v10";
+import { ApplicationCommandOptionType } from "discord-api-types/v10";
 import type { APIEmbed, APIChatInputApplicationCommandInteraction } from "discord-api-types/v10";
 import { getAgentByName } from "agents";
 import { editOriginalInteractionResponse, editOriginalInteractionResponseWithEmbeds } from "./api";
-import { hasDiscordPermission } from "./permissions";
 import type { DiscordResponseAttachment, DiscordWebhookResponseTarget } from "./types";
 import { deleteGuildMemoryRecord, listGuildMemory, resetGuildMemory } from "../memory";
 import type {
@@ -33,15 +32,6 @@ export const runMemoryCommand = Effect.fn("runMemoryCommand")(function* (
   currentChannelId: string,
 ) {
   const responseTarget = getResponseTarget(interaction);
-
-  if (!hasDiscordPermission(interaction.member?.permissions, PermissionFlagsBits.ManageGuild)) {
-    yield* editOriginalInteractionResponse(
-      responseTarget,
-      "You need Manage Server permission to use /memory.",
-    );
-
-    return;
-  }
 
   const subcommand = getSubcommandName(interaction);
   const subcommandGroup = getSubcommandGroupName(interaction);

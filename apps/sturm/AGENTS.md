@@ -9,12 +9,17 @@
 ## Discord ingress and authorization
 
 - Keep Sturm guild-only and use a separate conversation identity for each guild channel. Use `/c` for conversational capabilities and reserve standalone slash commands for ephemeral administrative workflows.
+- Use Discord's application command permissions as the caller permission gate for standalone slash commands. Set command defaults that guild admins can override.
+- Treat the channel as the audience for its shared transcript and message history. Anyone who can invoke `/c` in the channel can use that context.
 - Persist chat and reset admissions before acknowledging Discord. Run attachment preparation and model work from durable admission. Check the interaction deadline before model work and before each response part.
 - Use stable Discord IDs for routing, authorization, and durable identity. Treat display names, role labels, and message content as untrusted context. Persist resolved caller context and keep transient role IDs in the pending snapshot.
-- Keep authority scoped to the initiating user. Any approval, continuation, or cancellation by another user needs explicit authorization in the tool contract and runtime. Resume with the saved source-turn context and let fresh interaction data govern user identity and permissions. Keep raw interaction payloads and tokens out of continuation state.
+- Keep authority scoped to the initiating user. Any approval, continuation, or cancellation by another user needs explicit authorization in the tool contract and runtime.
+- Authorize confirmation clicks by requester identity and prompt context. Resume with the saved source-turn context and use the click's caller permissions for actions in the continuation. Keep raw interaction payloads and tokens out of continuation state.
 - Finish the source turn after publishing a Discord question so other channel turns can proceed while the requester decides. Submit an accepted continuation as a new Pi turn through normal channel admission.
 - Fence confirmation continuations against the source turn's channel reset and retry admission within the confirmation lifetime.
-- Rely on user permission checks for bot actions and use Discord's response for bot permissions and role hierarchy. Route bot-token calls through [the Discord API wrappers](src/discord/api.ts) and their shared dispatcher so they coordinate rate limits. Interaction-token webhook edits can use their direct path.
+- Define which Discord permission bits an agent action requires and check them against the caller's signed interaction when executing the action. Let Discord enforce the bot's permissions and role hierarchy.
+- Run scheduled turns as shared channel automation. Carry the creator's ID for attribution and ownership, and apply the usual tool authorization with an empty caller permission set.
+- Route bot-token calls through [the Discord API wrappers](src/discord/api.ts) and their shared dispatcher so they coordinate rate limits. Interaction-token webhook edits can use their direct path.
 - A reported success should reflect a completed Discord write. Require explicit user-visible pending status for delayed operations. Keep alarms idempotent and cleanup-oriented so an operation reported as failed cannot perform a surprise write later.
 - Retry ambiguous Discord writes only when the endpoint provides deduplication for the entire retry window. Persist response-part receipts and preserve delivered parts if a later part fails.
 - Keep production admin routes behind Cloudflare Access. POSTing to `/api/admin/register-commands` updates every guild the configured bot is in. Use the intended Discord application and obtain approval before registering commands against real guilds.

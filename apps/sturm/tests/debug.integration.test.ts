@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { CompactionEntry, Harness, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { PermissionFlagsBits } from "discord-api-types/v10";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { DISCORD_CHANNEL_RESETTING, DiscordDeliveryStore } from "../src/discord/delivery";
 import {
@@ -201,6 +202,73 @@ describe("debug integration", () => {
         if (replacementId) {
           await instance.cancelSchedule(replacementId);
         }
+      }
+    });
+  });
+
+  it("lets only the schedule creator or a channel moderator edit and cancel a schedule", async () => {
+    const channelId = crypto.randomUUID();
+    const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${channelId}`);
+    await runInDurableObject(agent, async (instance) => {
+      const controller = (userId: string, userPermissions = "0") =>
+        instance["createScheduledTaskController"]({
+          correlationId: crypto.randomUUID(),
+          text: "",
+          guildId: "test-guild",
+          channelId,
+          userId,
+          userPermissions,
+        });
+      const owner = controller("task-owner");
+      const otherMember = controller("other-member");
+      const moderator = controller("moderator", String(PermissionFlagsBits.ManageMessages));
+      const instruction = "Post a reminder";
+      const denied = {
+        ok: false,
+        error: expect.stringContaining("Required permission: Manage Messages."),
+      };
+
+      for (const manager of [owner, moderator]) {
+        const created = await Effect.runPromise(
+          owner.schedule({ mode: "delay", delaySeconds: 3600, instruction }),
+        );
+        if (!created.ok || !created.scheduleId) {
+          throw new Error("Expected a schedule owned by the creator.");
+        }
+        const scheduleId = created.scheduleId;
+
+        await expect(
+          Effect.runPromise(otherMember.update({ scheduleId, instruction: "Change the reminder" })),
+        ).resolves.toMatchObject(denied);
+        await expect(Effect.runPromise(otherMember.cancel(scheduleId))).resolves.toMatchObject(
+          denied,
+        );
+        await expect(Effect.runPromise(owner.list())).resolves.toMatchObject({
+          schedules: [{ scheduleId, instruction, createdByUserId: "task-owner" }],
+        });
+
+        const updated = await Effect.runPromise(
+          manager.update({ scheduleId, instruction: "Post the updated reminder" }),
+        );
+        if (!updated.ok || !updated.updated || !updated.newScheduleId) {
+          throw new Error("Expected an authorized schedule update.");
+        }
+        await expect(Effect.runPromise(owner.list())).resolves.toMatchObject({
+          schedules: [
+            {
+              scheduleId: updated.newScheduleId,
+              instruction: "Post the updated reminder",
+              createdByUserId: "task-owner",
+            },
+          ],
+        });
+        await expect(
+          Effect.runPromise(manager.cancel(updated.newScheduleId)),
+        ).resolves.toMatchObject({
+          ok: true,
+          cancelled: true,
+        });
+        await expect(Effect.runPromise(owner.list())).resolves.toMatchObject({ schedules: [] });
       }
     });
   });

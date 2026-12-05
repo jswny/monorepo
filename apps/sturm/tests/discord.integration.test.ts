@@ -1,7 +1,10 @@
 import { exports } from "cloudflare:workers";
+import { env, runInDurableObject } from "cloudflare:test";
 import { setupNetwork } from "@msw/cloudflare";
+import { contentText } from "@earendil-works/pi-ai";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
+import { ToolResultEntry } from "@earendil-works/pi-durable";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -9,15 +12,21 @@ import {
   InteractionResponseType,
   InteractionType,
   MessageFlags,
+  PermissionFlagsBits,
 } from "discord-api-types/v10";
 import type {
   APIChatInputApplicationCommandInteraction,
   APIMessageComponentInteraction,
 } from "discord-api-types/v10";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { http, HttpResponse } from "msw";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vite-plus/test";
+import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
 import { createSturmPiAI } from "../src/model";
+import {
+  getScheduledChannelTaskPayload,
+  SCHEDULED_CHANNEL_TASK_CALLBACK,
+} from "../src/scheduled-tasks";
 import { DISCORD_FIXTURE_BOT_TOKEN, signDiscordInteraction } from "./fixtures/discord-interactions";
 
 vi.mock("../src/model", async (importOriginal) => {
@@ -184,7 +193,12 @@ function discordChannel(channelId: string) {
     }),
   );
 
-  async function interaction(interactionId: string, userId: string, details: TestInteraction) {
+  async function interaction(
+    interactionId: string,
+    userId: string,
+    details: TestInteraction,
+    permissions = "0",
+  ) {
     return worker.fetch(
       await signDiscordInteraction(
         JSON.stringify({
@@ -193,7 +207,7 @@ function discordChannel(channelId: string) {
           guild_id: guildId,
           channel_id: channelId,
           token: `test-interaction-${interactionId}`,
-          member: { user: { id: userId, username: "test-user" }, roles: [], permissions: "0" },
+          member: { user: { id: userId, username: "test-user" }, roles: [], permissions },
           ...details,
         }),
       ),
@@ -210,16 +224,25 @@ function discordChannel(channelId: string) {
     return Schema.decodeUnknownSync(turnStatus)(await response.json());
   }
 
-  async function chat(interactionId: string, prompt: string) {
-    const ack = await interaction(interactionId, requesterId, {
-      type: InteractionType.ApplicationCommand,
-      data: {
-        id: "120000000000000008",
-        type: ApplicationCommandType.ChatInput,
-        name: "c",
-        options: [{ type: ApplicationCommandOptionType.String, name: "text", value: prompt }],
+  async function chat(
+    interactionId: string,
+    prompt: string,
+    caller: { userId?: string; permissions?: string } = {},
+  ) {
+    const ack = await interaction(
+      interactionId,
+      caller.userId ?? requesterId,
+      {
+        type: InteractionType.ApplicationCommand,
+        data: {
+          id: "120000000000000008",
+          type: ApplicationCommandType.ChatInput,
+          name: "c",
+          options: [{ type: ApplicationCommandOptionType.String, name: "text", value: prompt }],
+        },
       },
-    });
+      caller.permissions,
+    );
     expect(ack.status).toBe(200);
     await expect(ack.json()).resolves.toMatchObject({
       type: InteractionResponseType.DeferredChannelMessageWithSource,
@@ -235,24 +258,29 @@ function discordChannel(channelId: string) {
     expect(edits.at(-1)?.token).toBe(`test-interaction-${interactionId}`);
   }
 
+  function confirmationButton(expectedQuestion: string) {
+    const {
+      components: [text, row],
+    } = Schema.decodeUnknownSync(confirmationComponents)(edits.at(-1)?.body);
+    expect(text.content).toContain(expectedQuestion);
+    const button = row.components.find(({ label }) => label === "Confirm");
+    if (!button) {
+      throw new Error("Discord did not receive a confirmation button");
+    }
+    expect(button.disabled).toBe(false);
+    return button.custom_id;
+  }
+
   return {
     chat,
     status,
     edits,
     messages,
     unexpectedRequests,
+    confirmationButton,
     async confirmButton(interactionId: string) {
       await chat(interactionId, "Ask me before suggesting what to bring.");
-      const {
-        components: [text, row],
-      } = Schema.decodeUnknownSync(confirmationComponents)(edits.at(-1)?.body);
-      expect(text.content).toContain(question);
-      const button = row.components.find(({ label }) => label === "Confirm");
-      if (!button) {
-        throw new Error("Discord did not receive a confirmation button");
-      }
-      expect(button.disabled).toBe(false);
-      return button.custom_id;
+      return confirmationButton(question);
     },
     async click(interactionId: string, customId: string, userId = requesterId) {
       const response = await interaction(interactionId, userId, {
@@ -262,6 +290,17 @@ function discordChannel(channelId: string) {
       });
       expect(response.status).toBe(200);
       return Schema.decodeUnknownSync(componentResponse)(await response.json());
+    },
+    async toolResults(toolName: string) {
+      const agent = env.ChatAgent.getByName(getDiscordGuildChannelConversationName(surface));
+      return runInDurableObject(agent, async (instance) => {
+        const entries = await Effect.runPromise(instance["turns"].history());
+        return entries
+          .filter(ToolResultEntry.is)
+          .flatMap((entry) => entry.model ?? [])
+          .filter((message) => message.role === "toolResult" && message.toolName === toolName)
+          .map((message) => contentText(message.content));
+      });
     },
   };
 }
@@ -296,6 +335,139 @@ it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", 
     },
   ]);
   expect(discord.messages).toEqual([]);
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("enforces timeout permissions for each caller and for scheduled turns", async () => {
+  const channelId = "120000000000000015";
+  const discord = discordChannel(channelId);
+  const targetId = "120000000000000016";
+  const moderator = { permissions: String(PermissionFlagsBits.ModerateMembers) };
+  const memberEdits: Array<{ authorization: string | null; body: unknown }> = [];
+  network.use(
+    http.patch(
+      `https://discord.com/api/v10/guilds/${guildId}/members/${targetId}`,
+      async ({ request }) => {
+        memberEdits.push({
+          authorization: request.headers.get("authorization"),
+          body: await request.json(),
+        });
+        return HttpResponse.json({ user: { id: targetId, username: "test-target" } });
+      },
+    ),
+  );
+
+  const timeout = (id: string): AssistantMessage["content"] => [
+    {
+      type: "toolCall",
+      id,
+      name: "muteGuildMember",
+      arguments: { targetUserId: targetId, durationSeconds: 60, reason: "Test moderation" },
+    },
+  ];
+  const instruction = `Time out <@${targetId}> for one minute.`;
+  await scriptModel(
+    timeout("moderator-timeout"),
+    [{ type: "text", text: "Timeout applied." }],
+    timeout("member-timeout"),
+    [{ type: "text", text: "Timeout denied." }],
+    [
+      {
+        type: "toolCall",
+        id: "schedule-timeout",
+        name: "scheduleChannelTask",
+        arguments: { instruction, mode: "delay", delaySeconds: 3600 },
+      },
+    ],
+    [{ type: "text", text: "Scheduled." }],
+    timeout("scheduled-timeout"),
+    [{ type: "text", text: "Scheduled timeout denied." }],
+  );
+
+  await discord.chat("120000000000000030", instruction, moderator);
+  expect(memberEdits).toEqual([
+    {
+      authorization: `Bot ${DISCORD_FIXTURE_BOT_TOKEN}`,
+      body: { communication_disabled_until: expect.any(String) },
+    },
+  ]);
+  await discord.chat("120000000000000031", instruction, { userId: otherUserId });
+  expect(memberEdits).toHaveLength(1);
+
+  await discord.chat("120000000000000032", `Schedule this in one hour: ${instruction}`, moderator);
+  const agent = env.ChatAgent.getByName(
+    getDiscordGuildChannelConversationName({ guildId, channelId }),
+  );
+  await runInDurableObject(agent, async (instance) => {
+    const schedule = (await instance.listSchedules()).find(
+      (entry) => entry.callback === SCHEDULED_CHANNEL_TASK_CALLBACK,
+    );
+    const task = getScheduledChannelTaskPayload(schedule?.payload);
+    if (!schedule || !task) {
+      throw new Error("Expected a scheduled Discord turn.");
+    }
+    expect(task.createdByUserId).toBe(requesterId);
+    await instance.runScheduledChannelTask(task, schedule);
+    await instance.cancelSchedule(schedule.id);
+  });
+  await expect
+    .poll(() => discord.messages, { timeout: 25_000 })
+    .toEqual([
+      {
+        authorization: `Bot ${DISCORD_FIXTURE_BOT_TOKEN}`,
+        body: expect.objectContaining({ content: "Scheduled timeout denied." }),
+      },
+    ]);
+
+  expect(await discord.toolResults("muteGuildMember")).toEqual([
+    expect.stringContaining("Temporary mute applied."),
+    expect.stringContaining("Required permission: Moderate Members."),
+    expect.stringContaining("Required permission: Moderate Members."),
+  ]);
+  expect(memberEdits).toHaveLength(1);
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("accepts the requester's confirmation and checks the click's permissions for the timeout", async () => {
+  const discord = discordChannel("120000000000000017");
+  const targetId = "120000000000000018";
+  const timeoutQuestion = "Confirm the one-minute timeout?";
+  const instruction = `Time out <@${targetId}> for one minute.`;
+  await scriptModel(
+    [
+      {
+        type: "toolCall",
+        id: "confirm-timeout",
+        name: "askUserToConfirm",
+        arguments: { question: timeoutQuestion, pendingAction: instruction },
+      },
+    ],
+    [{ type: "text", text: "Please confirm the timeout." }],
+    [
+      {
+        type: "toolCall",
+        id: "confirmed-timeout",
+        name: "muteGuildMember",
+        arguments: { targetUserId: targetId, durationSeconds: 60, reason: "Test moderation" },
+      },
+    ],
+    [{ type: "text", text: "Timeout denied." }],
+  );
+  await discord.chat("120000000000000033", `Ask before doing this: ${instruction}`, {
+    permissions: String(PermissionFlagsBits.ModerateMembers),
+  });
+  const customId = discord.confirmationButton(timeoutQuestion);
+  const clickId = "120000000000000034";
+  expectConsumedConfirmation(await discord.click(clickId, customId), customId);
+  await expect
+    .poll(() => discord.status(clickId), { timeout: 25_000 })
+    .toMatchObject({
+      delivery: { status: "delivered" },
+      submission: { status: "completed" },
+    });
+  expect(await discord.toolResults("muteGuildMember")).toEqual([
+    expect.stringContaining("Required permission: Moderate Members."),
+  ]);
   expect(discord.unexpectedRequests).toEqual([]);
 });
 
