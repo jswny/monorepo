@@ -1,5 +1,6 @@
 import { defineDiscordTool } from "./definition";
 import { Schema } from "effect";
+import { PermissionFlagsBits } from "discord-api-types/v10";
 import {
   STICKER_DESCRIPTION_MAX_CHARS,
   STICKER_DESCRIPTION_MIN_CHARS,
@@ -99,6 +100,7 @@ export function createStickerTools(env: StickerEnv, context: StickerRequestConte
   return {
     createGuildStickerFromArtifact: defineDiscordTool({
       recovery: "receiptedWrite",
+      requiredPermission: PermissionFlagsBits.CreateGuildExpressions,
       description:
         "Create a static Discord guild sticker from an image artifact. Use the listed artifactId. Use only when the user provides a sticker name or the request makes one obvious; a normal text follow-up is fine if the later tool call uses the same durable artifactId. The caller must have Discord's Create Guild Expressions permission. The tool resizes without cropping to a 320x320 transparent PNG and uploads it to the current guild. Infer a description and tags when the user does not provide them. After a successful call, treat the sticker as available in the current Discord server. In the final response, mention the sticker by name when useful; do not expose source artifact IDs or internal processing details unless the user explicitly asks for diagnostic details.",
       input: createStickerInputSchema,

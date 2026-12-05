@@ -1,5 +1,6 @@
 import { defineDiscordTool } from "./definition";
 import { Schema } from "effect";
+import { PermissionFlagsBits } from "discord-api-types/v10";
 import {
   MODERATION_REASON_MAX_CHARS,
   MODERATION_REASON_MIN_CHARS,
@@ -46,6 +47,7 @@ export function createModerationTools(env: ModerationEnv, context: ModerationReq
   return {
     muteGuildMember: defineDiscordTool({
       recovery: "receiptedWrite",
+      requiredPermission: PermissionFlagsBits.ModerateMembers,
       description: `Temporarily mute, also called timeout, a Discord guild member. Requires the /c caller to have Discord's Moderate Members permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it. If the user did not specify a duration, choose an appropriate duration from ${MIN_TEMPORARY_MUTE_SECONDS} to ${MAX_TEMPORARY_MUTE_SECONDS} seconds inclusive (${MAX_TEMPORARY_MUTE_DAYS} days) based on the request and reason.`,
       input: Schema.Struct({
         targetUserId: Schema.String.check(Schema.isMinLength(1)).annotate({
@@ -66,6 +68,7 @@ export function createModerationTools(env: ModerationEnv, context: ModerationReq
     }),
     unmuteGuildMember: defineDiscordTool({
       recovery: "receiptedWrite",
+      requiredPermission: PermissionFlagsBits.ModerateMembers,
       description:
         "Remove an active Discord temporary mute, also called a timeout, from a guild member. This only clears Discord's communication timeout; it does not change roles or channel-specific permission overwrites. Requires the /c caller to have Discord's Moderate Members permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
       input: Schema.Struct({

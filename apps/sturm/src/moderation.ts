@@ -1,5 +1,4 @@
 import { Cause, Clock, Effect } from "effect";
-import { PermissionFlagsBits } from "discord-api-types/v10";
 import { modifyGuildMemberTimeout } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
 import { resolveDiscordMemberDisplayName } from "./discord/display-name";
@@ -135,7 +134,6 @@ function validateTemporaryMuteContext(
 
   const targetGuard = validateModerationTarget(env, context, targetUserId, {
     missingGuildError: "Temporary mutes require a server context.",
-    permissionError: "You need Discord's Moderate Members permission to request a temporary mute.",
   });
 
   if (targetGuard.error) {
@@ -173,7 +171,6 @@ function validateUnmuteContext(
 ): PreparedModerationContext {
   const targetGuard = validateModerationTarget(env, context, targetUserId, {
     missingGuildError: "Unmutes require a server context.",
-    permissionError: "You need Discord's Moderate Members permission to request an unmute.",
   });
 
   const reasonGuard = validateModerationReason(
@@ -207,13 +204,11 @@ function validateModerationTarget(
   env: ModerationEnv,
   context: ModerationRequestContext,
   targetUserId: string | undefined,
-  options: { missingGuildError: string; permissionError: string },
+  options: { missingGuildError: string },
 ): PreparedModerationTarget {
   return validateDiscordMemberActionContext(env, context, {
     targetUserId,
     missingGuildError: options.missingGuildError,
-    permission: PermissionFlagsBits.ModerateMembers,
-    permissionError: options.permissionError,
     requireSnowflake: true,
   });
 }

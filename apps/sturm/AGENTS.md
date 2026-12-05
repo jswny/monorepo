@@ -17,7 +17,7 @@
 - Authorize confirmation clicks by requester identity and prompt context. Resume with the saved source-turn context and use the click's caller permissions for actions in the continuation. Keep raw interaction payloads and tokens out of continuation state.
 - Finish the source turn after publishing a Discord question so other channel turns can proceed while the requester decides. Submit an accepted continuation as a new Pi turn through normal channel admission.
 - Fence confirmation continuations against the source turn's channel reset and retry admission within the confirmation lifetime.
-- Define which Discord permission bits an agent action requires and check them against the caller's signed interaction when executing the action. Let Discord enforce the bot's permissions and role hierarchy.
+- Declare fixed Discord permission requirements on agent tools and enforce them in Pi's `ToolTask.beforeTool` hook using the caller's signed interaction. Check resource ownership and state inside the operation that changes them. Let Discord enforce the bot's permissions and role hierarchy.
 - Run scheduled turns as shared channel automation. Carry the creator's ID for attribution and ownership, and apply the usual tool authorization with an empty caller permission set.
 - Route bot-token calls through [the Discord API wrappers](src/discord/api.ts) and their shared dispatcher so they coordinate rate limits. Interaction-token webhook edits can use their direct path.
 - A reported success should reflect a completed Discord write. Require explicit user-visible pending status for delayed operations. Keep alarms idempotent and cleanup-oriented so an operation reported as failed cannot perform a surprise write later.

@@ -1,5 +1,6 @@
 import { defineDiscordTool } from "./definition";
 import { Effect, Schema } from "effect";
+import { PermissionFlagsBits } from "discord-api-types/v10";
 import {
   GUILD_MEMBER_SEARCH_DEFAULT_LIMIT,
   GUILD_MEMBER_SEARCH_MAX_LIMIT,
@@ -74,6 +75,7 @@ export function createNicknameTools(env: NicknameEnv, context: NicknameRequestCo
     }),
     setNicknamePostfix: defineDiscordTool({
       recovery: "receiptedWrite",
+      requiredPermission: PermissionFlagsBits.ManageNicknames,
       description:
         "Set or replace the managed Discord nickname postfix for a guild member. The tool preserves the member's base nickname and replaces any existing managed postfix with the requested postfix; it does not stack multiple postfixes. Requires the /c caller to have Discord's Manage Nicknames permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
       input: Schema.Struct({
@@ -91,6 +93,7 @@ export function createNicknameTools(env: NicknameEnv, context: NicknameRequestCo
     }),
     clearNicknamePostfix: defineDiscordTool({
       recovery: "receiptedWrite",
+      requiredPermission: PermissionFlagsBits.ManageNicknames,
       description:
         "Clear a Discord nickname postfix for a guild member. Requires the /c caller to have Discord's Manage Nicknames permission. targetUserId is required; use a raw Discord user ID. If the user provided a mention like <@123>, use 123. If the user provided a name, call searchGuildMembers first to resolve it.",
       input: Schema.Struct({

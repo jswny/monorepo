@@ -46,6 +46,7 @@ import {
   summarizeDiscordArtifacts,
 } from "./discord/artifact-summaries";
 import { getArtifactImagePart, getCurrentTurnImageParts } from "./discord/current-turn-images";
+import { requireDiscordPermission } from "./discord/permissions";
 import type { DiscordProgressEvent, DiscordProgressReporter } from "./discord/progress";
 import { executeDiscordToolWrite } from "./discord/tool-writes";
 import { formatDiscordUserMessage } from "./discord/format";
@@ -236,7 +237,8 @@ export class PiTurns {
             },
           },
         });
-        const tools = registerDiscordTools(host.definitions(), (name, args, api, context) =>
+        const definitions = host.definitions();
+        const tools = registerDiscordTools(definitions, (name, args, api, context) =>
           this.runTool(name, args, api, context),
         );
         registry.install({
@@ -274,9 +276,10 @@ export class PiTurns {
             }),
             hook(ToolTask, {
               beforeTool: (call, api, context) =>
-                Effect.runPromise(this.reportToolProgress(call, api, context, "started"), {
-                  signal: context.abortSignal,
-                }),
+                Effect.runPromise(
+                  this.beforeTool(call, definitions[call.name]?.requiredPermission, api, context),
+                  { signal: context.abortSignal },
+                ),
               afterTool: (call, result, api, context) =>
                 Effect.runPromise(
                   Effect.gen({ self: this }, function* () {
@@ -653,6 +656,42 @@ export class PiTurns {
     this.prepared = undefined;
   });
 
+  private beforeTool = Effect.fn("beforeDiscordTool")(function* (
+    this: PiTurns,
+    call: ToolHookCall,
+    requiredPermission: bigint | undefined,
+    api: HookApi,
+    context: Context,
+  ) {
+    if (requiredPermission !== undefined) {
+      const id = yield* this.readToolTurnId(api, context);
+      const turn = id ? yield* this.prepare(id) : undefined;
+      const permission = requireDiscordPermission(
+        turn?.request.userPermissions,
+        requiredPermission,
+        {
+          deniedMessage: "The caller needs permission to perform this Discord action.",
+        },
+      );
+      if (!permission.ok) {
+        return { block: permission.error };
+      }
+    }
+
+    yield* this.reportToolProgress(call, api, context, "started");
+  });
+
+  private readToolTurnId = Effect.fn("readDiscordToolTurnId")(function* (
+    api: HookApi,
+    context: Context,
+  ) {
+    const live = yield* platform(() => api.snapshot(LiveDoc, api.conversationId, context));
+    const first = live?.run?.first;
+    if (first !== undefined) {
+      return readCorrelation(yield* platform(() => api.entry(first, context)));
+    }
+  });
+
   private reportToolProgress = Effect.fn("reportDiscordToolProgress")(function* (
     this: PiTurns,
     call: ToolHookCall,
@@ -664,12 +703,7 @@ export class PiTurns {
       return;
     }
     yield* Effect.gen({ self: this }, function* () {
-      const live = yield* platform(() => api.snapshot(LiveDoc, api.conversationId, context));
-      const first = live?.run?.first;
-      const id =
-        first === undefined
-          ? undefined
-          : readCorrelation(yield* platform(() => api.entry(first, context)));
+      const id = yield* this.readToolTurnId(api, context);
       const reporter = id ? yield* this.host.progress(id) : undefined;
       yield* (
         reporter?.report({

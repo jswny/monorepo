@@ -1,5 +1,4 @@
 import { Cause, Effect } from "effect";
-import { PermissionFlagsBits } from "discord-api-types/v10";
 import {
   DiscordApiError,
   getGuildMember,
@@ -279,8 +278,6 @@ function validateNicknameContext(
   return validateDiscordMemberActionContext(env, context, {
     targetUserId,
     missingGuildError: "Nickname changes require a server context.",
-    permission: PermissionFlagsBits.ManageNicknames,
-    permissionError: "You need Discord's Manage Nicknames permission to use this tool.",
   });
 }
 

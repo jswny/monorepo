@@ -297,9 +297,13 @@ function discordChannel(channelId: string) {
         const entries = await Effect.runPromise(instance["turns"].history());
         return entries
           .filter(ToolResultEntry.is)
-          .flatMap((entry) => entry.model ?? [])
-          .filter((message) => message.role === "toolResult" && message.toolName === toolName)
-          .map((message) => contentText(message.content));
+          .flatMap((entry) =>
+            (entry.model ?? []).flatMap((message) =>
+              message.role === "toolResult" && message.toolName === toolName
+                ? [{ content: contentText(message.content), diagnostics: entry.data?.diagnostics }]
+                : [],
+            ),
+          );
       });
     },
   };
@@ -318,6 +322,15 @@ const expectedFollowUp = {
   authorization: `Bot ${DISCORD_FIXTURE_BOT_TOKEN}`,
   body: expect.objectContaining({ content: followUp, allowed_mentions: { parse: [] } }),
 };
+
+const blockedTimeout = expect.objectContaining({
+  diagnostics: [
+    expect.objectContaining({
+      code: "blocked",
+      message: expect.stringContaining("Required permission: Moderate Members."),
+    }),
+  ],
+});
 
 it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", async () => {
   const discord = discordChannel("120000000000000011");
@@ -420,9 +433,9 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
     ]);
 
   expect(await discord.toolResults("muteGuildMember")).toEqual([
-    expect.stringContaining("Temporary mute applied."),
-    expect.stringContaining("Required permission: Moderate Members."),
-    expect.stringContaining("Required permission: Moderate Members."),
+    expect.objectContaining({ content: expect.stringContaining("Temporary mute applied.") }),
+    blockedTimeout,
+    blockedTimeout,
   ]);
   expect(memberEdits).toHaveLength(1);
   expect(discord.unexpectedRequests).toEqual([]);
@@ -465,9 +478,7 @@ it("accepts the requester's confirmation and checks the click's permissions for 
       delivery: { status: "delivered" },
       submission: { status: "completed" },
     });
-  expect(await discord.toolResults("muteGuildMember")).toEqual([
-    expect.stringContaining("Required permission: Moderate Members."),
-  ]);
+  expect(await discord.toolResults("muteGuildMember")).toEqual([blockedTimeout]);
   expect(discord.unexpectedRequests).toEqual([]);
 });
 

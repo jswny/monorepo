@@ -11,6 +11,7 @@ class InvalidToolArguments extends Schema.TaggedError<
 type DiscordTool = {
   description: string;
   recovery: ToolRecovery;
+  requiredPermission?: bigint;
   parameters: object;
   prepare(args: unknown): Effect.Effect<
     {
@@ -42,6 +43,7 @@ export function defineDiscordTool<
 >(options: {
   description: string;
   recovery: ToolRecovery;
+  requiredPermission?: bigint;
   input: S;
   execute(input: S["Type"]): Effect.Effect<Output, Error>;
   format?(output: Output): string;
@@ -51,6 +53,7 @@ export function defineDiscordTool<
   return {
     description,
     recovery,
+    requiredPermission: options.requiredPermission,
     get parameters() {
       return toolParameters(input);
     },

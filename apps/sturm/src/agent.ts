@@ -1576,7 +1576,6 @@ export class DiscordChannelAgent extends Agent<Env> {
           {
             guildId: request.guildId,
             userId: request.user?.id ?? request.userId,
-            userPermissions: request.userPermissions,
           },
           query,
         );

@@ -2,7 +2,7 @@ import type { ArtifactFiles } from "../artifacts";
 import type { ConsensusEnv } from "../consensus";
 import type { DiscordMessageHistoryEnv } from "../discord-message-history";
 import type { DiscordMessageToolContext } from "../discord/types";
-import type { EmojiEnv, EmojiRequestContext } from "../emojis";
+import type { EmojiEnv } from "../emojis";
 import type { ImageEnv } from "../images";
 import type { NicknameRequestContext } from "../nickname";
 import type { ScheduledTaskController } from "../scheduled-tasks";
@@ -32,9 +32,7 @@ export type ToolEnv = SearchEnv &
   StickerEnv;
 
 export type ToolOptions = ArtifactToolOptions & {
-  discordRequest?: NicknameRequestContext &
-    DiscordMessageToolContext &
-    Pick<EmojiRequestContext, "userPermissions">;
+  discordRequest?: NicknameRequestContext & DiscordMessageToolContext;
   recentChannelBeforeMessageId?: string;
   discordBotUserId?: string;
   scheduledTasks?: ScheduledTaskController;

@@ -1,8 +1,6 @@
 import { platform } from "./platform";
 import { Effect, Result } from "effect";
-import { PermissionFlagsBits } from "discord-api-types/v10";
 import type { ArtifactFiles, ArtifactResolver, StoredResponseArtifact } from "./artifacts";
-import { requireDiscordPermission } from "./discord/permissions";
 import type { DiscordChatRequest } from "./discord/types";
 import { logWarn } from "./logging";
 
@@ -19,10 +17,7 @@ export type StaticExpressionImageEnv = {
   IMAGES: ImagesBinding;
 };
 
-export type StaticExpressionRequestContext = Pick<
-  DiscordChatRequest,
-  "guildId" | "userId" | "userPermissions"
-> & {
+export type StaticExpressionRequestContext = Pick<DiscordChatRequest, "guildId" | "userId"> & {
   resolveArtifact?: ArtifactResolver;
   files: ArtifactFiles;
 };
@@ -82,22 +77,6 @@ export const prepareStaticExpressionArtifact = Effect.fn("prepareStaticExpressio
         ok: false,
         baseFields,
         error: `${capitalize(options.targetNamePlural)} can only be created in a Discord server.`,
-      };
-    }
-
-    const permission = requireDiscordPermission(
-      context.userPermissions,
-      PermissionFlagsBits.CreateGuildExpressions,
-      {
-        deniedMessage: `You need Discord's Create Guild Expressions permission to create ${options.targetNamePlural}.`,
-      },
-    );
-
-    if (!permission.ok) {
-      return {
-        ok: false,
-        baseFields,
-        error: permission.error,
       };
     }
 

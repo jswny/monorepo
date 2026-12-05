@@ -2,20 +2,16 @@ import { Schema } from "effect";
 import type { LogContext } from "../logging";
 import type { DiscordApiEnv } from "./api";
 import { DiscordApiError } from "./api";
-import { requireDiscordPermission } from "./permissions";
 import { logError, logWarn } from "../logging";
 
 export type DiscordMemberActionContext = {
   guildId?: string;
   userId?: string;
-  userPermissions?: string;
 };
 
 type DiscordMemberActionValidationOptions = {
   targetUserId: string | undefined;
   missingGuildError: string;
-  permission: bigint;
-  permissionError: string;
   requireSnowflake?: boolean;
 };
 
@@ -71,17 +67,6 @@ export function validateDiscordMemberActionContext(
     return {
       targetUserId,
       error: "targetUserId must be a raw Discord user ID.",
-    };
-  }
-
-  const permission = requireDiscordPermission(context.userPermissions, options.permission, {
-    deniedMessage: options.permissionError,
-  });
-
-  if (!permission.ok) {
-    return {
-      targetUserId,
-      error: permission.error,
     };
   }
 
