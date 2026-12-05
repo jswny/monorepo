@@ -61,28 +61,44 @@ describe("conversation files", () => {
         upload,
       );
 
-      const jpeg = await env.IMAGES.input(new Blob([PNG_BYTES]).stream()).output({
-        format: "image/jpeg",
-      });
-      const bytes = new Uint8Array(await jpeg.response().arrayBuffer());
+      const prompt = "Draw a reaction image with a transparent background.";
+      const run = vi.fn(async () => ({
+        state: "Completed",
+        result: { image: `data:image/png;base64,${bytesToBase64(PNG_BYTES)}` },
+      }));
       const ai = new Proxy(env.AI, {
         get(_, property) {
-          return property === "run"
-            ? async () => ({ result: { image: `data:image/jpeg;base64,${bytesToBase64(bytes)}` } })
-            : undefined;
+          return property === "run" ? run : undefined;
         },
       });
       const result = await executeTool(createImageTools({ AI: ai }, files), "generateImage", {
-        prompt: "Test reaction image",
+        prompt,
       });
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        "openai/gpt-image-2.6-sunburst",
+        {
+          prompt,
+          output_format: "png",
+          background: "auto",
+          size: "auto",
+          quality: "auto",
+          moderation: "auto",
+          complexity: "medium",
+        },
+        expect.objectContaining({ gateway: expect.objectContaining({ id: "default" }) }),
+      );
       const generated = Schema.decodeUnknownSync(storedArtifactSchema)(result.artifact);
       expect(result).toMatchObject({ success: true });
+      expect(generated).toMatchObject({
+        filename: expect.stringMatching(/-generated-image\.png$/),
+        mimeType: "image/png",
+      });
       expect(
         await Effect.runPromise(getArtifactImagePart(generated, turn, { files })),
       ).toMatchObject({
         type: "image",
-        mimeType: "image/jpeg",
-        data: bytesToBase64(bytes),
+        mimeType: "image/png",
+        data: bytesToBase64(PNG_BYTES),
       });
       expect(
         await Effect.runPromise(deliveries.getDelivery(turn.correlationId)),
@@ -119,18 +135,18 @@ describe("conversation files", () => {
       });
       expect(await instance.workspace.fs.readdir("/workspace")).toEqual([]);
 
-      const copy = { artifactId: generated.id, path: "/workspace/working.jpg" };
+      const copy = { artifactId: generated.id, path: "/workspace/working.png" };
       expect(await executeTool(tools, "saveArtifact", copy)).toMatchObject({
         success: true,
         path: copy.path,
       });
       expect(await executeTool(tools, "saveArtifact", copy)).toMatchObject({ success: false });
       const copied = await instance.workspace.fs.readFile(copy.path);
-      expect(new Uint8Array(await new Response(copied).arrayBuffer())).toEqual(bytes);
+      expect(new Uint8Array(await new Response(copied).arrayBuffer())).toEqual(PNG_BYTES);
       await instance.workspace.fs.writeFile(copy.path, "edited");
       const original = await Effect.runPromise(files.open(generated));
       expect(original && new Uint8Array(await new Response(original.body).arrayBuffer())).toEqual(
-        bytes,
+        PNG_BYTES,
       );
       await Effect.runPromise(deliveries.completeDelivery(record, "delivered"));
     });

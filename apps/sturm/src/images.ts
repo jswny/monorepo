@@ -1,19 +1,11 @@
 import { Data, Effect, Result } from "effect";
 import { logError, logWarn } from "./logging";
-import type {
-  ArtifactFiles,
-  StoredResponseArtifact,
-  ImageGenerationArtifactMetadata,
-} from "./artifacts";
+import type { ArtifactFiles, StoredResponseArtifact } from "./artifacts";
 import {
   CHAT_AI_GATEWAY_FLOWS,
   CHAT_AI_GATEWAY_ID,
-  DEFAULT_IMAGE_ASPECT_RATIO,
-  DEFAULT_IMAGE_RESOLUTION,
-  IMAGE_GENERATION_GOOGLE_SEARCH,
-  IMAGE_GENERATION_IMAGE_SEARCH,
   IMAGE_GENERATION_MODEL,
-  IMAGE_GENERATION_OUTPUT_FORMAT,
+  IMAGE_GENERATION_OPTIONS,
   IMAGE_GENERATION_TIMEOUT_MS,
   createChatAiGatewayMetadata,
 } from "./model";
@@ -27,70 +19,40 @@ export type ImageEnv = Pick<Env, "AI">;
 
 export type GeneratedImage = StoredResponseArtifact<"image_generation">;
 
-export type ImageAspectRatio =
-  | "1:1"
-  | "2:3"
-  | "3:2"
-  | "3:4"
-  | "4:3"
-  | "4:5"
-  | "5:4"
-  | "9:16"
-  | "16:9"
-  | "21:9";
-
-export type ImageResolution = "1K" | "2K" | "4K";
-
-export type GenerateImageInput = {
-  prompt: string;
-  aspectRatio?: ImageAspectRatio;
-  resolution?: ImageResolution;
-};
-
-export type GenerateImageOptions = {
+type GenerateImageOptions = {
   correlation?: ChatAiGatewayCorrelation;
 };
 
-export type GenerateImageResponse = {
+type GenerateImageResponse = {
   success: boolean;
-  aspectRatio?: ImageAspectRatio;
-  resolution?: ImageResolution;
   error?: string;
 };
 
-type NanoBananaImageResponse = {
+type ImageGenerationResult = {
   result?: {
     image?: unknown;
   };
   state?: unknown;
 };
 
-export const IMAGE_MODEL = IMAGE_GENERATION_MODEL;
+const GENERATED_IMAGE_MIME_TYPE = "image/png";
 const GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS = 30_000;
 const GENERATED_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 export const generateImage = Effect.fn("generateImage")(function* (
   env: ImageEnv,
   files: ArtifactFiles,
-  input: GenerateImageInput,
+  prompt: string,
   options: GenerateImageOptions = {},
 ): Effect.fn.Return<{ artifact?: GeneratedImage; response: GenerateImageResponse }, Error> {
   const generation = yield* files.generation();
-  const request = normalizeGenerateImageInput(input);
-  const { prompt, aspectRatio, resolution } = request;
-  const outputFormat = IMAGE_GENERATION_OUTPUT_FORMAT;
-
   const generated = yield* Effect.result(
     platform(() =>
       env.AI.run(
-        IMAGE_MODEL,
+        IMAGE_GENERATION_MODEL,
         {
           prompt,
-          aspect_ratio: aspectRatio,
-          output_format: outputFormat,
-          resolution,
-          google_search: IMAGE_GENERATION_GOOGLE_SEARCH,
-          image_search: IMAGE_GENERATION_IMAGE_SEARCH,
+          ...IMAGE_GENERATION_OPTIONS,
         },
         {
           gateway: {
@@ -106,47 +68,34 @@ export const generateImage = Effect.fn("generateImage")(function* (
       ),
     ).pipe(Effect.timeout(IMAGE_GENERATION_TIMEOUT_MS)),
   );
+  const logContext = {
+    model: IMAGE_GENERATION_MODEL,
+    aiGatewayLogId: env.AI.aiGatewayLogId,
+    ...IMAGE_GENERATION_OPTIONS,
+  };
   if (Result.isFailure(generated)) {
-    logError("AI Gateway image generation failed", generated.failure, {
-      model: IMAGE_MODEL,
-      aiGatewayLogId: env.AI.aiGatewayLogId,
-      aspectRatio,
-      googleSearch: IMAGE_GENERATION_GOOGLE_SEARCH,
-      imageSearch: IMAGE_GENERATION_IMAGE_SEARCH,
-      outputFormat,
-      resolution,
-    });
+    logError("AI Gateway image generation failed", generated.failure, logContext);
 
     return {
       response: {
         success: false,
-        aspectRatio,
-        resolution,
         error: "AI Gateway image generation failed.",
       },
     };
   }
 
-  const result = generated.success as NanoBananaImageResponse;
+  const result = generated.success as ImageGenerationResult;
   const imageUrl = getGeneratedImageUrl(result);
 
   if (!imageUrl) {
     logWarn("AI Gateway image generation returned no image URL", {
-      model: IMAGE_MODEL,
-      aiGatewayLogId: env.AI.aiGatewayLogId,
+      ...logContext,
       state: typeof result.state === "string" ? result.state : undefined,
-      aspectRatio,
-      googleSearch: IMAGE_GENERATION_GOOGLE_SEARCH,
-      imageSearch: IMAGE_GENERATION_IMAGE_SEARCH,
-      outputFormat,
-      resolution,
     });
 
     return {
       response: {
         success: false,
-        aspectRatio,
-        resolution,
         error: "AI Gateway image generation returned no image.",
       },
     };
@@ -154,43 +103,28 @@ export const generateImage = Effect.fn("generateImage")(function* (
 
   const download = yield* Effect.result(downloadGeneratedImage(imageUrl));
   if (Result.isFailure(download)) {
-    logError("AI Gateway generated image download failed", download.failure, {
-      model: IMAGE_MODEL,
-      aiGatewayLogId: env.AI.aiGatewayLogId,
-      aspectRatio,
-      googleSearch: IMAGE_GENERATION_GOOGLE_SEARCH,
-      imageSearch: IMAGE_GENERATION_IMAGE_SEARCH,
-      outputFormat,
-      resolution,
-    });
+    logError("AI Gateway generated image download failed", download.failure, logContext);
 
     return {
       response: {
         success: false,
-        aspectRatio,
-        resolution,
         error: "Generated image could not be downloaded.",
       },
     };
   }
 
-  const downloaded = download.success;
-  const id = crypto.randomUUID();
-  const filename = `${id}-generated-image.${downloaded.extension}`;
-
   const saved = yield* Effect.result(
     files.save(
       {
         source: "image_generation",
-        mimeType: downloaded.mimeType,
-        filename,
-        bytes: downloaded.bytes,
+        mimeType: GENERATED_IMAGE_MIME_TYPE,
+        filename: `${crypto.randomUUID()}-generated-image.${IMAGE_GENERATION_OPTIONS.output_format}`,
+        bytes: download.success,
         metadata: {
           prompt,
-          model: IMAGE_MODEL,
-          aspectRatio,
-          resolution,
-        } satisfies ImageGenerationArtifactMetadata,
+          model: IMAGE_GENERATION_MODEL,
+          outputFormat: IMAGE_GENERATION_OPTIONS.output_format,
+        },
         description: `Generated image for: ${prompt}`,
       },
       { generation },
@@ -200,46 +134,20 @@ export const generateImage = Effect.fn("generateImage")(function* (
   if (Result.isSuccess(saved)) {
     return {
       artifact: saved.success,
-      response: {
-        success: true,
-        aspectRatio,
-        resolution,
-      },
+      response: { success: true },
     };
   }
-  logError("Generated image artifact storage failed", saved.failure, {
-    model: IMAGE_MODEL,
-    aiGatewayLogId: env.AI.aiGatewayLogId,
-    aspectRatio,
-    googleSearch: IMAGE_GENERATION_GOOGLE_SEARCH,
-    imageSearch: IMAGE_GENERATION_IMAGE_SEARCH,
-    outputFormat,
-    resolution,
-  });
+  logError("Generated image artifact storage failed", saved.failure, logContext);
 
   return {
     response: {
       success: false,
-      aspectRatio,
-      resolution,
       error: "Generated image could not be stored.",
     },
   };
 });
 
-type NormalizedGenerateImageInput = Required<
-  Pick<GenerateImageInput, "prompt" | "aspectRatio" | "resolution">
->;
-
-function normalizeGenerateImageInput(input: GenerateImageInput): NormalizedGenerateImageInput {
-  return {
-    prompt: input.prompt,
-    aspectRatio: input.aspectRatio ?? DEFAULT_IMAGE_ASPECT_RATIO,
-    resolution: input.resolution ?? DEFAULT_IMAGE_RESOLUTION,
-  };
-}
-
-function getGeneratedImageUrl(result: NanoBananaImageResponse) {
+function getGeneratedImageUrl(result: ImageGenerationResult) {
   const image = result.result?.image;
 
   if (typeof image !== "string") {
@@ -263,7 +171,7 @@ const downloadGeneratedImage = Effect.fn("downloadGeneratedImage")(
 
     const contentType = response.headers.get("content-type");
     const mimeType = contentType?.split(";")[0]?.trim().toLowerCase();
-    if (mimeType !== "image/jpeg") {
+    if (mimeType !== GENERATED_IMAGE_MIME_TYPE) {
       return yield* new InvalidImageDownload({
         message: `Image download returned unsupported content type ${contentType ?? "missing"}.`,
       });
@@ -274,7 +182,7 @@ const downloadGeneratedImage = Effect.fn("downloadGeneratedImage")(
       return yield* new InvalidImageDownload({ message: "Image download returned an empty body." });
     }
 
-    return { bytes, mimeType, extension: "jpg" };
+    return bytes;
   },
   Effect.scoped,
   Effect.timeout(GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS),

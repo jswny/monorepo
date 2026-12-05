@@ -3,22 +3,6 @@ import { Effect, Schema } from "effect";
 import { generateImage } from "../images";
 import type { ImageEnv } from "../images";
 import type { ArtifactFiles } from "../artifacts";
-import { DEFAULT_IMAGE_ASPECT_RATIO, DEFAULT_IMAGE_RESOLUTION } from "../model";
-
-const imageAspectRatioSchema = Schema.Literals([
-  "1:1",
-  "2:3",
-  "3:2",
-  "3:4",
-  "4:3",
-  "4:5",
-  "5:4",
-  "9:16",
-  "16:9",
-  "21:9",
-]);
-
-const imageResolutionSchema = Schema.Literals(["1K", "2K", "4K"]);
 
 type ImageGeneration = Effect.Success<ReturnType<typeof generateImage>>;
 type GenerateImageToolResponse = ImageGeneration["response"] & {
@@ -45,21 +29,12 @@ export function createImageTools(
         "Generate an image and retain its original as a frozen artifact. Use its artifact ID with attachFile to send it or saveArtifact to make a workspace copy.",
       input: Schema.Struct({
         prompt: Schema.String.check(Schema.isMinLength(1)).annotate({
-          description: "Detailed visual prompt for the image generator",
+          description:
+            "Describe the image, including any requested composition, orientation, or background. For a transparent cutout, explicitly ask for a transparent background.",
         }),
-        aspectRatio: Schema.optionalKey(
-          imageAspectRatioSchema.annotate({
-            description: `Image aspect ratio. Default ${DEFAULT_IMAGE_ASPECT_RATIO}. Use 1:1 unless the user asks for portrait, landscape, wide, tall, or a specific ratio.`,
-          }),
-        ),
-        resolution: Schema.optionalKey(
-          imageResolutionSchema.annotate({
-            description: `Image resolution tier. Default ${DEFAULT_IMAGE_RESOLUTION}. Use higher values only when the user asks for high resolution or extra detail.`,
-          }),
-        ),
       }),
-      execute: (input) =>
-        generateImage(env, files, input, {
+      execute: ({ prompt }) =>
+        generateImage(env, files, prompt, {
           correlation: getImageGenerationCorrelation(options.discordRequest),
         }).pipe(Effect.map(({ artifact, response }) => ({ ...response, artifact }))),
       format: formatGenerateImageOutput,
@@ -83,13 +58,6 @@ function formatGenerateImageOutput(output: GenerateImageToolResponse) {
     );
   }
 
-  if (output.aspectRatio) {
-    lines.push(`aspectRatio: ${output.aspectRatio}`);
-  }
-
-  if (output.resolution) {
-    lines.push(`resolution: ${output.resolution}`);
-  }
   return lines.join("\n");
 }
 

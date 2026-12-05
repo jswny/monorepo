@@ -1,6 +1,14 @@
 import { createAI } from "agents/models/pi-ai";
 
-export const IMAGE_GENERATION_MODEL = "google/nano-banana-2";
+export const IMAGE_GENERATION_MODEL = "openai/gpt-image-2.6-sunburst";
+export const IMAGE_GENERATION_OPTIONS = {
+  output_format: "png",
+  background: "auto",
+  size: "auto",
+  quality: "auto",
+  moderation: "auto",
+  complexity: "medium",
+} as const;
 export const IMAGE_GENERATION_TIMEOUT_MS = 180_000;
 export const BROWSER_EXECUTION_TIMEOUT_MS = 60_000;
 export const REPLY_CHAT_BASE_TIMEOUT_MS = 120_000;
@@ -21,11 +29,6 @@ export const REPLY_CHAT_TIMEOUT_MS = Math.max(
 
 export const CHAT_STREAM_STALL_TIMEOUT_MS = REPLY_CHAT_TIMEOUT_MS;
 export const SCHEDULED_CHAT_MAX_RETRIES = 5;
-export const DEFAULT_IMAGE_ASPECT_RATIO = "1:1";
-export const IMAGE_GENERATION_OUTPUT_FORMAT = "jpg";
-export const DEFAULT_IMAGE_RESOLUTION = "1K";
-export const IMAGE_GENERATION_GOOGLE_SEARCH = true;
-export const IMAGE_GENERATION_IMAGE_SEARCH = true;
 export const CHAT_AI_GATEWAY_ID = "default";
 
 export const CHAT_AI_GATEWAY_METADATA = {
