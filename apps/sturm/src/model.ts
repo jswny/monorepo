@@ -2,7 +2,6 @@ import { createAI } from "agents/models/pi-ai";
 
 export const IMAGE_GENERATION_MODEL = "openai/gpt-image-2.6-sunburst";
 export const IMAGE_GENERATION_OPTIONS = {
-  output_format: "png",
   background: "auto",
   size: "auto",
   quality: "auto",

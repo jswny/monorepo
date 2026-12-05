@@ -21,6 +21,7 @@ export type GeneratedImage = StoredResponseArtifact<"image_generation">;
 
 type GenerateImageOptions = {
   correlation?: ChatAiGatewayCorrelation;
+  format?: "png" | "gif";
 };
 
 type GenerateImageResponse = {
@@ -35,7 +36,6 @@ type ImageGenerationResult = {
   state?: unknown;
 };
 
-const GENERATED_IMAGE_MIME_TYPE = "image/png";
 const GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS = 30_000;
 const GENERATED_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -45,15 +45,15 @@ export const generateImage = Effect.fn("generateImage")(function* (
   prompt: string,
   options: GenerateImageOptions = {},
 ): Effect.fn.Return<{ artifact?: GeneratedImage; response: GenerateImageResponse }, Error> {
+  const format = options.format ?? "png";
+  const mimeType = `image/${format}`;
+  const input = { ...IMAGE_GENERATION_OPTIONS, output_format: format };
   const generation = yield* files.generation();
   const generated = yield* Effect.result(
     platform(() =>
       env.AI.run(
         IMAGE_GENERATION_MODEL,
-        {
-          prompt,
-          ...IMAGE_GENERATION_OPTIONS,
-        },
+        { prompt, ...input },
         {
           gateway: {
             id: CHAT_AI_GATEWAY_ID,
@@ -71,7 +71,7 @@ export const generateImage = Effect.fn("generateImage")(function* (
   const logContext = {
     model: IMAGE_GENERATION_MODEL,
     aiGatewayLogId: env.AI.aiGatewayLogId,
-    ...IMAGE_GENERATION_OPTIONS,
+    ...input,
   };
   if (Result.isFailure(generated)) {
     logError("AI Gateway image generation failed", generated.failure, logContext);
@@ -101,7 +101,7 @@ export const generateImage = Effect.fn("generateImage")(function* (
     };
   }
 
-  const download = yield* Effect.result(downloadGeneratedImage(imageUrl));
+  const download = yield* Effect.result(downloadGeneratedImage(imageUrl, mimeType));
   if (Result.isFailure(download)) {
     logError("AI Gateway generated image download failed", download.failure, logContext);
 
@@ -117,13 +117,13 @@ export const generateImage = Effect.fn("generateImage")(function* (
     files.save(
       {
         source: "image_generation",
-        mimeType: GENERATED_IMAGE_MIME_TYPE,
-        filename: `${crypto.randomUUID()}-generated-image.${IMAGE_GENERATION_OPTIONS.output_format}`,
+        mimeType,
+        filename: `${crypto.randomUUID()}-generated-image.${format}`,
         bytes: download.success,
         metadata: {
           prompt,
           model: IMAGE_GENERATION_MODEL,
-          outputFormat: IMAGE_GENERATION_OPTIONS.output_format,
+          outputFormat: format,
         },
         description: `Generated image for: ${prompt}`,
       },
@@ -161,7 +161,7 @@ function getGeneratedImageUrl(result: ImageGenerationResult) {
 class InvalidImageDownload extends Data.TaggedError("InvalidImageDownload")<{ message: string }> {}
 
 const downloadGeneratedImage = Effect.fn("downloadGeneratedImage")(
-  function* (imageUrl: string) {
+  function* (imageUrl: string, expectedMimeType: string) {
     const response = yield* fetchResponse(imageUrl);
     if (!response.ok) {
       return yield* new InvalidImageDownload({
@@ -171,7 +171,7 @@ const downloadGeneratedImage = Effect.fn("downloadGeneratedImage")(
 
     const contentType = response.headers.get("content-type");
     const mimeType = contentType?.split(";")[0]?.trim().toLowerCase();
-    if (mimeType !== GENERATED_IMAGE_MIME_TYPE) {
+    if (mimeType !== expectedMimeType) {
       return yield* new InvalidImageDownload({
         message: `Image download returned unsupported content type ${contentType ?? "missing"}.`,
       });

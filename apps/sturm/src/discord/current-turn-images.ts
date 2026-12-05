@@ -72,7 +72,10 @@ export const getArtifactImagePart = Effect.fn("getArtifactImagePart")(function* 
       );
     }
 
-    if (object.size > maxBytes) {
+    // Image generation can return animation. The chat model only accepts still images.
+    const generatedAnimation =
+      artifact.source === "image_generation" && declaredMimeType === "image/gif";
+    if (generatedAnimation || object.size > maxBytes) {
       const { images } = options;
       if (images) {
         const preview = yield* platform(() =>
@@ -96,7 +99,9 @@ export const getArtifactImagePart = Effect.fn("getArtifactImagePart")(function* 
       }
       return createArtifactStatusPart(
         artifact,
-        `not provided as visual input because it is larger than ${maxBytes} bytes`,
+        generatedAnimation
+          ? "available to attach, but no still frame was available as visual input"
+          : `not provided as visual input because it is larger than ${maxBytes} bytes`,
       );
     }
 

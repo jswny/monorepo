@@ -31,6 +31,23 @@ import { createImageTools } from "../src/tools/images";
 const PNG_BYTES = base64ToBytes(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4ICfyH4QZYAwATHAIhVXf2RcAAAAASUVORK5CYII=",
 );
+// Two 1-by-1 frames with different colors and a 200 ms delay each.
+const ANIMATED_GIF_BYTES = base64ToBytes(
+  "R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAAQABAAACAkQBACH5BAAUAAAALAAAAAABAAEAAAICTAEAOw==",
+);
+
+function stubImageGeneration(mimeType: string, bytes: Uint8Array) {
+  const run = vi.fn(async () => ({
+    state: "Completed",
+    result: { image: `data:${mimeType};base64,${bytesToBase64(bytes)}` },
+  }));
+  const ai = new Proxy(env.AI, {
+    get(_, property) {
+      return property === "run" ? run : undefined;
+    },
+  });
+  return { ai, run };
+}
 
 describe("conversation files", () => {
   it("attaches frozen originals by ID and copies only on request", async () => {
@@ -62,15 +79,7 @@ describe("conversation files", () => {
       );
 
       const prompt = "Draw a reaction image with a transparent background.";
-      const run = vi.fn(async () => ({
-        state: "Completed",
-        result: { image: `data:image/png;base64,${bytesToBase64(PNG_BYTES)}` },
-      }));
-      const ai = new Proxy(env.AI, {
-        get(_, property) {
-          return property === "run" ? run : undefined;
-        },
-      });
+      const { ai, run } = stubImageGeneration("image/png", PNG_BYTES);
       const result = await executeTool(createImageTools({ AI: ai }, files), "generateImage", {
         prompt,
       });
@@ -270,15 +279,37 @@ describe("conversation files", () => {
       const deliveries = new DiscordDeliveryStore(state.storage);
       const record = await createDelivery(deliveries, turn, target);
       const tools = instance["createDiscordPiTools"](turn);
-      const original = await Effect.runPromise(
-        instance["files"].save({
-          source: "image_generation",
-          filename: "picture.bin",
-          mimeType: "image/png",
-          bytes: PNG_BYTES,
-          metadata: { prompt: "Test fixture", model: "test-model" },
-        }),
+      const files = instance["files"];
+      const { ai, run } = stubImageGeneration("image/gif", ANIMATED_GIF_BYTES);
+      const prompt = "Animate a ball bouncing in a loop.";
+      const generated = await executeTool(createImageTools({ AI: ai }, files), "generateImage", {
+        prompt,
+        format: "gif",
+      });
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        "openai/gpt-image-2.6-sunburst",
+        {
+          prompt,
+          output_format: "gif",
+          background: "auto",
+          size: "auto",
+          quality: "auto",
+          moderation: "auto",
+          complexity: "medium",
+        },
+        expect.objectContaining({ gateway: expect.objectContaining({ id: "default" }) }),
       );
+      const original = Schema.decodeUnknownSync(storedArtifactSchema)(generated.artifact);
+      expect(original).toMatchObject({
+        filename: expect.stringMatching(/-generated-image\.gif$/),
+        mimeType: "image/gif",
+      });
+      expect(
+        await Effect.runPromise(getArtifactImagePart(original, turn, { files })),
+      ).toMatchObject({
+        type: "text",
+        text: expect.stringContaining("available to attach"),
+      });
       await expect(
         Effect.runPromise(
           tools.attachFile.prepare({ source: { path: "draft.bin", artifactId: original.id } }),
@@ -293,7 +324,7 @@ describe("conversation files", () => {
       await expect(
         executeTool(tools, "attachFile", {
           source: { artifactId: original.id },
-          filename: "shown.png",
+          filename: "shown.gif",
           description: "Original image",
         }),
       ).resolves.toMatchObject({ queued: true });
@@ -316,7 +347,7 @@ describe("conversation files", () => {
         expect(response).toMatchObject({
           content: "Your files are attached.",
           attachments: [
-            { id: "0", filename: "shown.png", description: "Original image" },
+            { id: "0", filename: "shown.gif", description: "Original image" },
             { id: "1", filename: "draft.bin" },
           ],
         });
@@ -325,8 +356,8 @@ describe("conversation files", () => {
         if (!picture || typeof picture === "string" || !draft || typeof draft === "string") {
           throw new Error("Expected both Discord file parts");
         }
-        expect(picture).toMatchObject({ name: "shown.png", type: "image/png" });
-        expect(new Uint8Array(await picture.arrayBuffer())).toEqual(PNG_BYTES);
+        expect(picture).toMatchObject({ name: "shown.gif", type: "image/gif" });
+        expect(new Uint8Array(await picture.arrayBuffer())).toEqual(ANIMATED_GIF_BYTES);
         expect(draft).toMatchObject({
           name: "draft.bin",
           type: "application/octet-stream",
