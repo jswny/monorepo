@@ -9,10 +9,14 @@ export function formatDiscordUserMessage(request: DiscordChatRequest) {
   });
 
   const attachments = formatUnstoredDiscordAttachments(request);
-
-  return `${formatDiscordUserSnapshot(request.user)}
+  const text =
+    request.trigger === "scheduled_channel_task"
+      ? request.text
+      : `${formatDiscordUserSnapshot(request.user)}
 User message:
-${request.text}${artifacts ? `\n\n${artifacts}` : ""}${attachments ? `\n\n${attachments}` : ""}`;
+${request.text}`;
+
+  return `${text}${artifacts ? `\n\n${artifacts}` : ""}${attachments ? `\n\n${attachments}` : ""}`;
 }
 
 export function formatAssistantMessageText(text: string, artifacts: Array<StoredResponseArtifact>) {

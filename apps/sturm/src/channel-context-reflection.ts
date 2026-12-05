@@ -266,6 +266,18 @@ function createChannelContextReflectionPrompt(input: {
   snapshot: ChannelContextReflectionSnapshot;
 }) {
   const request = input.snapshot.request;
+  const turnText = truncate(request.text);
+  const turnEvidence =
+    request.trigger === "scheduled_channel_task"
+      ? turnText
+      : [
+          `discord_user_id: ${request.user?.id ?? request.userId ?? "unknown"}`,
+          request.user?.displayName ? `display_name: ${request.user.displayName}` : "",
+          "user_message:",
+          turnText,
+        ]
+          .filter(Boolean)
+          .join("\n");
 
   return [
     "Current channel metadata:",
@@ -282,14 +294,7 @@ function createChannelContextReflectionPrompt(input: {
     "",
     "Latest completed Sturm turn:",
     fence(
-      [
-        `discord_user_id: ${request.user?.id ?? request.userId ?? "unknown"}`,
-        request.user?.displayName ? `display_name: ${request.user.displayName}` : "",
-        "user_message:",
-        truncate(input.snapshot.request.text),
-        "assistant_response:",
-        truncate(input.snapshot.assistantText),
-      ]
+      [turnEvidence, "assistant_response:", truncate(input.snapshot.assistantText)]
         .filter(Boolean)
         .join("\n"),
     ),

@@ -138,16 +138,18 @@ export type ScheduledChannelTaskSummary = {
 };
 
 export function createScheduledChannelTaskUserText(payload: ScheduledChannelTaskPayload) {
+  const creatorId = payload.createdByUserId ?? payload.createdByUser?.id;
   const lines = [
-    "An accepted scheduled task for this Discord channel is now due.",
+    "Scheduled Discord channel automation is due.",
     `task_id: ${payload.taskId}`,
-    payload.createdByUserId ? `created_by_user_id: ${payload.createdByUserId}` : "",
+    creatorId ? `created_by_user_id: ${creatorId}` : "",
     payload.createdByUser?.displayName
-      ? `created_by_display_name: ${payload.createdByUser.displayName}`
+      ? `created_by_display_name_at_acceptance: ${payload.createdByUser.displayName}`
       : "",
     `accepted_at: ${payload.createdAt}`,
     "",
-    "This instruction was vetted when the schedule was created. Execute it now as the creator's ordinary channel request and post the result to the channel. Do not re-decide whether to accept the request; only report failure if current external state, permissions, or tool/API errors prevent completion:",
+    "Execute the accepted instruction as channel automation and post the result to the channel. Report a failure if current external state, permissions, or tool errors prevent completion.",
+    "Scheduled instruction:",
     payload.instruction,
   ];
 

@@ -2,7 +2,7 @@ import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
 import { setupNetwork } from "@msw/cloudflare";
 import { contentText, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
 import {
@@ -134,7 +134,7 @@ async function scriptModelAndReflection(
   reflection: AssistantMessage["content"],
   responses: Array<AssistantMessage["content"]>,
 ) {
-  const receivedPrompts: Array<unknown> = [];
+  const receivedPrompts: Array<UserMessage["content"] | undefined> = [];
   const systemPrompts: Array<string> = [];
   const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>("../src/model");
   vi.mocked(createSturmPiAI).mockImplementation((bindings) => {
@@ -526,7 +526,7 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
     },
   ];
   const instruction = `Time out <@${targetId}> for one minute.`;
-  await scriptModel(
+  const { receivedPrompts } = await scriptModel(
     timeout("moderator-timeout"),
     [{ type: "text", text: "Timeout applied." }],
     timeout("member-timeout"),
@@ -554,7 +554,11 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
   await discord.chat("120000000000000031", instruction, { userId: otherUserId });
   expect(memberEdits).toHaveLength(1);
 
-  await discord.chat("120000000000000032", `Schedule this in one hour: ${instruction}`, moderator);
+  const creatorName = "Observatory host";
+  await discord.chat("120000000000000032", `Schedule this in one hour: ${instruction}`, {
+    ...moderator,
+    nickname: creatorName,
+  });
   const agent = env.ChatAgent.getByName(
     getDiscordGuildChannelConversationName({ guildId, channelId }),
   );
@@ -578,6 +582,11 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
         body: expect.objectContaining({ content: "Scheduled timeout denied." }),
       },
     ]);
+
+  const scheduledPrompt = contentText(receivedPrompts.at(-1) ?? []);
+  expect(scheduledPrompt).toMatch(/^Scheduled Discord channel automation is due\./);
+  expect(scheduledPrompt).toContain(`created_by_user_id: ${requesterId}`);
+  expect(scheduledPrompt).toContain(`created_by_display_name_at_acceptance: ${creatorName}`);
 
   expect(await discord.toolResults("muteGuildMember")).toEqual([
     expect.objectContaining({ content: expect.stringContaining("Temporary mute applied.") }),

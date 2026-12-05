@@ -18,7 +18,7 @@
 - Finish the source turn after publishing a Discord question so other channel turns can proceed while the requester decides. Submit an accepted continuation as a new Pi turn through normal channel admission.
 - Fence confirmation continuations against the source turn's channel reset and retry admission within the confirmation lifetime.
 - Declare fixed Discord permission requirements on agent tools and enforce them in Pi's `ToolTask.beforeTool` hook using the caller's signed interaction. Check resource ownership and state inside the operation that changes them. Let Discord enforce the bot's permissions and role hierarchy.
-- Run scheduled turns as shared channel automation. Carry the creator's ID for attribution and ownership, and apply the usual tool authorization with an empty caller permission set.
+- Run scheduled turns as shared channel automation and record them as automation in the transcript. Carry the creator's ID for ownership and label their saved display name as the name at schedule acceptance. Apply the usual tool authorization with an empty caller permission set.
 - Route bot-token calls through [the Discord API wrappers](src/discord/api.ts) and their shared dispatcher so they coordinate rate limits. Interaction-token webhook edits can use their direct path.
 - A reported success should reflect a completed Discord write. Require explicit user-visible pending status for delayed operations. Keep alarms idempotent and cleanup-oriented so an operation reported as failed cannot perform a surprise write later.
 - Retry ambiguous Discord writes only when the endpoint provides deduplication for the entire retry window. Persist response-part receipts and preserve delivered parts if a later part fails.
@@ -39,6 +39,7 @@
 ## Context and memory
 
 - Keep durable instructions and memory in a stable prompt prefix. Capture volatile caller and channel context as typed snapshots and render it at prompt assembly. Use ISO 8601 UTC for model-facing timestamps and render Discord time markup at delivery.
+- When mutable context such as a Discord nickname matters to a transcript entry, preserve the value the model saw alongside a stable reference to the person or object it describes. Use the reference to look up current values when needed.
 - Keep channel history, durable channel context, and guild memory distinct. Build channel context from the current channel's live transcript and a successfully delivered turn. Keep guild memory read-only in ordinary `/c` turns and keep the channel workspace scoped to files.
 - Use one authoritative guild memory catalog, one formatter, and one reflection pipeline for delivered turns, ambient observation, and backfill. Keep evidence channel-scoped. Use stable, unambiguous Discord user IDs for subjects and group all subjects of a relationship in one record.
 - Require explicit admin approval of the exact source channel for guild memory mutations from reflection. Approve threads separately. Check the approval revision in the same transaction as the memory write so disabling a source fences in-flight work. Continue to share existing guild memory with the guild.
