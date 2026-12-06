@@ -51,7 +51,7 @@ export const createLiveDiscordChannelSnapshot = Effect.fn("createLiveDiscordChan
       formatContext: {
         app: {
           ...request.app,
-          applicationId: env.DISCORD_APPLICATION_ID?.trim() ?? request.app?.applicationId,
+          applicationId: env.DISCORD_APPLICATION_ID?.trim() || request.app?.applicationId,
         },
         currentInteractionId: request.discordInteractionId,
         memberDisplayNames,

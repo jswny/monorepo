@@ -1560,7 +1560,9 @@ export class DiscordChannelAgent extends Agent<Env> {
       const [result, liveChannelSnapshot] = yield* Effect.all(
         [
           this.turns.waitForAnswer(correlationId),
-          this.getLiveDiscordChannelSnapshot(record.request),
+          this.withResolvedDiscordAppContext(record.request).pipe(
+            Effect.flatMap((turn) => this.getLiveDiscordChannelSnapshot(turn)),
+          ),
         ],
         { concurrency: "unbounded" },
       );
@@ -1574,6 +1576,7 @@ export class DiscordChannelAgent extends Agent<Env> {
         assistantText: result.text,
         recentChannelContext: formatted.text,
         lastProcessedMessageId: formatted.newestVisibleNonSturmMessageId,
+        lastProcessedEditAt: formatted.latestVisibleNonSturmEditAt,
       };
     },
   );

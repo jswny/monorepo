@@ -140,11 +140,13 @@ async function scriptModel(...responses: Array<AssistantMessage["content"]>) {
 async function scriptModelAndReflection(
   reflection: AssistantMessage["content"],
   responses: Array<AssistantMessage["content"]>,
+  channelContextResponses?: Array<AssistantMessage["content"]>,
 ) {
   const receivedPrompts: Array<UserMessage["content"] | undefined> = [];
   const systemPrompts: Array<string> = [];
   const runtimeContexts: Array<string> = [];
   const modelRequests: Array<ReadonlyArray<Message>> = [];
+  const channelContextPrompts: Array<string> = [];
   const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>("../src/model");
   vi.mocked(createSturmPiAI).mockImplementation((bindings) => {
     const ai = actual.createSturmPiAI(bindings);
@@ -166,22 +168,32 @@ async function scriptModelAndReflection(
       return modelStream(model, content);
     });
     vi.spyOn(ai, "streamFn").mockImplementation((model) => modelStream(model, reflection));
-    vi.spyOn(ai, "completeSimple").mockImplementation((model, { tools }) => {
+    vi.spyOn(ai, "completeSimple").mockImplementation((model, { tools, messages }) => {
       if (!tools?.some(({ name }) => name === "noChannelContextUpdate")) {
         throw new Error("Unexpected Discord background model call");
       }
-      return modelStream(model, [
-        {
-          type: "toolCall",
-          id: "test-context-no-change",
-          name: "noChannelContextUpdate",
-          arguments: {},
-        },
-      ]).result();
+      const response = channelContextResponses?.[channelContextPrompts.length];
+      channelContextPrompts.push(
+        contentText(messages.findLast((message) => message.role === "user")?.content ?? ""),
+      );
+      if (channelContextResponses && !response) {
+        throw new Error("Unexpected channel brief reflection");
+      }
+      return modelStream(
+        model,
+        response ?? [
+          {
+            type: "toolCall",
+            id: "test-context-no-change",
+            name: "noChannelContextUpdate",
+            arguments: {},
+          },
+        ],
+      ).result();
     });
     return ai;
   });
-  return { receivedPrompts, systemPrompts, runtimeContexts, modelRequests };
+  return { receivedPrompts, systemPrompts, runtimeContexts, modelRequests, channelContextPrompts };
 }
 
 async function scriptConfirmation(...afterPrompt: Array<AssistantMessage["content"]>) {
@@ -407,6 +419,104 @@ it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", 
     },
   ]);
   expect(discord.messages).toEqual([]);
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("refreshes the channel brief on a visible edit without a new message ID", async () => {
+  const channelId = "120000000000000451";
+  const discord = discordChannel(channelId);
+  const user = { id: requesterId, username: "test-user" };
+  const bot = { id: applicationId, username: "sturm", bot: true };
+  const original = "The recurring astronomy meetup is on Wednesdays.";
+  const corrected = "The recurring astronomy meetup is on Thursdays.";
+  const base = {
+    channel_id: channelId,
+    author: user,
+    timestamp: "2026-12-06T18:00:00.000Z",
+    edited_timestamp: null as string | null,
+    type: MessageType.Default,
+    attachments: [],
+    embeds: [],
+  };
+  const meetup = { ...base, id: "120000000000000452", content: original };
+  const head = { ...base, id: "120000000000000453", content: "See you at the observatory." };
+  const botReply = {
+    ...base,
+    id: "120000000000000454",
+    author: bot,
+    content: "I have the meetup details.",
+    edited_timestamp: "2026-12-06T18:10:00.000Z",
+  };
+  let recentMessages = [botReply, head, meetup];
+  network.use(
+    http.get(`https://discord.com/api/v10/channels/${channelId}/messages`, () =>
+      HttpResponse.json(recentMessages),
+    ),
+    ...[user, bot].map((author) =>
+      http.get(`https://discord.com/api/v10/guilds/${guildId}/members/${author.id}`, () =>
+        HttpResponse.json({ user: author, roles: [] }),
+      ),
+    ),
+  );
+
+  const reflectionReplies = [original, corrected].map((content): AssistantMessage["content"] => [
+    { type: "toolCall", id: "brief-update", name: "replaceChannelContext", arguments: { content } },
+  ]);
+  reflectionReplies.push([
+    { type: "toolCall", id: "brief-unchanged", name: "noChannelContextUpdate", arguments: {} },
+  ]);
+  const { channelContextPrompts, runtimeContexts } = await scriptModelAndReflection(
+    [],
+    Array.from({ length: 6 }, (): AssistantMessage["content"] => [
+      { type: "text", text: "I can check the channel context." },
+    ]),
+    reflectionReplies,
+  );
+  const agent = env.ChatAgent.getByName(
+    getDiscordGuildChannelConversationName({ guildId, channelId }),
+  );
+  const getBrief = () =>
+    runInDurableObject(agent, (instance) => Effect.runPromise(instance["channelContext"].get()));
+
+  await discord.chat("120000000000000455", "What day is the recurring meetup?");
+  expect(channelContextPrompts).toHaveLength(1);
+  expect(await getBrief()).toMatchObject({ content: original, lastProcessedMessageId: head.id });
+
+  const editedBotReply = { ...botReply, edited_timestamp: "2026-12-06T18:11:00.000Z" };
+  recentMessages = [editedBotReply, head, meetup];
+  await discord.chat("120000000000000456", "Check the recurring meetup again.");
+  expect(channelContextPrompts).toHaveLength(1);
+
+  const editedAt = "2026-12-06T18:05:00.000Z";
+  const editedMeetup = { ...meetup, content: corrected, edited_timestamp: editedAt };
+  recentMessages = [editedBotReply, head, editedMeetup];
+  await discord.chat("120000000000000457", "Has the day changed?");
+  expect(channelContextPrompts).toHaveLength(2);
+  expect(channelContextPrompts[1]).toContain(corrected);
+  expect(channelContextPrompts[1]).toContain(`edited_at_utc: ${editedAt}`);
+  expect(await getBrief()).toMatchObject({
+    content: corrected,
+    lastProcessedMessageId: head.id,
+    lastProcessedEditAt: Date.parse(editedAt),
+  });
+
+  await discord.chat("120000000000000458", "Remind me about the meetup.");
+  expect(channelContextPrompts).toHaveLength(2);
+  expect(runtimeContexts[3]).toContain(`<channel_context>\n${corrected}\n</channel_context>`);
+
+  const newHead = { ...head, id: "120000000000000459", content: "I will bring a telescope." };
+  recentMessages = [newHead, head];
+  await discord.chat("120000000000000460", "Respond to the new telescope message.");
+  expect(channelContextPrompts).toHaveLength(3);
+  expect(await getBrief()).toMatchObject({
+    content: corrected,
+    lastProcessedMessageId: newHead.id,
+    lastProcessedEditAt: Date.parse(editedAt),
+  });
+
+  recentMessages = [newHead, head, editedMeetup];
+  await discord.chat("120000000000000461", "Check the meetup day again.");
+  expect(channelContextPrompts).toHaveLength(3);
   expect(discord.unexpectedRequests).toEqual([]);
 });
 

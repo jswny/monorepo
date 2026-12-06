@@ -6,21 +6,24 @@ const CHANNEL_CONTEXT_STORAGE_KEY = "discord:channel-context";
 
 export const CHANNEL_CONTEXT_MAX_CHARS = 3200;
 
-export type ChannelContextSnapshot = {
+type ChannelContextEvidence = {
+  lastProcessedMessageId?: string;
+  lastProcessedEditAt?: number;
+};
+
+export type ChannelContextSnapshot = ChannelContextEvidence & {
   content: string;
   epoch: number;
   version: number;
   updatedAt: string | null;
-  lastProcessedMessageId?: string;
   lastReflectionCorrelationId?: string;
 };
 
-export type CompleteChannelContextReflectionInput = {
+export type CompleteChannelContextReflectionInput = ChannelContextEvidence & {
   baseEpoch: number;
   baseVersion: number;
   content: string;
   correlationId: string;
-  lastProcessedMessageId?: string;
 };
 
 export class ChannelContextEpochChangedError extends Data.TaggedError(
@@ -82,12 +85,7 @@ export class ChannelContextStore {
           return { changed: false, duplicate: true, snapshot: current };
         }
 
-        if (
-          isChannelContextReflectionStale(
-            current.lastProcessedMessageId,
-            input.lastProcessedMessageId,
-          )
-        ) {
+        if (isChannelContextReflectionStale(current, input)) {
           return yield* new ChannelContextStaleReflectionError();
         }
 
@@ -116,10 +114,10 @@ export class ChannelContextStore {
           epoch: current.epoch,
           version: current.version + 1,
           updatedAt: new Date().toISOString(),
-          lastProcessedMessageId: newestDiscordMessageId(
-            current.lastProcessedMessageId,
-            input.lastProcessedMessageId,
-          ),
+          lastProcessedMessageId: input.lastProcessedMessageId ?? current.lastProcessedMessageId,
+          lastProcessedEditAt: hasNewerEdit(current, input)
+            ? input.lastProcessedEditAt
+            : current.lastProcessedEditAt,
           lastReflectionCorrelationId: input.correlationId,
         } satisfies ChannelContextSnapshot;
 
@@ -184,6 +182,11 @@ function normalizeSnapshot(snapshot: ChannelContextSnapshot | undefined): Channe
       typeof snapshot?.lastProcessedMessageId === "string"
         ? snapshot.lastProcessedMessageId
         : undefined,
+    lastProcessedEditAt:
+      typeof snapshot?.lastProcessedEditAt === "number" &&
+      Number.isFinite(snapshot.lastProcessedEditAt)
+        ? snapshot.lastProcessedEditAt
+        : undefined,
     lastReflectionCorrelationId:
       typeof snapshot?.lastReflectionCorrelationId === "string"
         ? snapshot.lastReflectionCorrelationId
@@ -196,32 +199,26 @@ function normalizeContent(content: string) {
 }
 
 export function isChannelContextReflectionStale(
-  lastProcessedMessageId: string | undefined,
-  candidateMessageId: string | undefined,
+  current: ChannelContextEvidence,
+  candidate: ChannelContextEvidence,
 ) {
+  const { lastProcessedMessageId } = current;
+  const candidateMessageId = candidate.lastProcessedMessageId;
   if (!lastProcessedMessageId || !candidateMessageId) {
     return false;
   }
 
   try {
-    return BigInt(candidateMessageId) <= BigInt(lastProcessedMessageId);
+    const currentId = BigInt(lastProcessedMessageId);
+    const candidateId = BigInt(candidateMessageId);
+    return (
+      candidateId < currentId || (candidateId === currentId && !hasNewerEdit(current, candidate))
+    );
   } catch {
-    return candidateMessageId === lastProcessedMessageId;
+    return candidateMessageId === lastProcessedMessageId && !hasNewerEdit(current, candidate);
   }
 }
 
-function newestDiscordMessageId(current: string | undefined, candidate: string | undefined) {
-  if (!current) {
-    return candidate;
-  }
-
-  if (!candidate) {
-    return current;
-  }
-
-  try {
-    return BigInt(candidate) > BigInt(current) ? candidate : current;
-  } catch {
-    return candidate;
-  }
+function hasNewerEdit(current: ChannelContextEvidence, candidate: ChannelContextEvidence) {
+  return (candidate.lastProcessedEditAt ?? -Infinity) > (current.lastProcessedEditAt ?? -Infinity);
 }

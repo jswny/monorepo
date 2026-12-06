@@ -7,6 +7,7 @@ export type FormattedLiveDiscordChannelSnapshot = {
   text: string;
   oldestVisibleMessageId?: string;
   newestVisibleNonSturmMessageId?: string;
+  latestVisibleNonSturmEditAt?: number;
 };
 
 export function formatLiveDiscordChannelSnapshot(
@@ -25,6 +26,7 @@ export function formatLiveDiscordChannelSnapshot(
         ? {
             ...entry,
             isSturm: isSturmMessage(message, formatContext.app),
+            editedTimestamp: message.edited_timestamp,
           }
         : undefined;
     })
@@ -60,20 +62,26 @@ export function formatLiveDiscordChannelSnapshot(
   return {
     text: limitText(block, LIVE_CHANNEL_SNAPSHOT_MAX_CHARS),
     oldestVisibleMessageId: keptEntries[0]?.id,
-    newestVisibleNonSturmMessageId: findNewestNonSturmMessageId(keptEntries),
+    ...getVisibleChannelEvidence(keptEntries),
   };
 }
 
-function findNewestNonSturmMessageId(entries: Array<{ id: string; isSturm: boolean }>) {
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index];
-
-    if (entry && !entry.isSturm) {
-      return entry.id;
+function getVisibleChannelEvidence(
+  entries: ReadonlyArray<{ id: string; isSturm: boolean; editedTimestamp: string | null }>,
+) {
+  let newestVisibleNonSturmMessageId: string | undefined;
+  let latestVisibleNonSturmEditAt: number | undefined;
+  for (const entry of entries) {
+    if (entry.isSturm) {
+      continue;
+    }
+    newestVisibleNonSturmMessageId = entry.id;
+    const editedAt = Date.parse(entry.editedTimestamp ?? "");
+    if (editedAt > (latestVisibleNonSturmEditAt ?? -Infinity)) {
+      latestVisibleNonSturmEditAt = editedAt;
     }
   }
-
-  return undefined;
+  return { newestVisibleNonSturmMessageId, latestVisibleNonSturmEditAt };
 }
 
 function limitText(text: string, maxLength: number) {
