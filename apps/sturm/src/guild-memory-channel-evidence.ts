@@ -13,7 +13,6 @@ export type GuildMemoryStoredChannelMessage = {
   channel_id: string;
   channel_name: string | null;
   author_user_id: string;
-  author_display_name: string | null;
   content: string;
   sent_at_utc: string;
 };
@@ -38,19 +37,13 @@ export function createChannelMessageEvidence(
     return null;
   }
 
-  const authorDisplayName = message.author.global_name?.trim() || message.author.username.trim();
-
-  const evidence: GuildMemoryChannelMessageEvidence = {
+  return {
     messageId: message.id,
     ...describeMemoryChannel(channel.channelId, channel.channelName),
     authorUserId: message.author.id,
     content,
     sentAtUtc: new Date(message.timestamp).toISOString(),
   };
-  if (authorDisplayName) {
-    evidence.authorDisplayName = authorDisplayName;
-  }
-  return evidence;
 }
 
 export function selectChannelReflectionEvidence(rows: Array<GuildMemoryStoredChannelMessage>) {
@@ -71,17 +64,13 @@ export function selectChannelReflectionEvidence(rows: Array<GuildMemoryStoredCha
       break;
     }
 
-    const message: GuildMemoryChannelMessageEvidence = {
+    evidence.push({
       messageId: row.message_id,
       ...describeMemoryChannel(row.channel_id, row.channel_name),
       authorUserId: row.author_user_id,
       content,
       sentAtUtc: row.sent_at_utc,
-    };
-    if (row.author_display_name) {
-      message.authorDisplayName = row.author_display_name;
-    }
-    evidence.push(message);
+    });
     contentChars += content.length;
   }
 

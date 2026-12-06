@@ -67,7 +67,6 @@ function formatChannelBatchEvidence(input: {
         `  channel_id: ${message.channelId}`,
         message.channelName ? `  channel_name: ${message.channelName}` : "",
         `  author_discord_user_id: ${message.authorUserId}`,
-        message.authorDisplayName ? `  author_display_name: ${message.authorDisplayName}` : "",
         `  sent_at_utc: ${message.sentAtUtc}`,
         "  content:",
         indent(

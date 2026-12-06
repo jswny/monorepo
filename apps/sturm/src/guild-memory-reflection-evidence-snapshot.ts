@@ -11,7 +11,6 @@ export type GuildMemoryChannelMessageEvidence = {
   channelId: string;
   channelName?: string;
   authorUserId: string;
-  authorDisplayName?: string;
   content: string;
   sentAtUtc: string;
 };
