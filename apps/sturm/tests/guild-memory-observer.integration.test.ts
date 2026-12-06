@@ -4,6 +4,10 @@ import { getAgentByName } from "agents";
 import type { APIMessage } from "discord-api-types/v10";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { getChannelMessages } from "../src/discord/api";
+import {
+  formatGuildMemoryContext,
+  formatGuildMemoryReflectionContext,
+} from "../src/guild-memory-formatter";
 import { getGuildMemoryObserverName } from "../src/guild-memory-observer";
 import type { GuildMemoryObserverAgent } from "../src/guild-memory-observer";
 import type { GuildMemoryChannelMessageEvidence } from "../src/guild-memory-reflection-evidence-snapshot";
@@ -82,9 +86,10 @@ describe("guild memory observer", () => {
       });
     }
     expect(await memory.getSourceApproval(channelId)).toEqual({ channelId, revision: "2" });
-    expect((await memory.getMemoryCatalog()).records).toEqual([
-      expect.objectContaining({ content }),
-    ]);
+    const { records } = await memory.getMemoryCatalog();
+    expect(records).toEqual([expect.objectContaining({ content, sourceChannelId: channelId })]);
+    expect(formatGuildMemoryContext(records)).not.toContain(channelId);
+    expect(formatGuildMemoryReflectionContext(records)).not.toContain(channelId);
   });
 
   it("resumes an oversized ambient poll and reflects its oldest evidence first", async () => {

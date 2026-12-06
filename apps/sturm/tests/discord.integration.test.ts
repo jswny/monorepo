@@ -312,6 +312,7 @@ function discordChannel(channelId: string, parentId?: string) {
 
   return {
     chat,
+    interaction,
     status,
     edits,
     messages,
@@ -740,10 +741,33 @@ it("reflects on a signed /c turn only after its exact source has been approved",
     expect((await memory.getMemoryCatalog()).records).toContainEqual(
       expect.objectContaining({
         content,
+        sourceChannelId: channelId,
         sourceCorrelationId: afterApproval,
         source: "discord_turn",
       }),
     );
+    const viewId = "120000000000000069";
+    const view = await discord.interaction(
+      viewId,
+      requesterId,
+      {
+        type: InteractionType.ApplicationCommand,
+        data: {
+          id: "120000000000000009",
+          type: ApplicationCommandType.ChatInput,
+          name: "memory",
+          options: [{ type: ApplicationCommandOptionType.Subcommand, name: "view" }],
+        },
+      },
+      { permissions: String(PermissionFlagsBits.ManageGuild) },
+    );
+    await expect(view.json()).resolves.toMatchObject({
+      type: InteractionResponseType.DeferredChannelMessageWithSource,
+      data: { flags: MessageFlags.Ephemeral },
+    });
+    await expect
+      .poll(() => discord.edits.find(({ token }) => token === `test-interaction-${viewId}`)?.body)
+      .toMatchObject({ content: expect.stringContaining(`sourceChannelId=${channelId}`) });
     expect(
       discord.edits.filter(({ token }) => token === `test-interaction-${beforeApproval}`),
     ).toHaveLength(1);
