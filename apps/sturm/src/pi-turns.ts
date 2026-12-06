@@ -865,7 +865,7 @@ export class PiTurns {
       const executeForModel = call.execute.pipe(
         Effect.map(({ output, text }) => ({
           text,
-          artifact: name === "generateImage" ? getToolArtifact(output) : undefined,
+          artifact: getToolArtifact(output),
           operationFailed: isToolFailureOutput(output),
         })),
       );
@@ -880,7 +880,7 @@ export class PiTurns {
       }
       const { text, artifact, operationFailed } = yield* executeForModel;
       const output: NonNullable<ToolExecutionResult["output"]> = [{ type: "text", text }];
-      if (artifact) {
+      if (artifact?.mimeType.startsWith("image/")) {
         const visual = yield* getArtifactImagePart(artifact, turn.request, {
           files: this.host.files,
           images: this.host.env.IMAGES,

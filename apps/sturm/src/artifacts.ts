@@ -37,6 +37,7 @@ export type DiscordAttachmentArtifactMetadata = {
   correlationId: string;
   discordInteractionId?: string;
   discordAttachmentId: string;
+  discordMessageId?: string;
   sourceUrl: string;
   width?: number;
   height?: number;

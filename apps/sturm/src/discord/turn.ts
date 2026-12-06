@@ -110,6 +110,7 @@ export const storedArtifactSchema = Schema.Union([
       correlationId: Schema.String,
       discordInteractionId: Schema.optional(Schema.String),
       discordAttachmentId: Schema.String,
+      discordMessageId: Schema.optional(Schema.String),
       sourceUrl: Schema.String,
       width: Schema.optional(Schema.Finite),
       height: Schema.optional(Schema.Finite),

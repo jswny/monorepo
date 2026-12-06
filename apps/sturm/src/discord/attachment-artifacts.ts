@@ -1,6 +1,8 @@
-import { Effect, Result } from "effect";
+import { Data, Effect, Result } from "effect";
+import type { APIAttachment } from "discord-api-types/v10";
+import { AttachmentSelectionError } from "../artifacts";
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
-import { readResponseBytesWithLimit, readResponseTextWithLimit } from "../http";
+import { BodyTooLargeError, readResponseBytesWithLimit, readResponseTextWithLimit } from "../http";
 import { getErrorMessage, logWarn } from "../logging";
 import { fetchResponse } from "../provider-http";
 import type { DiscordChatRequest, DiscordRequestAttachment } from "./types";
@@ -8,6 +10,30 @@ import type { DiscordChatRequest, DiscordRequestAttachment } from "./types";
 const DISCORD_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
 const DISCORD_ATTACHMENT_FETCH_TIMEOUT_MS = 15_000;
 const DISCORD_ATTACHMENT_ERROR_MAX_BYTES = 16 * 1024;
+
+class DiscordAttachmentDownloadError extends Data.TaggedError("DiscordAttachmentDownloadError")<{
+  message: string;
+}> {}
+
+type DiscordAttachmentContext = Pick<
+  DiscordChatRequest,
+  "correlationId" | "discordInteractionId" | "guildId" | "channelId"
+>;
+
+export function createDiscordRequestAttachment(
+  attachment: APIAttachment,
+): DiscordRequestAttachment {
+  return {
+    id: attachment.id,
+    filename: attachment.title ?? attachment.filename,
+    mimeType: attachment.content_type,
+    sizeBytes: attachment.size,
+    url: attachment.url,
+    width: attachment.width ?? undefined,
+    height: attachment.height ?? undefined,
+    description: attachment.description,
+  };
+}
 
 export const freezeDiscordRequestAttachments = Effect.fn("freezeDiscordRequestAttachments")(
   function* (files: ArtifactFiles, request: DiscordChatRequest) {
@@ -48,84 +74,7 @@ const freezeDiscordRequestAttachment = Effect.fn("freezeDiscordRequestAttachment
     return { attachment };
   }
 
-  if (attachment.sizeBytes > DISCORD_ATTACHMENT_MAX_BYTES) {
-    logWarn("Discord attachment was too large to freeze", {
-      correlationId: request.correlationId,
-      discordInteractionId: request.discordInteractionId,
-      attachmentId: attachment.id,
-      filename: attachment.filename,
-      sizeBytes: attachment.sizeBytes,
-      maxBytes: DISCORD_ATTACHMENT_MAX_BYTES,
-    });
-
-    return { attachment };
-  }
-
-  const attempted = yield* Effect.result(
-    Effect.gen(function* () {
-      const fetched = yield* fetchAttachmentBytes(attachment);
-
-      if (!fetched.ok) {
-        logWarn("Discord attachment freeze fetch failed", {
-          correlationId: request.correlationId,
-          discordInteractionId: request.discordInteractionId,
-          attachmentId: attachment.id,
-          filename: attachment.filename,
-          error: fetched.error,
-        });
-
-        return { attachment };
-      }
-
-      if (fetched.bytes.byteLength > DISCORD_ATTACHMENT_MAX_BYTES) {
-        logWarn("Discord attachment freeze exceeded byte limit", {
-          correlationId: request.correlationId,
-          discordInteractionId: request.discordInteractionId,
-          attachmentId: attachment.id,
-          filename: attachment.filename,
-          sizeBytes: fetched.bytes.byteLength,
-          maxBytes: DISCORD_ATTACHMENT_MAX_BYTES,
-        });
-
-        return { attachment };
-      }
-
-      const mimeType =
-        normalizeMimeType(fetched.mimeType) ??
-        normalizeMimeType(attachment.mimeType) ??
-        "application/octet-stream";
-
-      const sourceUrl = attachment.url.startsWith("data:") ? "" : attachment.url;
-      const artifact = yield* files.save({
-        source: "discord_attachment",
-        filename: attachment.filename,
-        mimeType,
-        bytes: fetched.bytes,
-        metadata: {
-          guildId: request.guildId,
-          channelId: request.channelId,
-          correlationId: request.correlationId,
-          discordInteractionId: request.discordInteractionId,
-          discordAttachmentId: attachment.id,
-          sourceUrl,
-          width: attachment.width,
-          height: attachment.height,
-        },
-        description: `Discord attachment from turn ${request.correlationId}: ${attachment.filename}`,
-      });
-
-      return {
-        attachment: {
-          ...attachment,
-          artifactId: artifact.id,
-          url: sourceUrl,
-          mimeType: artifact.mimeType,
-          sizeBytes: artifact.sizeBytes,
-        },
-        artifact,
-      };
-    }),
-  );
+  const attempted = yield* Effect.result(saveDiscordAttachment(files, request, attachment));
   if (Result.isFailure(attempted)) {
     logWarn("Discord attachment freeze failed", {
       correlationId: request.correlationId,
@@ -137,11 +86,80 @@ const freezeDiscordRequestAttachment = Effect.fn("freezeDiscordRequestAttachment
 
     return { attachment };
   }
-  return attempted.success;
+  const artifact = attempted.success;
+  return {
+    attachment: {
+      ...attachment,
+      artifactId: artifact.id,
+      url: artifact.metadata.sourceUrl,
+      mimeType: artifact.mimeType,
+      sizeBytes: artifact.sizeBytes,
+    },
+    artifact,
+  };
 });
 
+export const saveDiscordAttachment = Effect.fn("saveDiscordAttachment")(function* (
+  files: ArtifactFiles,
+  context: DiscordAttachmentContext,
+  attachment: DiscordRequestAttachment,
+  origin?: { messageId: string; generation: number },
+) {
+  if (attachment.sizeBytes > DISCORD_ATTACHMENT_MAX_BYTES) {
+    return yield* new BodyTooLargeError(DISCORD_ATTACHMENT_MAX_BYTES);
+  }
+
+  if (origin && !isDiscordAttachmentUrl(attachment.url)) {
+    return yield* new AttachmentSelectionError({
+      message: "Discord returned an invalid attachment URL.",
+    });
+  }
+
+  const fetched = yield* fetchAttachmentBytes(attachment, origin !== undefined);
+  if (!fetched.ok) {
+    return yield* new DiscordAttachmentDownloadError({ message: fetched.error });
+  }
+  if (fetched.bytes.byteLength > DISCORD_ATTACHMENT_MAX_BYTES) {
+    return yield* new BodyTooLargeError(DISCORD_ATTACHMENT_MAX_BYTES);
+  }
+
+  return yield* files.save(
+    {
+      source: "discord_attachment",
+      filename: attachment.filename,
+      mimeType:
+        normalizeMimeType(fetched.mimeType) ??
+        normalizeMimeType(attachment.mimeType) ??
+        "application/octet-stream",
+      bytes: fetched.bytes,
+      metadata: {
+        guildId: context.guildId,
+        channelId: context.channelId,
+        correlationId: context.correlationId,
+        discordInteractionId: context.discordInteractionId,
+        discordAttachmentId: attachment.id,
+        discordMessageId: origin?.messageId,
+        sourceUrl: origin || attachment.url.startsWith("data:") ? "" : attachment.url,
+        width: attachment.width,
+        height: attachment.height,
+      },
+      description: `Discord attachment from turn ${context.correlationId}: ${attachment.filename}`,
+    },
+    { generation: origin?.generation },
+  );
+});
+
+function isDiscordAttachmentUrl(value: string) {
+  const url = URL.parse(value);
+  return (
+    url?.protocol === "https:" &&
+    (url.host === "cdn.discordapp.com" || url.host === "media.discordapp.net") &&
+    url.pathname.startsWith("/attachments/")
+  );
+}
+
 const fetchAttachmentBytes = Effect.fn("fetchDiscordAttachment")(
-  function* (attachment: DiscordRequestAttachment) {
+  function* (attachment: DiscordRequestAttachment, fromMessage: boolean) {
     if (attachment.url.startsWith("data:")) {
       return yield* Effect.try({
         try: () => decodeDataUrl(attachment.url),
@@ -151,6 +169,7 @@ const fetchAttachmentBytes = Effect.fn("fetchDiscordAttachment")(
 
     const response = yield* fetchResponse(attachment.url, {
       headers: { accept: attachment.mimeType ?? "*/*" },
+      redirect: fromMessage ? "manual" : undefined,
     });
 
     if (!response.ok) {

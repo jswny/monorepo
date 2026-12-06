@@ -9,7 +9,6 @@ import {
   MessageFlags,
 } from "discord-api-types/v10";
 import type {
-  APIAttachment,
   APIChatInputApplicationCommandInteraction,
   APIInteraction,
   APIInteractionResponse,
@@ -18,6 +17,7 @@ import type {
 import { verifyKey } from "discord-interactions";
 import { getAgentByName } from "agents";
 import { editOriginalInteractionResponse } from "./discord/api";
+import { createDiscordRequestAttachment } from "./discord/attachment-artifacts";
 import { C_COMMAND, MEMORY_COMMAND, RESET_COMMAND } from "./discord/commands";
 import {
   parseComponentPromptCustomId,
@@ -490,20 +490,7 @@ function getAttachmentOption(
     return undefined;
   }
 
-  return [createRequestAttachment(attachment)];
-}
-
-function createRequestAttachment(attachment: APIAttachment): DiscordRequestAttachment {
-  return {
-    id: attachment.id,
-    filename: attachment.title ?? attachment.filename,
-    mimeType: attachment.content_type,
-    sizeBytes: attachment.size,
-    url: attachment.url,
-    width: attachment.width ?? undefined,
-    height: attachment.height ?? undefined,
-    description: attachment.description,
-  };
+  return [createDiscordRequestAttachment(attachment)];
 }
 
 function getResponseTarget(

@@ -57,6 +57,7 @@
 - Put general behavior in the base prompt, tool-specific guidance in descriptions, and input enforcement in Effect Schema and runtime authorization. Keep outputs compact, with enough detail to tell the model which action took effect. Keep research retrieval separate from web search and surface provider rate limits.
 - Keep frozen originals and selected workspace versions in R2. Give each snapshot its own immutable object, scoped with its catalog entry to the channel and reset generation. After an accepted Pi compaction, resolve only references carried in the summary or retained turns. Reclaim unreferenced snapshots after active turns and Discord delivery drain. Let Pi record native visual outputs. Queue an existing artifact directly and freeze a workspace file when selected. Use workspace copies for editable files. Reset retires the catalog immediately and retries deletion of the retired R2 objects.
 - Run supported attachment summaries as optional Pi background work. Enrich retained transcript entries with completed summaries and let Discord delivery proceed independently.
+- Show metadata for historical Discord attachments in message context. Read an attachment on demand using its message and attachment IDs in the current channel or thread, then freeze the selected file through the artifact pipeline.
 
 ## Operations and verification
 

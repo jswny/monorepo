@@ -1,12 +1,19 @@
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Result } from "effect";
+import { AttachmentSelectionError } from "./artifacts";
+import type { ArtifactFiles, StoredResponseArtifact } from "./artifacts";
 import { DiscordApiError, getChannelMessage, getChannelMessages } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
+import {
+  createDiscordRequestAttachment,
+  saveDiscordAttachment,
+} from "./discord/attachment-artifacts";
 import { resolveDiscordMessageAuthorDisplayNames } from "./discord/message-authors";
 import { createDiscordRetrievedMessage } from "./discord/message-format";
 import type { DiscordRetrievedMessage } from "./discord/message-format";
 import { isDiscordSnowflake } from "./discord/rest-routes";
 import type { DiscordMessageToolContext } from "./discord/types";
-import { logError, logWarn } from "./logging";
+import { BodyTooLargeError } from "./http";
+import { getErrorMessage, logError, logWarn } from "./logging";
 
 export const DISCORD_MESSAGE_HISTORY_PAGE_SIZE = 15;
 const DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS = 5000;
@@ -42,40 +49,113 @@ export const getDiscordMessage = Effect.fn("getDiscordMessage")(function* (
   context: DiscordMessageToolContext,
   messageId: string,
 ): Effect.fn.Return<DiscordMessageLookupResponse> {
-  const { guildId, channelId } = context;
-  if (!guildId || !channelId || !isDiscordSnowflake(channelId)) {
-    return { ok: false, error: "Discord message lookup requires a current server channel." };
+  const lookup = yield* lookupDiscordMessage(env, context, messageId);
+  if (!lookup.ok) {
+    return lookup;
   }
 
-  return yield* Effect.gen(function* (): Effect.fn.Return<DiscordMessageLookupResponse, Error> {
-    const message = yield* getChannelMessage(env, channelId, messageId, {
-      maxWaitMs: DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
-    });
-    if (message.channel_id !== channelId || message.id !== messageId) {
-      return { ok: false, error: "Discord returned a message that did not match the request." };
-    }
+  const { guildId, message } = lookup;
+  const memberDisplayNames = yield* resolveDiscordMessageAuthorDisplayNames(
+    env,
+    guildId,
+    [message],
+    DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
+  );
+  return {
+    ok: true,
+    message: createDiscordRetrievedMessage(guildId, message, {
+      app: context.app,
+      memberDisplayNames,
+    }),
+  };
+});
 
-    const memberDisplayNames = yield* resolveDiscordMessageAuthorDisplayNames(
-      env,
-      guildId,
-      [message],
-      DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
-    );
+const lookupDiscordMessage = Effect.fn("lookupDiscordMessage")(function* (
+  env: DiscordMessageHistoryEnv,
+  context: DiscordMessageToolContext,
+  messageId: string,
+) {
+  const { guildId, channelId } = context;
+  if (!guildId || !channelId || !isDiscordSnowflake(channelId)) {
     return {
-      ok: true,
-      message: createDiscordRetrievedMessage(guildId, message, {
-        app: context.app,
-        memberDisplayNames,
-      }),
+      ok: false as const,
+      error: "Discord message lookup requires a current server channel.",
     };
-  }).pipe(
+  }
+
+  const fetched = yield* Effect.result(
+    getChannelMessage(env, channelId, messageId, {
+      maxWaitMs: DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
+    }),
+  );
+  if (Result.isFailure(fetched)) {
+    return {
+      ok: false as const,
+      error: formatDiscordMessageHistoryError(
+        fetched.failure,
+        "Discord could not find that message in the current channel.",
+      ),
+    };
+  }
+  const message = fetched.success;
+  if (message.channel_id !== channelId || message.id !== messageId) {
+    return {
+      ok: false as const,
+      error: "Discord returned a message that did not match the request.",
+    };
+  }
+  return { ok: true as const, guildId, message };
+});
+
+type DiscordAttachmentReadResponse =
+  | { ok: true; artifact: StoredResponseArtifact<"discord_attachment"> }
+  | { ok: false; error: string };
+
+export const readDiscordAttachment = Effect.fn("readDiscordAttachment")(function* (
+  env: DiscordMessageHistoryEnv,
+  context: DiscordMessageToolContext,
+  files: ArtifactFiles,
+  { messageId, attachmentId }: { messageId: string; attachmentId: string },
+): Effect.fn.Return<DiscordAttachmentReadResponse, Error> {
+  const { correlationId } = context;
+  if (!correlationId) {
+    return { ok: false, error: "Discord attachment reading requires an active turn." };
+  }
+
+  const generation = yield* files.generation();
+  const lookup = yield* lookupDiscordMessage(env, context, messageId);
+  if (!lookup.ok) {
+    return lookup;
+  }
+  const { message } = lookup;
+  const attachment =
+    message.attachments.find(({ id }) => id === attachmentId) ??
+    message.message_snapshots
+      ?.flatMap(({ message: snapshot }) => snapshot.attachments)
+      .find(({ id }) => id === attachmentId);
+  if (!attachment) {
+    return { ok: false, error: "Discord could not find that attachment on the message." };
+  }
+
+  return yield* saveDiscordAttachment(
+    files,
+    { ...context, correlationId },
+    createDiscordRequestAttachment(attachment),
+    { messageId, generation },
+  ).pipe(
+    Effect.map((artifact) => ({ ok: true as const, artifact })),
     Effect.catch((error) =>
-      Effect.succeed<DiscordMessageLookupResponse>({
-        ok: false,
-        error: formatDiscordMessageHistoryError(
-          error,
-          "Discord could not find that message in the current channel.",
-        ),
+      Effect.sync((): DiscordAttachmentReadResponse => {
+        if (error instanceof AttachmentSelectionError || error instanceof BodyTooLargeError) {
+          return { ok: false, error: error.message };
+        }
+        logWarn("Discord message attachment could not be saved", {
+          correlationId,
+          messageId,
+          attachmentId,
+          error: getErrorMessage(error),
+        });
+        return { ok: false, error: "The selected Discord attachment could not be read." };
       }),
     ),
   );

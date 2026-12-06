@@ -37,8 +37,9 @@ export type DiscordSourceTurnContext = Pick<
 
 export type DiscordMessageToolContext = Pick<
   DiscordChatRequest,
-  "guildId" | "channelId" | "channel" | "app"
->;
+  "guildId" | "channelId" | "channel" | "app" | "discordInteractionId"
+> &
+  Partial<Pick<DiscordChatRequest, "correlationId">>;
 
 export type DiscordChatResponse = {
   content: string;

@@ -253,9 +253,12 @@ function normalizeMessageContent(content: string) {
 }
 
 function formatAttachment(attachment: DiscordMessageBody["attachments"][number]) {
-  const contentType = attachment.content_type ? ` ${attachment.content_type}` : "";
-
-  return `${attachment.filename}${contentType}`;
+  const metadata = [
+    `attachment_id: ${attachment.id}`,
+    attachment.content_type ? `content_type: ${attachment.content_type}` : "",
+    `size_bytes: ${attachment.size}`,
+  ].filter(Boolean);
+  return `${JSON.stringify(attachment.filename)} (${metadata.join(", ")})`;
 }
 
 function collectMessageComponentText(components: Array<APIMessageTopLevelComponent> | undefined) {

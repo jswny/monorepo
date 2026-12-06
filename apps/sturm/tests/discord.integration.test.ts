@@ -334,15 +334,19 @@ function discordChannel(channelId: string, parentId?: string) {
       const agent = env.ChatAgent.getByName(getDiscordGuildChannelConversationName(surface));
       return runInDurableObject(agent, async (instance) => {
         const entries = await Effect.runPromise(instance["turns"].history());
-        return entries
-          .filter(ToolResultEntry.is)
-          .flatMap((entry) =>
-            (entry.model ?? []).flatMap((message) =>
-              message.role === "toolResult" && message.toolName === toolName
-                ? [{ content: contentText(message.content), diagnostics: entry.data?.diagnostics }]
-                : [],
-            ),
-          );
+        return entries.filter(ToolResultEntry.is).flatMap((entry) =>
+          (entry.model ?? []).flatMap((message) =>
+            message.role === "toolResult" && message.toolName === toolName
+              ? [
+                  {
+                    content: contentText(message.content),
+                    images: message.content.filter(({ type }) => type === "image"),
+                    diagnostics: entry.data?.diagnostics,
+                  },
+                ]
+              : [],
+          ),
+        );
       });
     },
   };
@@ -599,6 +603,96 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   expect(results[3]?.content).toContain(`thread_starter_parent_channel_id: ${parentId}`);
   expect(results[3]?.content).toContain(`thread_starter_parent_message_id: ${threadId}`);
   expect(results[3]?.content).not.toContain(parentStarterContent);
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("reads only the selected attachment from a message in the current thread", async () => {
+  const channelId = "120000000000000091";
+  const parentId = "120000000000000092";
+  const messageId = "120000000000000093";
+  const attachmentId = "120000000000000094";
+  const otherAttachmentId = "120000000000000095";
+  const parentMessageId = "120000000000000096";
+  const discord = discordChannel(channelId, parentId);
+  const api = "https://discord.com/api/v10";
+  const cdn = "https://cdn.discordapp.com";
+  const selectedUrl = `${cdn}/attachments/${channelId}/${attachmentId}/chart.png`;
+  const base64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4ICfyH4QZYAwATHAIhVXf2RcAAAAASUVORK5CYII=";
+  const image = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  const selected = {
+    id: attachmentId,
+    filename: "chart.png",
+    content_type: "image/png",
+    size: image.byteLength,
+    url: `${selectedUrl}?ex=old`,
+  };
+  const other = {
+    id: otherAttachmentId,
+    filename: "notes.txt",
+    content_type: "text/plain",
+    size: 32,
+    url: `${cdn}/attachments/${channelId}/${otherAttachmentId}/notes.txt`,
+  };
+  const message = {
+    id: messageId,
+    channel_id: channelId,
+    author: { id: requesterId, username: "test-user" },
+    timestamp: "2026-11-30T18:00:00.000Z",
+    content: "Files for the meetup.",
+    attachments: [selected, other],
+    embeds: [],
+  };
+  const downloads: Array<string> = [];
+  network.use(
+    http.get(`${api}/channels/${channelId}/messages`, () => HttpResponse.json([message])),
+    http.get(`${api}/channels/${channelId}/messages/${messageId}`, () =>
+      HttpResponse.json({
+        ...message,
+        attachments: [{ ...selected, url: `${selectedUrl}?ex=fresh` }, other],
+      }),
+    ),
+    http.get(`${api}/channels/${channelId}/messages/${parentMessageId}`, () =>
+      HttpResponse.json({ code: 10_008, message: "Unknown Message" }, { status: 404 }),
+    ),
+    http.get(`${api}/guilds/${guildId}/members/${requesterId}`, () =>
+      HttpResponse.json({ user: message.author, roles: [] }),
+    ),
+    http.get(selectedUrl, ({ request }) => {
+      downloads.push(request.url);
+      return HttpResponse.arrayBuffer(image.buffer, { headers: { "content-type": "image/png" } });
+    }),
+  );
+  const { systemPrompts } = await scriptModel(
+    [
+      {
+        type: "toolCall",
+        id: "read-chart",
+        name: "readDiscordAttachment",
+        arguments: { messageId, attachmentId },
+      },
+      {
+        type: "toolCall",
+        id: "outside-thread",
+        name: "readDiscordAttachment",
+        arguments: { messageId: parentMessageId, attachmentId },
+      },
+    ],
+    [{ type: "text", text: "I read the chart." }],
+  );
+
+  await discord.chat("120000000000000097", "Look at the chart.");
+
+  expect(systemPrompts[0]).toContain(
+    `"chart.png" (attachment_id: ${attachmentId}, content_type: image/png, size_bytes: ${image.byteLength})`,
+  );
+  expect(systemPrompts[0]).toContain(`"notes.txt" (attachment_id: ${otherAttachmentId}`);
+  expect(systemPrompts[0]).not.toContain(selectedUrl);
+  expect(downloads).toEqual([`${selectedUrl}?ex=fresh`]);
+  const results = await discord.toolResults("readDiscordAttachment");
+  expect(results[0]?.content).toMatch(/artifactId: \d+-[\da-f-]{36}/);
+  expect(results[0]?.images).toEqual([{ type: "image", mimeType: "image/png", data: base64 }]);
+  expect(results[1]?.content).toContain("could not find that message in the current channel");
   expect(discord.unexpectedRequests).toEqual([]);
 });
 

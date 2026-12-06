@@ -1,8 +1,10 @@
 import { defineDiscordTool } from "./definition";
 import { Schema } from "effect";
+import type { ArtifactFiles } from "../artifacts";
 import {
   DISCORD_MESSAGE_HISTORY_PAGE_SIZE,
   getDiscordMessage,
+  readDiscordAttachment,
   readEarlierDiscordMessages,
 } from "../discord-message-history";
 import type {
@@ -34,11 +36,16 @@ const discordMessageHistoryResponseSchema = Schema.Struct({
   error: Schema.optionalKey(Schema.String),
 });
 
+const discordId = Schema.String.check(
+  Schema.makeFilter((value) => isDiscordSnowflake(value) || "Expected a raw Discord ID"),
+);
+
 type DiscordMessageHistoryToolResponse = typeof discordMessageHistoryResponseSchema.Type;
 
 export function createDiscordMessageHistoryTools(
   env: DiscordMessageHistoryEnv,
   context: DiscordMessageHistoryContext,
+  files: ArtifactFiles,
 ) {
   return {
     getDiscordMessage: defineDiscordTool({
@@ -46,17 +53,37 @@ export function createDiscordMessageHistoryTools(
       description:
         "Read one Discord message by ID in the current channel or thread. Use the message_id from the live transcript or another message tool. Returns the current formatted content, author, and timestamps for the message.",
       input: Schema.Struct({
-        messageId: Schema.String.check(
-          Schema.makeFilter(
-            (value) => isDiscordSnowflake(value) || "Expected a raw Discord message ID",
-          ),
-        ).annotate({ description: "Raw Discord message ID from the current channel or thread" }),
+        messageId: discordId.annotate({
+          description: "Raw Discord message ID from the current channel or thread",
+        }),
       }),
       execute: ({ messageId }) => getDiscordMessage(env, context, messageId),
       format: (output) =>
         output.ok
           ? formatDiscordRetrievedMessageOutput(output.message)
           : `Discord message lookup failed: ${output.error}`,
+    }),
+    readDiscordAttachment: defineDiscordTool({
+      recovery: "effect",
+      description:
+        "Read one attachment from a message in the current channel or thread. Pass the message_id and attachment_id shown in message context. Supported images are shown directly. Use the returned artifactId with saveArtifact to inspect or edit a workspace copy of other files.",
+      input: Schema.Struct({
+        messageId: discordId.annotate({
+          description: "ID of the message containing the attachment",
+        }),
+        attachmentId: discordId.annotate({ description: "ID of the selected attachment" }),
+      }),
+      execute: (input) => readDiscordAttachment(env, context, files, input),
+      format: (output) =>
+        output.ok
+          ? [
+              "Saved selected Discord attachment.",
+              `artifactId: ${output.artifact.id}`,
+              `filename: ${output.artifact.filename}`,
+              `mimeType: ${output.artifact.mimeType}`,
+              `sizeBytes: ${output.artifact.sizeBytes}`,
+            ].join("\n")
+          : `Discord attachment read failed: ${output.error}`,
     }),
     readEarlierDiscordMessages: defineDiscordTool({
       recovery: "read",

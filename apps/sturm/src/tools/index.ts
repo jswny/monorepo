@@ -59,10 +59,11 @@ export function createDiscordTools(env: ToolEnv, options: ToolOptions) {
     ...createArchiveTools(),
     ...createSearchTools(env),
     ...createResearchTools(env),
-    ...createDiscordMessageHistoryTools(env, {
-      ...discordToolContext,
-      initialBeforeMessageId: options.recentChannelBeforeMessageId,
-    }),
+    ...createDiscordMessageHistoryTools(
+      env,
+      { ...discordToolContext, initialBeforeMessageId: options.recentChannelBeforeMessageId },
+      options.files,
+    ),
     ...createDiscordMessageSearchTools(env, discordToolContext),
     ...createNicknameTools(env, options.discordRequest ?? {}),
     ...createModerationTools(env, options.discordRequest ?? {}),

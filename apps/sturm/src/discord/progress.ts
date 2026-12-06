@@ -213,6 +213,11 @@ const TOOL_PROGRESS_COPY = new Map<string, ToolProgressCopy>(
       finished: "Read a Discord message",
       failed: "Discord message lookup failed",
     },
+    readDiscordAttachment: {
+      started: "Reading a Discord attachment",
+      finished: "Read a Discord attachment",
+      failed: "Discord attachment read failed",
+    },
     readEarlierDiscordMessages: {
       started: "Reading earlier channel messages",
       finished: "Read earlier channel messages",

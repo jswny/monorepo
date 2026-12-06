@@ -4,7 +4,7 @@
 
 ## Sturm Discord audit
 
-1. Expose supported embed content and selected attachments on demand.
+1. Expose supported embed content on demand.
 2. Prefer fresh Discord evidence when a message was edited or deleted. Preserve the original Pi transcript as history.
 3. Make channel brief freshness account for edits to messages it already saw, including when an edit leaves the newest message ID unchanged.
 4. Make prior Sturm replies available from Discord when their corresponding Pi history is unavailable after a reset or compaction.
