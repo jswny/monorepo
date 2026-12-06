@@ -726,6 +726,7 @@ export class DiscordChannelAgent extends Agent<Env> {
         admissionReconciliation,
         componentContinuationReconciliation,
         completedDeliveryRecords,
+        retiredPublishedResponseParts,
         staleDebugResults,
         staleComponentPrompts,
         memoryReflectionRecords,
@@ -735,6 +736,7 @@ export class DiscordChannelAgent extends Agent<Env> {
           this.reconcileDiscordAdmissionsSafely("housekeeping"),
           this.reconcileComponentPromptContinuationsSafely("housekeeping"),
           this.discordDeliveries.pruneCompletedDeliveryRecords(),
+          this.discordDeliveries.pruneRetiredPublishedResponseParts(),
           this.discordDeliveries.pruneStaleDebugResults(),
           this.componentPrompts.pruneStalePrompts(),
           this.memoryReflections.pruneTerminalRecords(TERMINAL_SUBMISSION_RETENTION_MS),
@@ -753,6 +755,7 @@ export class DiscordChannelAgent extends Agent<Env> {
         hasDiscordAdmissionReconciliationChanges(admissionReconciliation) ||
         hasDiscordComponentContinuationReconciliationChanges(componentContinuationReconciliation) ||
         completedDeliveryRecords > 0 ||
+        retiredPublishedResponseParts > 0 ||
         staleDebugResults > 0 ||
         staleComponentPrompts > 0 ||
         memoryReflectionRecords > 0 ||
@@ -763,6 +766,7 @@ export class DiscordChannelAgent extends Agent<Env> {
           ...admissionReconciliation,
           ...componentContinuationReconciliation,
           completedDeliveryRecords,
+          retiredPublishedResponseParts,
           staleDebugResults,
           staleComponentPrompts,
           memoryReflectionRecords,
@@ -867,7 +871,7 @@ export class DiscordChannelAgent extends Agent<Env> {
     if (!isTerminalDelivery(record)) {
       const result = yield* Effect.result(runner.deliverChatResponse(record, snapshot.answer));
       if (Result.isFailure(result)) {
-        yield* runner.failDelivery(record, getErrorMessage(result.failure));
+        yield* runner.failDelivery(record, result.failure);
         return;
       }
     }

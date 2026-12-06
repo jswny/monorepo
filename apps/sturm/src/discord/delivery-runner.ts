@@ -1,4 +1,4 @@
-import { Clock, Data, Effect } from "effect";
+import { Clock, Data, Effect, Schedule } from "effect";
 import type { ArtifactFiles, StoredResponseArtifact } from "../artifacts";
 import type { DiscordAnswer } from "./delivery-fiber";
 import {
@@ -50,6 +50,10 @@ type DiscordDeliveryFailureOptions = {
 };
 
 class DiscordDeliveryFailure extends Data.TaggedError("DiscordDeliveryFailure")<{
+  message: string;
+}> {}
+
+class DiscordResponseReceiptError extends Data.TaggedError("DiscordResponseReceiptError")<{
   message: string;
 }> {}
 
@@ -157,7 +161,7 @@ export class DiscordDeliveryRunner {
       yield* this.deliverResponse(record, response);
       yield* this.options.deliveries.completeDelivery(record, "delivered");
     }).pipe(
-      Effect.catch((error) => this.failDelivery(record, getErrorMessage(error))),
+      Effect.catch((error) => this.failDelivery(record, error)),
       Effect.ensuring(this.options.afterReset?.(record) ?? Effect.void),
     );
   });
@@ -165,10 +169,11 @@ export class DiscordDeliveryRunner {
   failDelivery = Effect.fn("failDiscordDelivery")(function* (
     this: DiscordDeliveryRunner,
     record: DiscordDeliveryRecord,
-    error: string,
+    error: string | Error,
     options: DiscordDeliveryFailureOptions = {},
   ) {
-    logError("Discord delivery failed", error, {
+    const message = getErrorMessage(error);
+    logError("Discord delivery failed", message, {
       sequence: record.sequence,
       ...getDeliveryLogContext(record),
       deliveryType: record.type,
@@ -179,13 +184,13 @@ export class DiscordDeliveryRunner {
     yield* Effect.gen({ self: this }, function* () {
       yield* this.options.closeProgress(correlationId);
       const latest = yield* this.options.deliveries.getDelivery(correlationId);
-      if (!latest?.responseProgress?.nextPart) {
-        yield* this.deliverFailure(record, error, options);
+      if (!latest?.responseProgress?.nextPart && !(error instanceof DiscordResponseReceiptError)) {
+        yield* this.deliverFailure(record, message, options);
       }
     }).pipe(
       Effect.ensuring(
         Effect.gen({ self: this }, function* () {
-          yield* this.options.deliveries.completeDelivery(record, "failed", error);
+          yield* this.options.deliveries.completeDelivery(record, "failed", message);
           yield* this.options.afterFailedDelivery?.(record) ?? Effect.void;
         }).pipe(Effect.orDie),
       ),
@@ -254,17 +259,39 @@ export class DiscordDeliveryRunner {
     const correlationId = getDeliveryCorrelationId(record);
     const options = {
       idempotencyKey: correlationId,
-      sendPart: (index: number, kind: "edit" | "create", send: Effect.Effect<void, Error>) =>
+      sendPart: (
+        index: number,
+        kind: "edit" | "create",
+        send: Effect.Effect<string | undefined, Error>,
+      ) =>
         Effect.gen({ self: this }, function* () {
           if (isDiscordInteractionExpired(record)) {
             return yield* new DiscordDeliveryFailure({
               message: "Discord interaction expired before response delivery.",
             });
           }
-          if (yield* this.options.deliveries.beginResponsePart(correlationId, index, kind)) {
-            yield* send;
-            yield* this.options.deliveries.completeResponsePart(correlationId, index);
+          if (!(yield* this.options.deliveries.beginResponsePart(correlationId, index, kind))) {
+            return;
           }
+          const messageId = yield* send;
+          if (record.type === "chat" && !messageId) {
+            logWarn("Discord accepted a response part without a usable message ID", {
+              ...getDeliveryLogContext(record),
+              partIndex: index,
+            });
+          }
+          // Retry the local receipt with the same ID while this fiber still has it.
+          yield* Effect.suspend(() =>
+            this.options.deliveries.completeResponsePart(record, index, messageId),
+          ).pipe(
+            Effect.retry({ times: 2, schedule: Schedule.spaced(50) }),
+            Effect.mapError(
+              (error) =>
+                new DiscordResponseReceiptError({
+                  message: `Discord accepted the response part but its receipt could not be saved: ${getErrorMessage(error)}`,
+                }),
+            ),
+          );
         }),
     };
 

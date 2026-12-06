@@ -1,7 +1,8 @@
 import { platform } from "../platform";
 import { fetchResponse } from "../provider-http";
-import { Data, Effect, Result } from "effect";
+import { Clock, Data, Effect, Result, Schema } from "effect";
 import { getDiscordErrorCode } from "./rest-rate-limits";
+import { isDiscordSnowflake } from "./rest-routes";
 import { MessageFlags } from "discord-api-types/v10";
 import type {
   APIEmbed,
@@ -159,6 +160,7 @@ const editOriginalInteractionResponsePayload = Effect.fn("editOriginalInteractio
       embeds?: Array<APIEmbed>;
       maxAttempts?: number;
       requestTimeoutMs?: number;
+      captureMessageId?: boolean;
     },
   ) {
     const maxAttempts = options.maxAttempts ?? DISCORD_WEBHOOK_MAX_ATTEMPTS;
@@ -168,18 +170,26 @@ const editOriginalInteractionResponsePayload = Effect.fn("editOriginalInteractio
       const result = yield* Effect.result(
         Effect.scoped(
           Effect.gen(function* () {
+            const deadline = (yield* Clock.currentTimeMillis) + requestTimeoutMs;
             const response = yield* fetchResponse(
               `${DISCORD_API_BASE}/webhooks/${target.applicationId}/${target.token}/messages/@original`,
               { method: "PATCH", headers: body.headers, body: body.body },
-            );
-            if (response.ok) {
-              return;
-            }
-
-            const responseBody = yield* readResponseTextWithLimit(
+            ).pipe(Effect.timeout(requestTimeoutMs));
+            const remainingMs = Math.max(1, deadline - (yield* Clock.currentTimeMillis));
+            const readBody = readResponseTextWithLimit(
               response,
               DISCORD_WEBHOOK_RESPONSE_MAX_BYTES,
-            );
+            ).pipe(Effect.timeout(remainingMs));
+            if (response.ok) {
+              if (!options.captureMessageId) {
+                return undefined;
+              }
+              // A successful edit is already accepted even if its body cannot be read.
+              const body = yield* readBody.pipe(Effect.orElseSucceed(() => ""));
+              return readDiscordResponseMessageId(body);
+            }
+
+            const responseBody = yield* readBody;
             return yield* Effect.fail(
               new DiscordApiError(
                 `Discord original response edit failed: ${response.status} ${responseBody}`,
@@ -191,10 +201,10 @@ const editOriginalInteractionResponsePayload = Effect.fn("editOriginalInteractio
               ),
             );
           }),
-        ).pipe(Effect.timeout(requestTimeoutMs)),
+        ),
       );
       if (Result.isSuccess(result)) {
-        return;
+        return result.success;
       }
       const error = result.failure;
       if (
@@ -221,7 +231,7 @@ type DiscordResponseDeliveryOptions = {
   sendPart(
     index: number,
     kind: "edit" | "create",
-    send: Effect.Effect<void, Error>,
+    send: Effect.Effect<string | undefined, Error>,
   ): Effect.Effect<void, Error>;
 };
 
@@ -239,23 +249,21 @@ export const deliverInteractionResponse = Effect.fn("deliverInteractionResponse"
   flags: MessageFlags | undefined,
   options: DiscordResponseDeliveryOptions,
 ) {
-  if (components.length > 0) {
-    yield* options.sendPart(
-      0,
-      "edit",
-      editOriginalInteractionResponse(target, content, attachments, components, flags),
-    );
-
-    return 1;
-  }
-
-  const chunks = splitDiscordContent(content);
+  const hasComponents = components.length > 0;
+  const chunks = hasComponents ? [content] : splitDiscordContent(content);
   const [firstChunk = "", ...followupChunks] = chunks;
 
   yield* options.sendPart(
     0,
     "edit",
-    editOriginalInteractionResponse(target, firstChunk, attachments),
+    editOriginalInteractionResponsePayload(
+      target,
+      firstChunk,
+      attachments,
+      components,
+      hasComponents ? flags : undefined,
+      { clearLegacyContent: hasComponents, captureMessageId: true },
+    ),
   );
 
   if (followupChunks.length > 0) {
@@ -272,7 +280,7 @@ export const deliverInteractionResponse = Effect.fn("deliverInteractionResponse"
         part,
         "create",
         Effect.gen(function* () {
-          yield* createChannelMessage(
+          return yield* createChannelMessage(
             env,
             channelId,
             followupChunks[index],
@@ -304,7 +312,7 @@ export const deliverChannelMessage = Effect.fn("deliverChannelMessage")(function
       index,
       "create",
       Effect.gen(function* () {
-        yield* createChannelMessage(
+        return yield* createChannelMessage(
           env,
           channelId,
           chunk,
@@ -335,13 +343,24 @@ const createChannelMessage = Effect.fn("createChannelMessage")(function* (
     method: "POST",
     path: `/channels/${channelId}/messages`,
     retryAmbiguous: nonce !== undefined,
+    successBodyOptional: true,
     ...request,
   });
 
   if (!result.ok) {
     return yield* Effect.fail(createDiscordApiError(result));
   }
+  return readDiscordResponseMessageId(result.body);
 });
+
+const decodeDiscordResponseMessage = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.String })),
+);
+
+function readDiscordResponseMessageId(body: string) {
+  const message = Result.getOrUndefined(decodeDiscordResponseMessage(body));
+  return message && isDiscordSnowflake(message.id) ? message.id : undefined;
+}
 
 function getDiscordWebhookBackoffMs(attempt: number) {
   return Math.min(250 * 2 ** (attempt - 1), 1000);

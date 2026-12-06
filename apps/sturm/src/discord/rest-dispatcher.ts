@@ -48,6 +48,7 @@ export type DiscordRestRequest = {
   maxWaitMs?: number;
   cache?: DiscordRestCacheMode;
   retryAmbiguous?: boolean;
+  successBodyOptional?: boolean;
 };
 
 export type DiscordRestFormField = {
@@ -748,7 +749,6 @@ const sendDiscordRestRequest = Effect.fn("sendDiscordRestRequest")(function* (
   token: string,
   deadline: number,
 ) {
-  const remainingMs = Math.max(1, deadline - (yield* Clock.currentTimeMillis));
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const init = yield* Effect.try({
@@ -763,11 +763,20 @@ const sendDiscordRestRequest = Effect.fn("sendDiscordRestRequest")(function* (
         },
         catch: String,
       });
-      const response = yield* fetchResponse(`${DISCORD_API_BASE}${input.path}`, init);
-      const body = yield* readResponseTextWithLimit(response, DISCORD_REST_RESPONSE_MAX_BYTES);
+      const requestBudgetMs = Math.max(1, deadline - (yield* Clock.currentTimeMillis));
+      const response = yield* fetchResponse(`${DISCORD_API_BASE}${input.path}`, init).pipe(
+        Effect.timeout(requestBudgetMs),
+      );
+      const bodyBudgetMs = Math.max(1, deadline - (yield* Clock.currentTimeMillis));
+      const readBody = readResponseTextWithLimit(response, DISCORD_REST_RESPONSE_MAX_BYTES).pipe(
+        Effect.timeout(bodyBudgetMs),
+      );
+      const body = yield* response.ok && input.successBodyOptional
+        ? readBody.pipe(Effect.orElseSucceed(() => ""))
+        : readBody;
       return { response, body };
     }),
-  ).pipe(Effect.timeout(remainingMs));
+  );
 });
 
 function minTimestamp(current: number | undefined, next: number) {

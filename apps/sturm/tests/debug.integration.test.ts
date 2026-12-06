@@ -54,6 +54,10 @@ class AdmissionFixtureError extends Data.TaggedError("AdmissionFixtureError")<{
   message: string;
 }> {}
 
+class ReceiptFixtureError extends Data.TaggedError("ReceiptFixtureError")<{
+  message: string;
+}> {}
+
 const unexpectedWrite = () => Promise.reject(new Error("The write must not run again"));
 
 const surface = {
@@ -369,16 +373,19 @@ describe("debug integration", () => {
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${correlationId}`);
     await runInDurableObject(agent, async (_, state) => {
       const deliveries = new DiscordDeliveryStore(state.storage);
-      await Effect.runPromise(
+      const { record } = await Effect.runPromise(
         deliveries.create({
           request: { correlationId, text: "Split this reply" },
           responseTarget: { type: "channel_message", channelId: "test-channel" },
         }),
       );
+      if (!record) {
+        throw new Error("Expected a pending Discord delivery.");
+      }
       expect(
         await Effect.runPromise(deliveries.beginResponsePart(correlationId, 0, "create")),
       ).toBe(true);
-      await Effect.runPromise(deliveries.completeResponsePart(correlationId, 0));
+      await Effect.runPromise(deliveries.completeResponsePart(record, 0));
       expect(
         await Effect.runPromise(deliveries.beginResponsePart(correlationId, 0, "create")),
       ).toBe(false);
@@ -399,7 +406,10 @@ describe("debug integration", () => {
     });
   });
 
-  it("stops multipart interaction delivery at the deadline and preserves the sent part", async () => {
+  it.each([
+    { scenario: "one local receipt failure before the multipart deadline", exhausted: false },
+    { scenario: "exhausted local receipt retries", exhausted: true },
+  ])("preserves an accepted interaction edit with $scenario", async ({ exhausted }) => {
     const id = crypto.randomUUID();
     const agent = env.ChatAgent.getByName(`discord:guild:test-guild:channel:${id}`);
     await runInDurableObject(agent, async (instance, state) => {
@@ -414,15 +424,27 @@ describe("debug integration", () => {
         throw new Error("Expected a pending Discord delivery.");
       }
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.createdAt) + 5000);
+      const messageId = "120000000000000090";
       const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
         const request = new Request(input, init);
         expect(request.method).toBe("PATCH");
         expect(new URL(request.url).pathname).toBe(
           "/api/v10/webhooks/test-app/split-token/messages/@original",
         );
-        clock.mockReturnValue(Date.parse(record.createdAt) + 15 * 60_000);
-        return new Response(null, { status: 204 });
+        if (!exhausted) {
+          clock.mockReturnValue(Date.parse(record.createdAt) + 15 * 60_000);
+        }
+        return Response.json({ id: messageId });
       });
+      const receipt = vi.spyOn(instance["discordDeliveries"], "completeResponsePart");
+      const failure = Effect.fail(
+        new ReceiptFixtureError({ message: "Injected local receipt failure" }),
+      );
+      if (exhausted) {
+        receipt.mockReturnValue(failure);
+      } else {
+        receipt.mockReturnValueOnce(failure);
+      }
       try {
         const snapshot = createDiscordDeliveryFiberSnapshot(record, {
           text: "A line of reply content.\n".repeat(150),
@@ -430,15 +452,87 @@ describe("debug integration", () => {
         });
         await Effect.runPromise(instance["runDiscordResponseDelivery"](snapshot));
         expect(send).toHaveBeenCalledOnce();
+        expect(receipt).toHaveBeenCalledTimes(exhausted ? 3 : 2);
         expect(await Effect.runPromise(deliveries.getDelivery(id))).toMatchObject({
           status: "failed",
-          error: "Discord interaction expired before response delivery.",
-          responseProgress: { nextPart: 1 },
+          ...(exhausted
+            ? { error: expect.stringContaining("receipt could not be saved") }
+            : {
+                error: "Discord interaction expired before response delivery.",
+                responseProgress: { nextPart: 1 },
+              }),
         });
+        expect(await Effect.runPromise(deliveries.getPublishedResponsePart(messageId))).toEqual(
+          exhausted ? undefined : { correlationId: id, partIndex: 0 },
+        );
       } finally {
+        receipt.mockRestore();
         send.mockRestore();
         clock.mockRestore();
       }
+    });
+  });
+
+  it("keeps published response IDs through receipt expiry and fences late writes at reset", async () => {
+    const agent = env.ChatAgent.getByName(
+      `discord:guild:test-guild:channel:${crypto.randomUUID()}`,
+    );
+    await runInDurableObject(agent, async (_, state) => {
+      const deliveries = new DiscordDeliveryStore(state.storage);
+      async function admit(correlationId: string) {
+        const { record } = await Effect.runPromise(
+          deliveries.create({
+            request: { correlationId, text: "Reply" },
+            responseTarget: { type: "channel_message", channelId: "test-channel" },
+          }),
+        );
+        if (!record) {
+          throw new Error("Expected a pending Discord delivery.");
+        }
+        expect(
+          await Effect.runPromise(deliveries.beginResponsePart(correlationId, 0, "create")),
+        ).toBe(true);
+        return record;
+      }
+
+      const before = await admit("before-reset");
+      const beforeId = "120000000000000091";
+      await Effect.runPromise(deliveries.completeResponsePart(before, 0, beforeId));
+      await Effect.runPromise(deliveries.completeDelivery(before, "delivered"));
+      expect(await Effect.runPromise(deliveries.pruneCompletedDeliveryRecords(-1000))).toBe(1);
+      expect(await Effect.runPromise(deliveries.getDelivery(before.correlationId))).toBeUndefined();
+      expect(await Effect.runPromise(deliveries.getPublishedResponsePart(beforeId))).toEqual({
+        correlationId: before.correlationId,
+        partIndex: 0,
+      });
+
+      const inFlight = await admit("in-flight-at-reset");
+      const lateId = "120000000000000092";
+      const { record: reset } = await Effect.runPromise(
+        deliveries.create({
+          correlationId: "reset",
+          responseTarget: { type: "debug", id: "reset" },
+        }),
+      );
+      if (!reset) {
+        throw new Error("Expected a pending Discord reset.");
+      }
+      expect(
+        await Effect.runPromise(deliveries.getPublishedResponsePart(beforeId)),
+      ).toBeUndefined();
+      await Effect.runPromise(deliveries.completeResponsePart(inFlight, 0, lateId));
+      expect(await Effect.runPromise(deliveries.getPublishedResponsePart(lateId))).toBeUndefined();
+      await Effect.runPromise(deliveries.completeDelivery(reset, "delivered"));
+
+      const after = await admit("after-reset");
+      const afterId = "120000000000000093";
+      await Effect.runPromise(deliveries.completeResponsePart(after, 0, afterId));
+      expect(await Effect.runPromise(deliveries.pruneRetiredPublishedResponseParts())).toBe(1);
+      expect(await Effect.runPromise(deliveries.pruneRetiredPublishedResponseParts())).toBe(0);
+      expect(await Effect.runPromise(deliveries.getPublishedResponsePart(afterId))).toEqual({
+        correlationId: after.correlationId,
+        partIndex: 0,
+      });
     });
   });
 

@@ -23,6 +23,12 @@ type DiscordDeliveryStatus = "pending" | "running" | "delivered" | "failed";
 type DiscordResponseProgress = { nextPart: number; startedAt?: number };
 const RESPONSE_NONCE_RETRY_WINDOW_MS = 60_000;
 
+type DiscordPublishedResponsePart = {
+  /** Stable operation ID submitted to Pi for the originating turn. */
+  correlationId: string;
+  partIndex: number;
+};
+
 export type DiscordDeliveryLifecycleState = "running" | "recovering";
 
 export type DiscordDeliveryLifecycle = {
@@ -108,6 +114,7 @@ export type DiscordDeliveryCreateResult = {
 const DISCORD_DELIVERY_META_KEY = "discord:delivery:meta";
 const DISCORD_DELIVERY_PREFIX = "discord:delivery:record:";
 const DISCORD_ACTIVE_DELIVERY_PREFIX = "discord:delivery:active:";
+const DISCORD_PUBLISHED_RESPONSE_PREFIX = "discord:delivery:published:";
 
 const DISCORD_ACTIVE_INDEX_MIGRATION_CURSOR_KEY = "discord:delivery:active-index:v1:cursor";
 
@@ -263,15 +270,74 @@ export class DiscordDeliveryStore {
 
   completeResponsePart = Effect.fn("completeResponsePart")(function* (
     this: DiscordDeliveryStore,
-    correlationId: string,
+    delivery: DiscordDeliveryRecord,
     index: number,
+    messageId?: string,
   ) {
-    yield* this.updateDelivery(correlationId, (record) => {
-      if (isTerminalDelivery(record) || (record.responseProgress?.nextPart ?? 0) !== index) {
-        return record;
-      }
-      return { ...record, responseProgress: { nextPart: index + 1 } };
-    });
+    yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen(function* () {
+        const key = getDiscordDeliveryKey(delivery.correlationId);
+        const record = yield* platform(() => txn.get<DiscordDeliveryRecord>(key));
+        if (
+          !record ||
+          record.sequence !== delivery.sequence ||
+          isTerminalDelivery(record) ||
+          (record.responseProgress?.nextPart ?? 0) !== index
+        ) {
+          return;
+        }
+
+        if (messageId && record.type === "chat" && record.responseTarget.type !== "debug") {
+          const { resetSequence = 0 } = yield* readDiscordResetState(txn);
+          if (record.sequence > resetSequence) {
+            const messageKey = `${publishedResponsePrefix(resetSequence)}${messageId}`;
+            yield* platform(() =>
+              txn.put<DiscordPublishedResponsePart>(messageKey, {
+                correlationId: record.correlationId,
+                partIndex: index,
+              }),
+            );
+          }
+        }
+        yield* platform(() =>
+          txn.put(key, { ...record, responseProgress: { nextPart: index + 1 } }),
+        );
+      }),
+    );
+  });
+
+  getPublishedResponsePart = Effect.fn("getPublishedResponsePart")(function* (
+    this: DiscordDeliveryStore,
+    messageId: string,
+  ) {
+    return yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen(function* () {
+        const { resetSequence = 0 } = yield* readDiscordResetState(txn);
+        const key = `${publishedResponsePrefix(resetSequence)}${messageId}`;
+        return yield* platform(() => txn.get<DiscordPublishedResponsePart>(key));
+      }),
+    );
+  });
+
+  pruneRetiredPublishedResponseParts = Effect.fn("pruneRetiredPublishedResponseParts")(function* (
+    this: DiscordDeliveryStore,
+  ) {
+    return yield* durableTransaction(this.storage, (txn) =>
+      Effect.gen(function* () {
+        const { resetSequence } = yield* readDiscordResetState(txn);
+        if (resetSequence === undefined) {
+          return 0;
+        }
+        const retired = yield* platform(() =>
+          txn.list<DiscordPublishedResponsePart>({
+            prefix: DISCORD_PUBLISHED_RESPONSE_PREFIX,
+            end: publishedResponsePrefix(resetSequence),
+            limit: DELIVERY_RECORD_PRUNE_BATCH_SIZE,
+          }),
+        );
+        return retired.size ? yield* platform(() => txn.delete([...retired.keys()])) : 0;
+      }),
+    );
   });
 
   listActiveDeliveryRecords = Effect.fn("listActiveDeliveryRecords")(function* (
@@ -718,6 +784,11 @@ export function getDeliveryCorrelationId(record: DiscordDeliveryRecord) {
 
 export function getDiscordDeliveryKey(correlationId: string) {
   return `${DISCORD_DELIVERY_PREFIX}${correlationId}`;
+}
+
+function publishedResponsePrefix(resetSequence: number) {
+  // Fixed width keeps retired generations before the current one in KV range scans.
+  return `${DISCORD_PUBLISHED_RESPONSE_PREFIX}${String(resetSequence).padStart(16, "0")}:`;
 }
 
 function getDiscordActiveDeliveryKey(correlationId: string) {

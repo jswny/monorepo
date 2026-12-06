@@ -21,10 +21,15 @@ import type {
   APIChatInputApplicationCommandInteraction,
   APIMessageComponentInteraction,
 } from "discord-api-types/v10";
-import { Effect, Schema } from "effect";
+import { Effect, Exit, Schema } from "effect";
 import { http, HttpResponse } from "msw";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vite-plus/test";
 import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
+import { DiscordDeliveryStore } from "../src/discord/delivery";
+import {
+  createDiscordDeliveryFiberSnapshot,
+  getDiscordDeliveryFiberName,
+} from "../src/discord/delivery-fiber";
 import { getGuildMemoryObserver } from "../src/guild-memory-observer";
 import { getGuildMemoryObject } from "../src/memory";
 import { createSturmPiAI } from "../src/model";
@@ -400,6 +405,129 @@ it("acknowledges a signed /c interaction and delivers one Pi reply to Discord", 
     },
   ]);
   expect(discord.messages).toEqual([]);
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("records multipart response IDs around a successful write with an unreadable body", async () => {
+  const channelId = "120000000000000381";
+  const correlationId = "120000000000000382";
+  const lastMessageId = "120000000000000383";
+  const unreadableMessageId = "120000000000000384";
+  const discord = discordChannel(channelId);
+  const agent = env.ChatAgent.getByName(
+    getDiscordGuildChannelConversationName({ guildId, channelId }),
+  );
+  const sends = vi.fn(() => HttpResponse.json({ id: lastMessageId, channel_id: channelId }));
+  sends.mockImplementationOnce(() =>
+    HttpResponse.json({ id: unreadableMessageId }, { headers: { "content-length": "3000000" } }),
+  );
+  network.use(http.post(`https://discord.com/api/v10/channels/${channelId}/messages`, sends));
+  await scriptModel([{ type: "text", text: "A line of reply content.\n".repeat(200) }]);
+
+  await discord.chat(correlationId, "Write a reply in three parts.");
+  expect(discord.edits).toHaveLength(1);
+  expect(sends).toHaveBeenCalledTimes(2);
+  expect(discord.unexpectedRequests).toEqual([]);
+  await runInDurableObject(agent, async (_, state) => {
+    const deliveries = new DiscordDeliveryStore(state.storage);
+    expect(await Effect.runPromise(deliveries.getDelivery(correlationId))).toMatchObject({
+      status: "delivered",
+      responseProgress: { nextPart: 3 },
+    });
+    expect(await Effect.runPromise(deliveries.getPublishedResponsePart(promptMessageId))).toEqual({
+      correlationId,
+      partIndex: 0,
+    });
+    expect(
+      await Effect.runPromise(deliveries.getPublishedResponsePart(unreadableMessageId)),
+    ).toBeUndefined();
+    expect(await Effect.runPromise(deliveries.getPublishedResponsePart(lastMessageId))).toEqual({
+      correlationId,
+      partIndex: 2,
+    });
+  });
+});
+
+it("recovers an accepted channel post with its original nonce after interruption before the receipt", async () => {
+  const channelId = "120000000000000385";
+  const correlationId = "scheduled:test:discord-receipt";
+  const messageId = "120000000000000386";
+  const discord = discordChannel(channelId);
+  const agent = env.ChatAgent.getByName(
+    getDiscordGuildChannelConversationName({ guildId, channelId }),
+  );
+  const nonceSchema = Schema.Struct({ nonce: Schema.String, enforce_nonce: Schema.Literal(true) });
+  const visiblePosts = new Map<string, string>();
+  const attempts: Array<string> = [];
+  network.use(
+    http.post(`https://discord.com/api/v10/channels/${channelId}/messages`, async ({ request }) => {
+      const { nonce } = Schema.decodeUnknownSync(nonceSchema)(await request.json());
+      attempts.push(nonce);
+      if (!visiblePosts.has(nonce)) {
+        visiblePosts.set(nonce, visiblePosts.size === 0 ? messageId : "120000000000000387");
+      }
+      return HttpResponse.json({ id: visiblePosts.get(nonce), channel_id: channelId });
+    }),
+  );
+
+  await runInDurableObject(agent, async (instance, state) => {
+    const deliveries = new DiscordDeliveryStore(state.storage);
+    const { record } = await Effect.runPromise(
+      deliveries.create({
+        request: { correlationId, channelId, text: "Run a scheduled turn." },
+        responseTarget: { type: "channel_message", channelId },
+      }),
+    );
+    if (record?.type !== "chat") {
+      throw new Error("Expected a pending Discord chat delivery.");
+    }
+    const snapshot = createDiscordDeliveryFiberSnapshot(record, {
+      text: "Recovered channel reply.",
+      reachedWorkLimit: false,
+    });
+    const receipt = vi
+      .spyOn(instance["discordDeliveries"], "completeResponsePart")
+      .mockReturnValueOnce(Effect.interrupt);
+    try {
+      const initial = await Effect.runPromiseExit(instance["runDiscordResponseDelivery"](snapshot));
+      expect(Exit.isFailure(initial)).toBe(true);
+      expect(receipt).toHaveBeenCalledExactlyOnceWith(record, 0, messageId);
+      expect(attempts).toHaveLength(1);
+      expect(
+        await Effect.runPromise(deliveries.getPublishedResponsePart(messageId)),
+      ).toBeUndefined();
+    } finally {
+      receipt.mockRestore();
+    }
+
+    const name = getDiscordDeliveryFiberName(correlationId);
+    const recovered = await instance.onFiberRecovered({
+      id: "interrupted-attempt",
+      name,
+      recoveryReason: "interrupted",
+      snapshot,
+      createdAt: Date.now(),
+    });
+    if (recovered?.status !== "completed" || typeof recovered.metadata?.successorKey !== "string") {
+      throw new Error("Expected a recovered Discord delivery fiber.");
+    }
+    await Effect.runPromise(
+      instance["startDiscordResponseDelivery"](record, snapshot, {
+        idempotencyKey: recovered.metadata.successorKey,
+      }),
+    );
+
+    expect(attempts).toEqual([expect.any(String), attempts[0]]);
+    expect([...visiblePosts.values()]).toEqual([messageId]);
+    expect(await Effect.runPromise(deliveries.getPublishedResponsePart(messageId))).toEqual({
+      correlationId,
+      partIndex: 0,
+    });
+    expect(await Effect.runPromise(deliveries.getDelivery(correlationId))).toMatchObject({
+      status: "delivered",
+      responseProgress: { nextPart: 1 },
+    });
+  });
   expect(discord.unexpectedRequests).toEqual([]);
 });
 
