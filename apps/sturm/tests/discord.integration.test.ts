@@ -2,7 +2,7 @@ import { exports } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
 import { setupNetwork } from "@msw/cloudflare";
 import { contentText, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
-import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
 import {
@@ -144,11 +144,13 @@ async function scriptModelAndReflection(
   const receivedPrompts: Array<UserMessage["content"] | undefined> = [];
   const systemPrompts: Array<string> = [];
   const runtimeContexts: Array<string> = [];
+  const modelRequests: Array<ReadonlyArray<Message>> = [];
   const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>("../src/model");
   vi.mocked(createSturmPiAI).mockImplementation((bindings) => {
     const ai = actual.createSturmPiAI(bindings);
     vi.spyOn(ai.provider, "streamSimple").mockImplementation((model, { messages }) => {
       const content = responses[receivedPrompts.length];
+      modelRequests.push([...messages]);
       receivedPrompts.push(messages.findLast((message) => message.role === "user")?.content);
       systemPrompts.push(getCurrentSystemPrompt(messages));
       runtimeContexts.push(
@@ -179,7 +181,7 @@ async function scriptModelAndReflection(
     });
     return ai;
   });
-  return { receivedPrompts, systemPrompts, runtimeContexts };
+  return { receivedPrompts, systemPrompts, runtimeContexts, modelRequests };
 }
 
 async function scriptConfirmation(...afterPrompt: Array<AssistantMessage["content"]>) {
@@ -446,6 +448,189 @@ it("records multipart response IDs around a successful write with an unreadable 
       partIndex: 2,
     });
   });
+});
+
+it("shows a bounded Discord channel view while preserving Pi’s native reply and tools", async () => {
+  const channelId = "120000000000000391";
+  const firstTurnId = "120000000000000392";
+  const secondTurnId = "120000000000000393";
+  const thirdTurnId = "120000000000000394";
+  const interveningId = "120000000000000395";
+  const oldReplyId = "120000000000000396";
+  const unavailableTurnId = "120000000000000399";
+  const overflowId = "120000000000000007";
+  const discord = discordChannel(channelId);
+  const bot = { id: applicationId, username: "sturm", bot: true };
+  const firstPart = `First published part.\n${"A".repeat(1900)}`;
+  const secondPart = `Second published part.\n${"B".repeat(160)}`;
+  const answer = `${firstPart}\n\n${secondPart}`;
+  const nativeReply = [
+    {
+      type: "thinking",
+      thinking: "",
+      thinkingSignature: JSON.stringify({
+        type: "reasoning",
+        id: "rs_sturm_test",
+        summary: [],
+        encrypted_content: "signed-test-reasoning",
+      }),
+    },
+    { type: "text", text: answer },
+  ] satisfies AssistantMessage["content"];
+  const toolCallId = "workspace-list";
+  const { modelRequests, runtimeContexts } = await scriptModel(
+    [{ type: "toolCall", id: toolCallId, name: "ls", arguments: { path: "/workspace" } }],
+    nativeReply,
+    [{ type: "text", text: "I saw both parts." }],
+    [{ type: "text", text: "I can still see the earlier answer." }],
+    [{ type: "text", text: "I can use the conversation history." }],
+  );
+
+  await discord.chat(firstTurnId, "List my workspace, then write the report.");
+  const postedText = Schema.Struct({ content: Schema.String });
+  expect(Schema.decodeUnknownSync(postedText)(discord.edits[0]?.body).content).toBe(firstPart);
+  expect(Schema.decodeUnknownSync(postedText)(discord.messages[0]?.body).content).toBe(secondPart);
+  const base = { type: MessageType.Default, channel_id: channelId, attachments: [], embeds: [] };
+  const first = {
+    ...base,
+    id: promptMessageId,
+    author: bot,
+    content: firstPart,
+    timestamp: "2026-12-06T18:00:00.000Z",
+    edited_timestamp: "2026-12-06T18:00:02.000Z",
+    interaction_metadata: { id: firstTurnId },
+  };
+  const intervening = {
+    ...base,
+    id: interveningId,
+    author: { id: requesterId, username: "test-user" },
+    content: "A channel message sent while Sturm was working.",
+    timestamp: "2026-12-06T18:00:01.000Z",
+  };
+  const overflow = {
+    ...base,
+    id: overflowId,
+    author: bot,
+    content: secondPart,
+    timestamp: "2026-12-06T18:00:03.000Z",
+  };
+  const oldReply = {
+    ...base,
+    id: oldReplyId,
+    author: bot,
+    content: "A visible Sturm post without a delivery ID link.",
+    timestamp: "2026-12-06T17:59:00.000Z",
+  };
+  const placeholder = {
+    ...first,
+    id: "120000000000000397",
+    content: "Current interaction progress",
+    timestamp: "2026-12-06T18:00:04.000Z",
+    interaction_metadata: { id: secondTurnId },
+  };
+  const earlierMessages = Array.from({ length: 12 }, (_, index) => ({
+    ...intervening,
+    id: `120000000000000${410 - index}`,
+    content: `Earlier message ${index}. ${"X".repeat(680)}`,
+    timestamp: new Date(Date.parse(oldReply.timestamp) - (index + 1) * 1000).toISOString(),
+  }));
+  let recentMessages = [placeholder, overflow, intervening, first, oldReply, ...earlierMessages];
+  let historyUnavailable = false;
+  const replyIds = new Map([
+    [`test-interaction-${secondTurnId}`, placeholder.id],
+    [`test-interaction-${thirdTurnId}`, "120000000000000398"],
+    [`test-interaction-${unavailableTurnId}`, "120000000000000422"],
+  ]);
+  network.use(
+    http.get(`https://discord.com/api/v10/channels/${channelId}/messages`, () =>
+      historyUnavailable
+        ? HttpResponse.json({ code: 50_001, message: "Missing Access" }, { status: 403 })
+        : HttpResponse.json(recentMessages),
+    ),
+    ...[intervening.author, bot].map((user) =>
+      http.get(`https://discord.com/api/v10/guilds/${guildId}/members/${user.id}`, () =>
+        HttpResponse.json({ user, roles: [] }),
+      ),
+    ),
+    http.patch(
+      `https://discord.com/api/v10/webhooks/${applicationId}/:token/messages/@original`,
+      async ({ params, request }) => {
+        const token = String(params.token);
+        const id = replyIds.get(token);
+        if (!id) {
+          throw new Error("Unexpected Discord interaction response edit");
+        }
+        discord.edits.push({
+          token,
+          contentType: request.headers.get("content-type"),
+          body: await request.json(),
+        });
+        return HttpResponse.json({ id, channel_id: channelId });
+      },
+    ),
+  );
+
+  await discord.chat(secondTurnId, "What did you post around my message?");
+  const snapshot = runtimeContexts[2];
+  expect(snapshot).toContain(oldReply.content);
+  expect(snapshot).toContain("Earlier messages may be outside this window.");
+  expect(snapshot).not.toContain("Earlier message 11.");
+  expect(snapshot).toContain("First published part.");
+  expect(snapshot).toContain("[message content truncated]");
+  expect(snapshot).toContain(secondPart.replace("\n", "\n  "));
+  expect(snapshot).toContain(`message_id: ${promptMessageId}`);
+  expect(snapshot).toContain(`message_id: ${overflowId}`);
+  expect(snapshot).toContain("edited_at_utc: 2026-12-06T18:00:02.000Z");
+  expect(snapshot.indexOf("First published part.")).toBeLessThan(
+    snapshot.indexOf(intervening.content),
+  );
+  expect(snapshot.indexOf(intervening.content)).toBeLessThan(
+    snapshot.indexOf("Second published part."),
+  );
+  expect(snapshot).not.toContain(placeholder.content);
+  const request = modelRequests[2];
+  expect(request).toContainEqual(
+    expect.objectContaining({ role: "assistant", content: nativeReply }),
+  );
+  const toolResultIndex = request.findIndex(
+    (message) => message.role === "toolResult" && message.toolCallId === toolCallId,
+  );
+  expect(toolResultIndex).toBeGreaterThan(0);
+  expect(request[toolResultIndex - 1]).toMatchObject({
+    role: "assistant",
+    content: [expect.objectContaining({ type: "toolCall", id: toolCallId })],
+  });
+
+  const editedContent = `A different version of the overflow reply. ${"C".repeat(160)}`;
+  recentMessages = [{ ...overflow, content: editedContent }, intervening];
+  await discord.chat(thirdTurnId, "What came before those messages?");
+  expect(runtimeContexts[3]).toContain(editedContent);
+  expect(runtimeContexts[3]).not.toContain(`message_id: ${promptMessageId}`);
+  expect(modelRequests[3]).toContainEqual(
+    expect.objectContaining({
+      role: "assistant",
+      content: nativeReply,
+    }),
+  );
+  historyUnavailable = true;
+  await discord.chat(unavailableTurnId, "Can you still answer from our conversation?");
+  expect(runtimeContexts[4]).toContain("Live Discord channel view unavailable for this turn.");
+  expect(modelRequests[4]).toContainEqual(
+    expect.objectContaining({ role: "assistant", content: nativeReply }),
+  );
+  const agent = env.ChatAgent.getByName(
+    getDiscordGuildChannelConversationName({ guildId, channelId }),
+  );
+  await runInDurableObject(agent, async (instance) => {
+    const history = await Effect.runPromise(instance["turns"].history());
+    expect(history.flatMap((entry) => entry.model ?? [])).toContainEqual(
+      expect.objectContaining({
+        role: "assistant",
+        content: nativeReply,
+      }),
+    );
+  });
+  expect(discord.unexpectedRequests).toEqual([]);
 });
 
 it("recovers an accepted channel post with its original nonce after interruption before the receipt", async () => {

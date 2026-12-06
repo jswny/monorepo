@@ -16,14 +16,15 @@ export function formatLiveDiscordChannelSnapshot(
     return { text: "" };
   }
 
-  const entries = snapshot.messages
+  const { messages, formatContext, reachedMessageLimit } = snapshot;
+  const entries = messages
     .map((message) => {
-      const entry = formatDiscordMessageForSnapshot(message, snapshot.formatContext);
+      const entry = formatDiscordMessageForSnapshot(message, formatContext);
 
       return entry
         ? {
             ...entry,
-            isSturm: isSturmMessage(message, snapshot.formatContext.app),
+            isSturm: isSturmMessage(message, formatContext.app),
           }
         : undefined;
     })
@@ -31,30 +32,30 @@ export function formatLiveDiscordChannelSnapshot(
     .reverse();
 
   if (entries.length === 0) {
-    return { text: "" };
+    return { text: "Live Discord channel view: no visible recent messages in this window." };
   }
 
   const header = [
-    "Live Discord channel transcript snapshot (fetched at turn time; may be incomplete):",
-    "all timestamps are ISO 8601 UTC",
-    "messages are ordered oldest to newest",
-    "Sturm assistant responses are marker-only entries; their content is represented in persisted assistant history",
-    "Sturm markers correspond chronologically to prior assistant responses in persisted assistant history",
-    "the current Discord user message appears after this snapshot as the final user message in the model input",
+    "Live Discord channel view (fetched at turn time):",
+    "Messages are in Discord channel order, oldest to newest. Timestamps are ISO 8601 UTC.",
   ].join("\n");
 
-  const transcriptHeader = "Recent messages:";
   let keptEntries = entries;
-
-  while (
-    [header, transcriptHeader, ...keptEntries.map((entry) => entry.text)].join("\n").length >
-      LIVE_CHANNEL_SNAPSHOT_MAX_CHARS &&
-    keptEntries.length > 1
-  ) {
+  let block = render();
+  while (block.length > LIVE_CHANNEL_SNAPSHOT_MAX_CHARS && keptEntries.length > 1) {
     keptEntries = keptEntries.slice(1);
+    block = render();
   }
 
-  const block = [header, transcriptHeader, ...keptEntries.map((entry) => entry.text)].join("\n");
+  function render() {
+    const earlierNotice =
+      reachedMessageLimit || keptEntries.length < entries.length
+        ? "Earlier messages may be outside this window."
+        : "";
+    return [header, earlierNotice, ...keptEntries.map((entry) => entry.text)]
+      .filter(Boolean)
+      .join("\n");
+  }
 
   return {
     text: limitText(block, LIVE_CHANNEL_SNAPSHOT_MAX_CHARS),
@@ -80,5 +81,6 @@ function limitText(text: string, maxLength: number) {
     return text;
   }
 
-  return `${text.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+  const notice = "\n[Discord channel view truncated]";
+  return `${text.slice(0, maxLength - notice.length).trimEnd()}${notice}`;
 }

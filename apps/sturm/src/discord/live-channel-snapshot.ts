@@ -15,6 +15,7 @@ type DiscordLiveChannelSnapshotEnv = DiscordApiEnv & {
 
 export type LiveDiscordChannelSnapshot = {
   messages: Array<APIMessage>;
+  reachedMessageLimit: boolean;
   formatContext: DiscordMessageFormatContext & {
     currentInteractionId?: string;
   };
@@ -46,6 +47,7 @@ export const createLiveDiscordChannelSnapshot = Effect.fn("createLiveDiscordChan
 
     return {
       messages,
+      reachedMessageLimit: messages.length >= LIVE_CHANNEL_MESSAGE_LIMIT,
       formatContext: {
         app: {
           ...request.app,

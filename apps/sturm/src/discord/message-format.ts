@@ -38,7 +38,6 @@ type DiscordMessageBody = Pick<
 
 type DiscordMessageFormatOptions = DiscordMessageFormatContext & {
   currentInteractionId?: string;
-  sturmMessageContent: "marker" | "full";
   maxBodyChars?: number;
   includeEmptyMessage: boolean;
 };
@@ -49,7 +48,6 @@ export function formatDiscordMessageForSnapshot(
 ): FormattedDiscordChannelMessage | undefined {
   return formatDiscordMessage(message, {
     ...context,
-    sturmMessageContent: "marker",
     maxBodyChars: SNAPSHOT_MESSAGE_MAX_CHARS,
     includeEmptyMessage: false,
   });
@@ -62,7 +60,6 @@ export function formatDiscordMessageForRetrieval(
   return (
     formatDiscordMessage(message, {
       ...context,
-      sturmMessageContent: "full",
       includeEmptyMessage: true,
     }) ?? {
       id: message.id,
@@ -105,18 +102,6 @@ function formatDiscordMessage(
     isSturm ? "Sturm" : undefined,
   );
   const reference = formatMessageReference(message);
-
-  if (isSturm && options.sturmMessageContent === "marker") {
-    return {
-      id: message.id,
-      text: formatMessageText(
-        message,
-        author,
-        "[assistant response omitted; see persisted assistant history]",
-        reference,
-      ),
-    };
-  }
 
   const fullBody = formatMessageBody(message);
 
@@ -367,5 +352,6 @@ function limitText(text: string, maxLength: number) {
     return text;
   }
 
-  return `${text.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+  const notice = " [message content truncated]";
+  return `${text.slice(0, maxLength - notice.length).trimEnd()}${notice}`;
 }

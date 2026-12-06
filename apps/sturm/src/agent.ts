@@ -1394,6 +1394,8 @@ export class DiscordChannelAgent extends Agent<Env> {
 
     if (formattedLiveChannelSnapshot.text) {
       sections.push(formattedLiveChannelSnapshot.text);
+    } else if (runtimeTurn.channelId) {
+      sections.push("Live Discord channel view unavailable for this turn.");
     }
 
     return {
