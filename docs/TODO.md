@@ -4,14 +4,14 @@
 
 ## Sturm Discord audit
 
-1. Prefer fresh Discord evidence when a message was edited or deleted. Preserve the original Pi transcript as history.
-2. Make channel brief freshness account for edits to messages it already saw, including when an edit leaves the newest message ID unchanged.
-3. Make prior Sturm replies available from Discord when their corresponding Pi history is unavailable after a reset or compaction.
-4. Resolve the current channel name and topic when a scheduled turn fires. Preserve the creator attribution captured at schedule acceptance.
-5. Record the exact source channel or thread ID on new guild-memory entries so admins can trace and remove individual records.
-6. Verify the live bot permissions and Message Content intent for Sturm's Discord history and message lookup paths.
+1. Make channel brief freshness account for edits to messages it already saw, including when an edit leaves the newest message ID unchanged.
+2. Make prior Sturm replies available from Discord when their corresponding Pi history is unavailable after a reset or compaction.
+3. Resolve the current channel name and topic when a scheduled turn fires. Preserve the creator attribution captured at schedule acceptance.
+4. Record the exact source channel or thread ID on new guild-memory entries so admins can trace and remove individual records.
+5. Verify the live bot permissions and Message Content intent for Sturm's Discord history and message lookup paths.
+6. Verify that Sturm uses its existing message lookup when a reply depends on the current state of an edited or missing Discord message.
 7. Expose supported embed content on demand.
 
-## Sturm prompt and transcript audit
+## Sturm prompt construction audit
 
-- Audit system prompts, tool descriptions, and model-facing transcript assembly against Pi Durable's documented patterns. Review how Discord context, memory, tool results, and artifacts enter the prompt, and what survives compaction and recovery in chat turns and background tasks.
+- Audit how Sturm assembles system prompts, tool definitions, and model-facing transcripts for chat turns and background tasks. Compare the implementation with Pi Durable's documented APIs and lifecycle, including where Sturm injects context and how Pi handles compaction and recovery. Check for duplicated context, unnecessary tokens, and avoidable changes to the cacheable prompt prefix.
