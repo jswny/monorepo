@@ -13,6 +13,8 @@ import {
   InteractionResponseType,
   InteractionType,
   MessageFlags,
+  MessageReferenceType,
+  MessageType,
   PermissionFlagsBits,
 } from "discord-api-types/v10";
 import type {
@@ -441,10 +443,13 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   const parentId = "120000000000000082";
   const messageId = "120000000000000083";
   const parentMessageId = "120000000000000084";
+  const repliedToMessageId = "120000000000000086";
   const discord = discordChannel(threadId, parentId);
   const api = "https://discord.com/api/v10";
   const message = {
     id: messageId,
+    type: MessageType.Reply,
+    message_reference: { message_id: repliedToMessageId, channel_id: threadId },
     channel_id: threadId,
     author: { id: requesterId, username: "test-user" },
     timestamp: "2026-11-30T18:00:00.000Z",
@@ -454,13 +459,54 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   };
   const editedAt = "2026-11-30T18:05:00.000Z";
   const editedContent = "The meetup starts at nine.";
+  const forwardedContent = "Bring the telescope.";
+  const forward = {
+    ...message,
+    id: "120000000000000087",
+    type: MessageType.Default,
+    content: "",
+    message_reference: {
+      type: MessageReferenceType.Forward,
+      message_id: repliedToMessageId,
+      channel_id: threadId,
+    },
+    message_snapshots: [
+      {
+        message: {
+          content: forwardedContent,
+          timestamp: "2026-11-30T17:00:00.000Z",
+          attachments: [],
+          embeds: [],
+        },
+      },
+    ],
+  };
+  const parentForward = {
+    ...forward,
+    id: "120000000000000088",
+    message_reference: {
+      ...forward.message_reference,
+      message_id: parentMessageId,
+      channel_id: parentId,
+    },
+  };
   const lookups: Array<string> = [];
   network.use(
-    http.get(`${api}/channels/${threadId}/messages`, () => HttpResponse.json([message])),
+    http.get(`${api}/channels/${threadId}/messages`, () =>
+      HttpResponse.json([parentForward, forward, message]),
+    ),
     http.get<{ id: string }>(`${api}/channels/${threadId}/messages/:id`, ({ params }) => {
       lookups.push(params.id);
+      if (params.id === parentForward.id) {
+        return HttpResponse.json(parentForward);
+      }
       return params.id === messageId
-        ? HttpResponse.json({ ...message, edited_timestamp: editedAt, content: editedContent })
+        ? HttpResponse.json({
+            ...message,
+            edited_timestamp: editedAt,
+            content: editedContent,
+            referenced_message: null,
+          })
         : HttpResponse.json({ code: 10_008, message: "Unknown Message" }, { status: 404 });
     }),
     http.get(`${api}/guilds/${guildId}/members/${requesterId}`, () =>
@@ -483,6 +529,12 @@ it("reads an exact message by ID from the current Discord thread", async () => {
       },
       {
         type: "toolCall",
+        id: "forward-in-thread",
+        name: "getDiscordMessage",
+        arguments: { messageId: parentForward.id },
+      },
+      {
+        type: "toolCall",
         id: "channel-override",
         name: "getDiscordMessage",
         arguments: { messageId: parentMessageId, channelId: parentId },
@@ -502,12 +554,22 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   await discord.chat("120000000000000085", "What's the current text of the meetup message?");
 
   expect(systemPrompts[0]).toContain(`message_id: ${messageId}`);
+  expect(systemPrompts[0]).toContain(`reply_to_message_id: ${repliedToMessageId}`);
+  expect(systemPrompts[0]).not.toContain("reply_target: deleted");
   expect(systemPrompts[0]).toContain(message.content);
-  expect(lookups).toEqual([messageId, parentMessageId]);
+  expect(systemPrompts[0]).toContain(`forwarded_from_message_id: ${repliedToMessageId}`);
+  expect(systemPrompts[0]).not.toContain(`forwarded_from_message_id: ${parentMessageId}`);
+  expect(systemPrompts[0]).toContain("forwarded_snapshot_1:");
+  expect(lookups).toEqual([messageId, parentMessageId, parentForward.id]);
   const results = await discord.toolResults("getDiscordMessage");
   expect(results[0]?.content).toContain(editedContent);
+  expect(results[0]?.content).toContain(`reply_to_message_id: ${repliedToMessageId}`);
+  expect(results[0]?.content).toContain("reply_target: deleted");
   expect(results[0]?.content).toContain(`edited_at_utc: ${editedAt}`);
   expect(results[1]?.content).toContain("could not find that message in the current channel");
+  expect(results[2]?.content).toContain("forwarded_snapshot_1:");
+  expect(results[2]?.content).toContain(forwardedContent);
+  expect(results[2]?.content).not.toContain(`forwarded_from_message_id: ${parentMessageId}`);
   expect(discord.unexpectedRequests).toEqual([]);
 });
 

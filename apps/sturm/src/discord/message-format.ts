@@ -1,4 +1,4 @@
-import { ComponentType } from "discord-api-types/v10";
+import { ComponentType, MessageReferenceType, MessageType } from "discord-api-types/v10";
 import type {
   APIComponentInContainer,
   APIMessage,
@@ -104,6 +104,7 @@ function formatDiscordMessage(
     options.memberDisplayNames,
     isSturm ? "Sturm" : undefined,
   );
+  const reference = formatMessageReference(message);
 
   if (isSturm && options.sturmMessageContent === "marker") {
     return {
@@ -112,13 +113,14 @@ function formatDiscordMessage(
         message,
         author,
         "[assistant response omitted; see persisted assistant history]",
+        reference,
       ),
     };
   }
 
   const fullBody = formatMessageBody(message);
 
-  if (!fullBody && !options.includeEmptyMessage) {
+  if (!fullBody && !reference && !options.includeEmptyMessage) {
     return undefined;
   }
 
@@ -126,14 +128,42 @@ function formatDiscordMessage(
 
   return {
     id: message.id,
-    text: formatMessageText(message, author, body || "[message has no text or supported content]"),
+    text: formatMessageText(
+      message,
+      author,
+      body || "[message has no text or supported content]",
+      reference,
+    ),
   };
 }
 
-function formatMessageText(message: DiscordChannelMessage, author: string, body: string) {
-  const prefix = `- message_id: ${message.id} ${formatMessageTimestamps(message)} ${author}: `;
+function formatMessageText(
+  message: DiscordChannelMessage,
+  author: string,
+  body: string,
+  reference = "",
+) {
+  const prefix = `- message_id: ${message.id}${reference} ${formatMessageTimestamps(message)} ${author}: `;
 
   return `${prefix}${indentContinuationLines(body)}`;
+}
+
+function formatMessageReference(message: DiscordChannelMessage) {
+  const reference = message.message_reference;
+  if (!reference?.message_id || reference.channel_id !== message.channel_id) {
+    return "";
+  }
+
+  if (reference.type === MessageReferenceType.Forward) {
+    return ` forwarded_from_message_id: ${reference.message_id}`;
+  }
+
+  if (message.type !== MessageType.Reply) {
+    return "";
+  }
+
+  const status = message.referenced_message === null ? " reply_target: deleted" : "";
+  return ` reply_to_message_id: ${reference.message_id}${status}`;
 }
 
 function formatMessageTimestamps(message: DiscordChannelMessage) {
@@ -285,7 +315,7 @@ function formatMessageSnapshot(snapshot: APIMessageSnapshot, index: number) {
     .filter((line) => line !== undefined)
     .join("\n");
 
-  return formatLabeledBlock(`message_snapshot_${index + 1}`, details);
+  return formatLabeledBlock(`forwarded_snapshot_${index + 1}`, details);
 }
 
 function formatLabeledBlock(label: string, value: string) {

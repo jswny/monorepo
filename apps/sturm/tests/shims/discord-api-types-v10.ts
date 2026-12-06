@@ -29,6 +29,15 @@ export const MessageFlags = {
   IsComponentsV2: 32_768,
 } as const;
 
+export const MessageType = {
+  Default: 0,
+  Reply: 19,
+} as const;
+
+export const MessageReferenceType = {
+  Forward: 1,
+} as const;
+
 export const ComponentType = {
   ActionRow: 1,
   Button: 2,
