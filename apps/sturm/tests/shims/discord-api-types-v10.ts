@@ -32,6 +32,7 @@ export const MessageFlags = {
 export const MessageType = {
   Default: 0,
   Reply: 19,
+  ThreadStarterMessage: 21,
 } as const;
 
 export const MessageReferenceType = {

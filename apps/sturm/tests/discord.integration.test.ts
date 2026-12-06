@@ -490,15 +490,32 @@ it("reads an exact message by ID from the current Discord thread", async () => {
       channel_id: parentId,
     },
   };
+  const parentStarterContent = "Message body from the parent channel.";
+  const threadStarter = {
+    ...message,
+    id: threadId,
+    type: MessageType.ThreadStarterMessage,
+    content: "",
+    message_reference: { message_id: threadId, channel_id: parentId, guild_id: guildId },
+    referenced_message: {
+      ...message,
+      id: threadId,
+      channel_id: parentId,
+      content: parentStarterContent,
+    },
+  };
   const lookups: Array<string> = [];
   network.use(
     http.get(`${api}/channels/${threadId}/messages`, () =>
-      HttpResponse.json([parentForward, forward, message]),
+      HttpResponse.json([parentForward, forward, message, threadStarter]),
     ),
     http.get<{ id: string }>(`${api}/channels/${threadId}/messages/:id`, ({ params }) => {
       lookups.push(params.id);
       if (params.id === parentForward.id) {
         return HttpResponse.json(parentForward);
+      }
+      if (params.id === threadStarter.id) {
+        return HttpResponse.json(threadStarter);
       }
       return params.id === messageId
         ? HttpResponse.json({
@@ -535,6 +552,12 @@ it("reads an exact message by ID from the current Discord thread", async () => {
       },
       {
         type: "toolCall",
+        id: "thread-starter",
+        name: "getDiscordMessage",
+        arguments: { messageId: threadStarter.id },
+      },
+      {
+        type: "toolCall",
         id: "channel-override",
         name: "getDiscordMessage",
         arguments: { messageId: parentMessageId, channelId: parentId },
@@ -560,7 +583,10 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   expect(systemPrompts[0]).toContain(`forwarded_from_message_id: ${repliedToMessageId}`);
   expect(systemPrompts[0]).not.toContain(`forwarded_from_message_id: ${parentMessageId}`);
   expect(systemPrompts[0]).toContain("forwarded_snapshot_1:");
-  expect(lookups).toEqual([messageId, parentMessageId, parentForward.id]);
+  expect(systemPrompts[0]).toContain(`thread_starter_parent_channel_id: ${parentId}`);
+  expect(systemPrompts[0]).toContain(`thread_starter_parent_message_id: ${threadId}`);
+  expect(systemPrompts[0]).not.toContain(parentStarterContent);
+  expect(lookups).toEqual([messageId, parentMessageId, parentForward.id, threadStarter.id]);
   const results = await discord.toolResults("getDiscordMessage");
   expect(results[0]?.content).toContain(editedContent);
   expect(results[0]?.content).toContain(`reply_to_message_id: ${repliedToMessageId}`);
@@ -570,6 +596,9 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   expect(results[2]?.content).toContain("forwarded_snapshot_1:");
   expect(results[2]?.content).toContain(forwardedContent);
   expect(results[2]?.content).not.toContain(`forwarded_from_message_id: ${parentMessageId}`);
+  expect(results[3]?.content).toContain(`thread_starter_parent_channel_id: ${parentId}`);
+  expect(results[3]?.content).toContain(`thread_starter_parent_message_id: ${threadId}`);
+  expect(results[3]?.content).not.toContain(parentStarterContent);
   expect(discord.unexpectedRequests).toEqual([]);
 });
 

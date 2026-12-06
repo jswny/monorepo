@@ -150,7 +150,15 @@ function formatMessageText(
 
 function formatMessageReference(message: DiscordChannelMessage) {
   const reference = message.message_reference;
-  if (!reference?.message_id || reference.channel_id !== message.channel_id) {
+  if (!reference?.message_id || !reference.channel_id) {
+    return "";
+  }
+
+  if (message.type === MessageType.ThreadStarterMessage) {
+    return ` thread_starter_parent_channel_id: ${reference.channel_id} thread_starter_parent_message_id: ${reference.message_id}`;
+  }
+
+  if (reference.channel_id !== message.channel_id) {
     return "";
   }
 
