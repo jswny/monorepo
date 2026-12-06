@@ -436,6 +436,81 @@ it("labels the caller's recent messages with the nickname in the signed interact
   expect(discord.unexpectedRequests).toEqual([]);
 });
 
+it("reads an exact message by ID from the current Discord thread", async () => {
+  const threadId = "120000000000000081";
+  const parentId = "120000000000000082";
+  const messageId = "120000000000000083";
+  const parentMessageId = "120000000000000084";
+  const discord = discordChannel(threadId, parentId);
+  const api = "https://discord.com/api/v10";
+  const message = {
+    id: messageId,
+    channel_id: threadId,
+    author: { id: requesterId, username: "test-user" },
+    timestamp: "2026-11-30T18:00:00.000Z",
+    content: "The meetup starts at dusk.",
+    attachments: [],
+    embeds: [],
+  };
+  const editedAt = "2026-11-30T18:05:00.000Z";
+  const editedContent = "The meetup starts at nine.";
+  const lookups: Array<string> = [];
+  network.use(
+    http.get(`${api}/channels/${threadId}/messages`, () => HttpResponse.json([message])),
+    http.get<{ id: string }>(`${api}/channels/${threadId}/messages/:id`, ({ params }) => {
+      lookups.push(params.id);
+      return params.id === messageId
+        ? HttpResponse.json({ ...message, edited_timestamp: editedAt, content: editedContent })
+        : HttpResponse.json({ code: 10_008, message: "Unknown Message" }, { status: 404 });
+    }),
+    http.get(`${api}/guilds/${guildId}/members/${requesterId}`, () =>
+      HttpResponse.json({ user: message.author, roles: [] }),
+    ),
+  );
+  const { systemPrompts } = await scriptModel(
+    [
+      {
+        type: "toolCall",
+        id: "thread-message",
+        name: "getDiscordMessage",
+        arguments: { messageId },
+      },
+      {
+        type: "toolCall",
+        id: "missing-thread-message",
+        name: "getDiscordMessage",
+        arguments: { messageId: parentMessageId },
+      },
+      {
+        type: "toolCall",
+        id: "channel-override",
+        name: "getDiscordMessage",
+        arguments: { messageId: parentMessageId, channelId: parentId },
+      },
+      {
+        type: "toolCall",
+        id: "message-link",
+        name: "getDiscordMessage",
+        arguments: {
+          messageId: `https://discord.com/channels/${guildId}/${threadId}/${messageId}`,
+        },
+      },
+    ],
+    [{ type: "text", text: editedContent }],
+  );
+
+  await discord.chat("120000000000000085", "What's the current text of the meetup message?");
+
+  expect(systemPrompts[0]).toContain(`message_id: ${messageId}`);
+  expect(systemPrompts[0]).toContain(message.content);
+  expect(lookups).toEqual([messageId, parentMessageId]);
+  const results = await discord.toolResults("getDiscordMessage");
+  expect(results[0]?.content).toContain(editedContent);
+  expect(results[0]?.content).toContain(`edited_at_utc: ${editedAt}`);
+  expect(results[1]?.content).toContain("could not find that message in the current channel");
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
 it("reflects on a signed /c turn only after its exact source has been approved", async () => {
   const parentId = "120000000000000061";
   const channelId = "120000000000000062";

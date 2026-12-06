@@ -131,7 +131,7 @@ function formatDiscordMessage(
 }
 
 function formatMessageText(message: DiscordChannelMessage, author: string, body: string) {
-  const prefix = `- ${formatMessageTimestamps(message)} ${author}: `;
+  const prefix = `- message_id: ${message.id} ${formatMessageTimestamps(message)} ${author}: `;
 
   return `${prefix}${indentContinuationLines(body)}`;
 }

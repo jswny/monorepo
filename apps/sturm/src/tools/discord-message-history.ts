@@ -2,12 +2,14 @@ import { defineDiscordTool } from "./definition";
 import { Schema } from "effect";
 import {
   DISCORD_MESSAGE_HISTORY_PAGE_SIZE,
+  getDiscordMessage,
   readEarlierDiscordMessages,
 } from "../discord-message-history";
 import type {
   DiscordMessageHistoryContext,
   DiscordMessageHistoryEnv,
 } from "../discord-message-history";
+import { isDiscordSnowflake } from "../discord/rest-routes";
 import {
   discordRetrievedMessageSchema,
   formatDiscordRetrievedMessageOutput,
@@ -39,6 +41,23 @@ export function createDiscordMessageHistoryTools(
   context: DiscordMessageHistoryContext,
 ) {
   return {
+    getDiscordMessage: defineDiscordTool({
+      recovery: "read",
+      description:
+        "Read one Discord message by ID in the current channel or thread. Use the message_id from the live transcript or another message tool. Returns the current formatted content, author, and timestamps for the message.",
+      input: Schema.Struct({
+        messageId: Schema.String.check(
+          Schema.makeFilter(
+            (value) => isDiscordSnowflake(value) || "Expected a raw Discord message ID",
+          ),
+        ).annotate({ description: "Raw Discord message ID from the current channel or thread" }),
+      }),
+      execute: ({ messageId }) => getDiscordMessage(env, context, messageId),
+      format: (output) =>
+        output.ok
+          ? formatDiscordRetrievedMessageOutput(output.message)
+          : `Discord message lookup failed: ${output.error}`,
+    }),
     readEarlierDiscordMessages: defineDiscordTool({
       recovery: "read",
       description: `Read a chronological page of up to ${DISCORD_MESSAGE_HISTORY_PAGE_SIZE} messages older than the live Discord channel transcript snapshot. This is limited to the current channel. Results include full formatted content for user and Sturm messages plus message links. On the first call, omit beforeMessageId to start immediately before the oldest message retained in the snapshot; if the snapshot did not provide a cursor, the tool starts from the latest available messages and reports that fallback. A full page may have older messages; if more context is needed, call again with the returned nextBeforeMessageId as beforeMessageId. A partial or empty page means there are no older messages. Stop paging as soon as there is enough context to answer. Use searchDiscordMessages instead when looking for specific content, authors, mentions, attachments, or pinned messages. Cursor IDs are tool-only and must not appear in the final response.`,

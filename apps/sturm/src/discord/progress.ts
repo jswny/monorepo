@@ -208,6 +208,11 @@ const TOOL_PROGRESS_COPY = new Map<string, ToolProgressCopy>(
       finished: "Searched channel history",
       failed: "Channel history search failed",
     },
+    getDiscordMessage: {
+      started: "Reading a Discord message",
+      finished: "Read a Discord message",
+      failed: "Discord message lookup failed",
+    },
     readEarlierDiscordMessages: {
       started: "Reading earlier channel messages",
       finished: "Read earlier channel messages",

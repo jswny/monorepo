@@ -1,9 +1,10 @@
 import { Cause, Effect } from "effect";
-import { DiscordApiError, getChannelMessages } from "./discord/api";
+import { DiscordApiError, getChannelMessage, getChannelMessages } from "./discord/api";
 import type { DiscordApiEnv } from "./discord/api";
 import { resolveDiscordMessageAuthorDisplayNames } from "./discord/message-authors";
 import { createDiscordRetrievedMessage } from "./discord/message-format";
 import type { DiscordRetrievedMessage } from "./discord/message-format";
+import { isDiscordSnowflake } from "./discord/rest-routes";
 import type { DiscordMessageToolContext } from "./discord/types";
 import { logError, logWarn } from "./logging";
 
@@ -31,6 +32,54 @@ export type DiscordMessageHistoryResponse = {
 };
 
 export type DiscordMessageHistoryMessage = DiscordRetrievedMessage;
+
+type DiscordMessageLookupResponse =
+  | { ok: true; message: DiscordRetrievedMessage }
+  | { ok: false; error: string };
+
+export const getDiscordMessage = Effect.fn("getDiscordMessage")(function* (
+  env: DiscordMessageHistoryEnv,
+  context: DiscordMessageToolContext,
+  messageId: string,
+): Effect.fn.Return<DiscordMessageLookupResponse> {
+  const { guildId, channelId } = context;
+  if (!guildId || !channelId || !isDiscordSnowflake(channelId)) {
+    return { ok: false, error: "Discord message lookup requires a current server channel." };
+  }
+
+  return yield* Effect.gen(function* (): Effect.fn.Return<DiscordMessageLookupResponse, Error> {
+    const message = yield* getChannelMessage(env, channelId, messageId, {
+      maxWaitMs: DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
+    });
+    if (message.channel_id !== channelId || message.id !== messageId) {
+      return { ok: false, error: "Discord returned a message that did not match the request." };
+    }
+
+    const memberDisplayNames = yield* resolveDiscordMessageAuthorDisplayNames(
+      env,
+      guildId,
+      [message],
+      DISCORD_MESSAGE_HISTORY_MAX_WAIT_MS,
+    );
+    return {
+      ok: true,
+      message: createDiscordRetrievedMessage(guildId, message, {
+        app: context.app,
+        memberDisplayNames,
+      }),
+    };
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed<DiscordMessageLookupResponse>({
+        ok: false,
+        error: formatDiscordMessageHistoryError(
+          error,
+          "Discord could not find that message in the current channel.",
+        ),
+      }),
+    ),
+  );
+});
 
 export const readEarlierDiscordMessages = Effect.fn("readEarlierDiscordMessages")(function* (
   env: DiscordMessageHistoryEnv,
@@ -136,22 +185,21 @@ function logDiscordMessageHistoryFailure(
   logError("Discord message history read failed", error, logContext);
 }
 
-function formatDiscordMessageHistoryError(error: unknown) {
+function formatDiscordMessageHistoryError(
+  error: unknown,
+  notFound = "Discord could not find that channel.",
+) {
   if (error instanceof DiscordApiError) {
     if (error.status === 403) {
       return "Discord rejected the message history read. The bot may be missing View Channel or Read Message History.";
     }
 
     if (error.status === 404) {
-      return "Discord could not find that channel.";
+      return notFound;
     }
 
     return `Discord API error ${error.status}.`;
   }
 
   return error instanceof Error ? error.message : String(error);
-}
-
-function isDiscordSnowflake(value: string) {
-  return /^\d{8,}$/.test(value);
 }
