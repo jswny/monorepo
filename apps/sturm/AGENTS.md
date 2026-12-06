@@ -38,7 +38,7 @@
 
 ## Context and memory
 
-- Keep durable instructions and memory in a stable prompt prefix. Capture volatile caller and channel context as typed snapshots and render it at prompt assembly. Use ISO 8601 UTC for model-facing timestamps and render Discord time markup at delivery.
+- Install stable instructions as Pi prompt sections. Read guild memory from the guild catalog and apply it to the current request. Render volatile Discord context alongside the active input. Use ISO 8601 UTC for model-facing timestamps and render Discord time markup at delivery.
 - When mutable context such as a Discord nickname matters to a transcript entry, preserve the value the model saw alongside a stable reference to the person or object it describes. Use the reference to look up current values when needed.
 - Keep channel history, durable channel context, and guild memory distinct. Build channel context from the current channel's live transcript and a successfully delivered turn. Keep guild memory read-only in ordinary `/c` turns and keep the channel workspace scoped to files.
 - Use one authoritative guild memory catalog, one formatter, and one reflection pipeline for delivered turns, ambient observation, and backfill. Keep evidence channel-scoped. Use stable, unambiguous Discord user IDs for subjects and group all subjects of a relationship in one record.

@@ -47,17 +47,18 @@ function formatRecordGroup(title: string, records: Array<GuildMemoryRecord>) {
 }
 
 function formatRecord(record: GuildMemoryRecord) {
+  const content = JSON.stringify(record.content).replaceAll("<", String.raw`\u003c`);
   const provenance = record.assertedByUserId
     ? ` (assertedByDiscordUserId: ${record.assertedByUserId})`
     : "";
 
   if (record.kind === "user") {
-    return `discordUserId ${record.subjectUserIds[0]}: ${record.content}${provenance}`;
+    return `discordUserId ${record.subjectUserIds[0]}: ${content}${provenance}`;
   }
 
   if (record.kind === "relationship") {
-    return `discordUserIds ${record.subjectUserIds.join(", ")}: ${record.content}${provenance}`;
+    return `discordUserIds ${record.subjectUserIds.join(", ")}: ${content}${provenance}`;
   }
 
-  return `${record.content}${provenance}`;
+  return `${content}${provenance}`;
 }

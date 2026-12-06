@@ -78,7 +78,7 @@ import {
   SCHEDULED_CHANNEL_TASK_CALLBACK,
 } from "./scheduled-tasks";
 import type { ScheduledChannelTaskSchedule, ScheduledChannelTaskPayload } from "./scheduled-tasks";
-import { createDiscordSystemPrompt } from "./session-context";
+import { formatDiscordTurnContext, formatGuildMemoryPrompt } from "./session-context";
 import { createDiscordTools } from "./tools";
 import type { DiscordTools } from "./tools/definition";
 import type { UserPromptController } from "./tools/user-prompts";
@@ -245,7 +245,8 @@ export class DiscordChannelAgent extends Agent<Env> {
       { concurrency: "unbounded" },
     );
     return {
-      prompt: createDiscordSystemPrompt(guildMemory ?? "", runtime.text),
+      guildMemoryPrompt: formatGuildMemoryPrompt(guildMemory ?? ""),
+      runtimeContext: formatDiscordTurnContext(runtime.text),
       request: turn,
       progress,
       tools: this.createDiscordPiTools(

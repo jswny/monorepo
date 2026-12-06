@@ -138,6 +138,7 @@ async function scriptModelAndReflection(
 ) {
   const receivedPrompts: Array<UserMessage["content"] | undefined> = [];
   const systemPrompts: Array<string> = [];
+  const runtimeContexts: Array<string> = [];
   const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>("../src/model");
   vi.mocked(createSturmPiAI).mockImplementation((bindings) => {
     const ai = actual.createSturmPiAI(bindings);
@@ -145,6 +146,13 @@ async function scriptModelAndReflection(
       const content = responses[receivedPrompts.length];
       receivedPrompts.push(messages.findLast((message) => message.role === "user")?.content);
       systemPrompts.push(getCurrentSystemPrompt(messages));
+      runtimeContexts.push(
+        messages
+          .flatMap((message) => (message.role === "user" ? [contentText(message.content)] : []))
+          .findLast((content) =>
+            content.startsWith("Discord context for the following request:"),
+          ) ?? "",
+      );
       if (!content) {
         throw new Error("Unexpected Discord model call");
       }
@@ -166,7 +174,7 @@ async function scriptModelAndReflection(
     });
     return ai;
   });
-  return { receivedPrompts, systemPrompts };
+  return { receivedPrompts, systemPrompts, runtimeContexts };
 }
 
 async function scriptConfirmation(...afterPrompt: Array<AssistantMessage["content"]>) {
@@ -426,7 +434,7 @@ it("labels the caller's recent messages with the nickname in the signed interact
       });
     }),
   );
-  const { systemPrompts } = await scriptModel(
+  const { runtimeContexts, systemPrompts } = await scriptModel(
     [{ type: "text", text: followUp }],
     [{ type: "text", text: followUp }],
   );
@@ -437,8 +445,11 @@ it("labels the caller's recent messages with the nickname in the signed interact
     nickname: newNickname,
   });
 
-  expect(systemPrompts[0]).toContain(`${oldNickname} (id: ${authorId}): ${content}`);
-  expect(systemPrompts[1]).toContain(`${newNickname} (id: ${authorId}): ${content}`);
+  expect(runtimeContexts[0]).toContain(`${oldNickname} (id: ${authorId}): ${content}`);
+  expect(runtimeContexts[1]).toContain(`${newNickname} (id: ${authorId}): ${content}`);
+  expect(systemPrompts[0]).toContain("You are Sturm");
+  expect(systemPrompts[1]).toBe(systemPrompts[0]);
+  expect(systemPrompts[0]).not.toContain(content);
   expect(memberLookups).toBe(1);
   expect(discord.unexpectedRequests).toEqual([]);
 });
@@ -535,7 +546,7 @@ it("reads an exact message by ID from the current Discord thread", async () => {
       HttpResponse.json({ user: message.author, roles: [] }),
     ),
   );
-  const { systemPrompts } = await scriptModel(
+  const { runtimeContexts } = await scriptModel(
     [
       {
         type: "toolCall",
@@ -581,16 +592,16 @@ it("reads an exact message by ID from the current Discord thread", async () => {
 
   await discord.chat("120000000000000085", "What's the current text of the meetup message?");
 
-  expect(systemPrompts[0]).toContain(`message_id: ${messageId}`);
-  expect(systemPrompts[0]).toContain(`reply_to_message_id: ${repliedToMessageId}`);
-  expect(systemPrompts[0]).not.toContain("reply_target: deleted");
-  expect(systemPrompts[0]).toContain(message.content);
-  expect(systemPrompts[0]).toContain(`forwarded_from_message_id: ${repliedToMessageId}`);
-  expect(systemPrompts[0]).not.toContain(`forwarded_from_message_id: ${parentMessageId}`);
-  expect(systemPrompts[0]).toContain("forwarded_snapshot_1:");
-  expect(systemPrompts[0]).toContain(`thread_starter_parent_channel_id: ${parentId}`);
-  expect(systemPrompts[0]).toContain(`thread_starter_parent_message_id: ${threadId}`);
-  expect(systemPrompts[0]).not.toContain(parentStarterContent);
+  expect(runtimeContexts[0]).toContain(`message_id: ${messageId}`);
+  expect(runtimeContexts[0]).toContain(`reply_to_message_id: ${repliedToMessageId}`);
+  expect(runtimeContexts[0]).not.toContain("reply_target: deleted");
+  expect(runtimeContexts[0]).toContain(message.content);
+  expect(runtimeContexts[0]).toContain(`forwarded_from_message_id: ${repliedToMessageId}`);
+  expect(runtimeContexts[0]).not.toContain(`forwarded_from_message_id: ${parentMessageId}`);
+  expect(runtimeContexts[0]).toContain("forwarded_snapshot_1:");
+  expect(runtimeContexts[0]).toContain(`thread_starter_parent_channel_id: ${parentId}`);
+  expect(runtimeContexts[0]).toContain(`thread_starter_parent_message_id: ${threadId}`);
+  expect(runtimeContexts[0]).not.toContain(parentStarterContent);
   expect(lookups).toEqual([messageId, parentMessageId, parentForward.id, threadStarter.id]);
   const results = await discord.toolResults("getDiscordMessage");
   expect(results[0]?.content).toContain(editedContent);
@@ -664,7 +675,7 @@ it("reads only the selected attachment from a message in the current thread", as
       return HttpResponse.arrayBuffer(image.buffer, { headers: { "content-type": "image/png" } });
     }),
   );
-  const { systemPrompts } = await scriptModel(
+  const { runtimeContexts } = await scriptModel(
     [
       {
         type: "toolCall",
@@ -684,11 +695,11 @@ it("reads only the selected attachment from a message in the current thread", as
 
   await discord.chat("120000000000000097", "Look at the chart.");
 
-  expect(systemPrompts[0]).toContain(
+  expect(runtimeContexts[0]).toContain(
     `"chart.png" (attachment_id: ${attachmentId}, content_type: image/png, size_bytes: ${image.byteLength})`,
   );
-  expect(systemPrompts[0]).toContain(`"notes.txt" (attachment_id: ${otherAttachmentId}`);
-  expect(systemPrompts[0]).not.toContain(selectedUrl);
+  expect(runtimeContexts[0]).toContain(`"notes.txt" (attachment_id: ${otherAttachmentId}`);
+  expect(runtimeContexts[0]).not.toContain(selectedUrl);
   expect(downloads).toEqual([`${selectedUrl}?ex=fresh`]);
   const results = await discord.toolResults("readDiscordAttachment");
   expect(results[0]?.content).toMatch(/artifactId: \d+-[\da-f-]{36}/);

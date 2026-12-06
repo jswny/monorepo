@@ -4,6 +4,7 @@ import type { Workspace } from "@cloudflare/computer";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { contentText } from "@earendil-works/pi-ai";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import {
   CompactionEntry,
@@ -17,6 +18,7 @@ import {
   hookTask,
   LiveDoc,
   ROOT_CONVERSATION_ID,
+  section,
   ToolTask,
 } from "@earendil-works/pi-durable";
 import type {
@@ -68,6 +70,7 @@ import {
   SCHEDULED_CHAT_MAX_RETRIES,
 } from "./model";
 import { stripModelThinkingTraces } from "./model-output";
+import { createBaseSystemPrompt } from "./prompts";
 import { createWorkspaceTools } from "./tools/workspace";
 import { getErrorMessage, logWarn } from "./logging";
 
@@ -110,7 +113,8 @@ export type SturmSubmission = {
 };
 
 type TurnContext = {
-  prompt: string;
+  guildMemoryPrompt?: string;
+  runtimeContext: string;
   tools: DiscordTools;
   request: DiscordChatRequest;
   progress?: DiscordProgressReporter;
@@ -243,6 +247,7 @@ export class PiTurns {
         );
         registry.install({
           name: "sturm",
+          sections: [section("sturm", createBaseSystemPrompt, { tag: false })],
           tools: [
             ...tools,
             ...createWorkspaceToolRegistrations(host.workspace),
@@ -310,11 +315,13 @@ export class PiTurns {
                       api.snapshot(LiveDoc, api.conversationId, context),
                     );
                     const { first, turns } = live?.run ?? {};
-                    const id =
+                    const inputEntry =
                       first === undefined
                         ? undefined
-                        : readCorrelation(yield* platform(() => api.entry(first, context)));
-                    if (!id || turns === undefined) {
+                        : yield* platform(() => api.entry(first, context));
+                    const id = readCorrelation(inputEntry);
+                    const input = inputEntry?.model?.find((message) => message.role === "user");
+                    if (!inputEntry || !input || !id || turns === undefined) {
                       return yield* new DiscordToolUnavailable({
                         message: "Sturm turn is missing its Discord delivery identity.",
                       });
@@ -351,7 +358,15 @@ export class PiTurns {
                               : "tool_results",
                       }) ?? Effect.void
                     );
-                    return { messages: yield* this.modelMessages(messages, turn) };
+                    return {
+                      messages: yield* this.modelMessages(
+                        messages,
+                        turn,
+                        inputEntry,
+                        input,
+                        context,
+                      ),
+                    };
                   }),
                   { signal: context.abortSignal },
                 ),
@@ -815,21 +830,73 @@ export class PiTurns {
     this: PiTurns,
     messages: ReadonlyArray<Message>,
     turn: TurnContext,
-  ): Effect.fn.Return<Array<Message>> {
-    const index = messages.findLastIndex((item) => item.role === "user");
-    const entry = messages[index];
-    if (entry?.role !== "user") {
-      return [...messages];
+    inputEntry: EntryRecord,
+    input: UserMessage,
+    context: Context,
+  ): Effect.fn.Return<Array<Message>, Error> {
+    let index = messages.indexOf(input);
+    let insertion = index;
+    if (index < 0) {
+      const pi = yield* platform(() => this.harness.pi());
+      const conversation = yield* platform(() =>
+        pi.conversation(inputEntry.conversationId, context),
+      );
+      const view = conversation ? yield* platform(() => conversation.context(context)) : undefined;
+      const entryIndex = view?.entries.findIndex(({ id }) => id === inputEntry.id) ?? -1;
+      const editedInput = view?.contributions[entryIndex]?.find(
+        (message) => message.role === "user",
+      );
+      const projectedIndex = view && editedInput ? view.messages.indexOf(editedInput) : -1;
+      if (
+        sameUserInput(messages[projectedIndex], editedInput) ||
+        sameUserInput(messages[projectedIndex], input)
+      ) {
+        index = projectedIndex;
+      }
+
+      // A compacted input belongs after Pi's summary and before the retained tool exchange.
+      const summary = CompactionEntry.is(view?.head)
+        ? view?.contributions[0]?.find((message) => message.role === "user")
+        : undefined;
+      const summaryIndex = findUserInput(messages, summary);
+      if (index < 0 && summaryIndex < 0) {
+        // The request may be pinned to an earlier context than the current view.
+        index = findUserInput(messages, input);
+      }
+      const firstConversationMessage = messages.findIndex((message) => message.role !== "system");
+      insertion =
+        index >= 0
+          ? index
+          : summaryIndex >= 0
+            ? summaryIndex + 1
+            : Math.max(0, firstConversationMessage);
     }
+    const entry = messages[index];
+    const userInput = entry?.role === "user" ? entry : input;
     const attachmentParts = yield* getCurrentTurnImageParts(turn.request, {
       files: this.host.files,
     });
     const content: UserMessage["content"] =
-      typeof entry.content === "string"
-        ? [{ type: "text", text: entry.content }, ...attachmentParts]
-        : [...entry.content, ...attachmentParts];
-    const updated = messages.map((item, i) => (i === index ? { ...entry, content } : item));
-    return [{ role: "system", content: turn.prompt, timestamp: 0 }, ...updated];
+      typeof userInput.content === "string"
+        ? [{ type: "text", text: userInput.content }, ...attachmentParts]
+        : [...userInput.content, ...attachmentParts];
+    const updated = [...messages];
+    updated.splice(
+      insertion,
+      index >= 0 ? 1 : 0,
+      { role: "user", content: turn.runtimeContext, timestamp: input.timestamp },
+      { ...userInput, content },
+    );
+    if (turn.guildMemoryPrompt) {
+      // The guild catalog owns these facts, including their removal on /memory reset.
+      updated.push({
+        role: "system",
+        content: "",
+        sections: { guild_memory: turn.guildMemoryPrompt },
+        timestamp: input.timestamp,
+      });
+    }
+    return updated;
   });
 
   private runTool(
@@ -901,6 +968,28 @@ export class PiTurns {
     });
     return Effect.runPromise(program, { signal: context.abortSignal });
   }
+}
+
+function findUserInput(messages: ReadonlyArray<Message>, input: UserMessage | undefined) {
+  if (!input) {
+    return -1;
+  }
+  const identityIndex = messages.indexOf(input);
+  if (identityIndex >= 0) {
+    return identityIndex;
+  }
+  const sameInput = (message: Message) => sameUserInput(message, input);
+  const index = messages.findIndex(sameInput);
+  return index === messages.findLastIndex(sameInput) ? index : -1;
+}
+
+function sameUserInput(message: Message | undefined, input: UserMessage | undefined) {
+  return (
+    input !== undefined &&
+    message?.role === "user" &&
+    message.timestamp === input.timestamp &&
+    contentText(message.content) === contentText(input.content)
+  );
 }
 
 function getToolArtifact(details: unknown) {

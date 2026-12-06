@@ -5,7 +5,6 @@ import type {
   APIMessageComponentInteraction,
 } from "discord-api-types/v10";
 import { createDiscordPermissionContext, formatDiscordPermissions } from "./permissions";
-import { formatModelArtifactReferences } from "./artifact-references";
 import type { DiscordAppContext, DiscordChannelContext, DiscordChatRequest } from "./types";
 
 type DiscordChannelFields = {
@@ -36,8 +35,6 @@ export function createDiscordRuntimeContext(
 export function formatDiscordRuntimeContext(request: DiscordChatRequest) {
   const sections = [
     formatDiscordChannelContext(request.channel),
-    formatDiscordArtifactContext(request.artifacts),
-    formatUnstoredDiscordAttachmentContext(request.attachments),
     formatDiscordAppContext(request),
   ].filter(Boolean);
 
@@ -99,39 +96,6 @@ function formatDiscordAppContext(request: DiscordChatRequest) {
   ].filter(Boolean);
 
   return lines.length > 1 ? lines.join("\n") : "";
-}
-
-function formatDiscordArtifactContext(artifacts: DiscordChatRequest["artifacts"]) {
-  return formatModelArtifactReferences(artifacts, {
-    heading: "Available artifacts:",
-  });
-}
-
-function formatUnstoredDiscordAttachmentContext(attachments: DiscordChatRequest["attachments"]) {
-  const unstored = attachments?.filter((attachment) => !attachment.artifactId);
-
-  if (!unstored?.length) {
-    return "";
-  }
-
-  const lines = [
-    "Discord attachments not stored as artifacts:",
-    "These attachments are unavailable to artifact tools because Sturm could not freeze them into stored artifacts.",
-    ...unstored.map((attachment) =>
-      [
-        `- filename: ${attachment.filename}`,
-        `mimeType: ${attachment.mimeType}`,
-        `sizeBytes: ${attachment.sizeBytes}`,
-        `width: ${attachment.width}`,
-        `height: ${attachment.height}`,
-        `description: ${attachment.description}`,
-      ]
-        .filter(hasValue)
-        .join("\n  "),
-    ),
-  ];
-
-  return lines.join("\n");
 }
 
 function formatChannelType(type: number | undefined) {
