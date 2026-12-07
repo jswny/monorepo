@@ -16,6 +16,7 @@ import {
   MessageReferenceType,
   MessageType,
   PermissionFlagsBits,
+  RESTJSONErrorCodes,
 } from "discord-api-types/v10";
 import type {
   APIChatInputApplicationCommandInteraction,
@@ -1121,6 +1122,29 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   const messageId = "120000000000000083";
   const parentMessageId = "120000000000000084";
   const repliedToMessageId = "120000000000000086";
+  const failedLookups = [
+    {
+      messageId: "120000000000000171",
+      status: 404,
+      code: RESTJSONErrorCodes.UnknownChannel,
+      expected: "could not find the current channel",
+    },
+    {
+      messageId: "120000000000000172",
+      status: 404,
+      expected: "Discord API error 404",
+    },
+    {
+      messageId: "120000000000000173",
+      status: 403,
+      expected: "may be missing View Channel or Read Message History",
+    },
+    {
+      messageId: "120000000000000174",
+      status: 503,
+      expected: "temporarily unavailable (HTTP 503)",
+    },
+  ];
   const discord = discordChannel(threadId, parentId);
   const api = "https://discord.com/api/v10";
   const message = {
@@ -1194,6 +1218,10 @@ it("reads an exact message by ID from the current Discord thread", async () => {
       if (params.id === threadStarter.id) {
         return HttpResponse.json(threadStarter);
       }
+      const failed = failedLookups.find(({ messageId }) => messageId === params.id);
+      if (failed) {
+        return HttpResponse.json({ code: failed.code }, { status: failed.status });
+      }
       return params.id === messageId
         ? HttpResponse.json({
             ...message,
@@ -1201,7 +1229,7 @@ it("reads an exact message by ID from the current Discord thread", async () => {
             content: editedContent,
             referenced_message: null,
           })
-        : HttpResponse.json({ code: 10_008, message: "Unknown Message" }, { status: 404 });
+        : HttpResponse.json({ code: RESTJSONErrorCodes.UnknownMessage }, { status: 404 });
     }),
     http.get(`${api}/guilds/${guildId}/members/${requesterId}`, () =>
       HttpResponse.json({ user: message.author, roles: [] }),
@@ -1233,6 +1261,12 @@ it("reads an exact message by ID from the current Discord thread", async () => {
         name: "getDiscordMessage",
         arguments: { messageId: threadStarter.id },
       },
+      ...failedLookups.map(({ messageId }) => ({
+        type: "toolCall" as const,
+        id: `lookup-${messageId}`,
+        name: "getDiscordMessage",
+        arguments: { messageId },
+      })),
       {
         type: "toolCall",
         id: "channel-override",
@@ -1263,19 +1297,28 @@ it("reads an exact message by ID from the current Discord thread", async () => {
   expect(runtimeContexts[0]).toContain(`thread_starter_parent_channel_id: ${parentId}`);
   expect(runtimeContexts[0]).toContain(`thread_starter_parent_message_id: ${threadId}`);
   expect(runtimeContexts[0]).not.toContain(parentStarterContent);
-  expect(lookups).toEqual([messageId, parentMessageId, parentForward.id, threadStarter.id]);
+  expect([...new Set(lookups)]).toEqual([
+    messageId,
+    parentMessageId,
+    parentForward.id,
+    threadStarter.id,
+    ...failedLookups.map(({ messageId }) => messageId),
+  ]);
   const results = await discord.toolResults("getDiscordMessage");
   expect(results[0]?.content).toContain(editedContent);
   expect(results[0]?.content).toContain(`reply_to_message_id: ${repliedToMessageId}`);
   expect(results[0]?.content).toContain("reply_target: deleted");
   expect(results[0]?.content).toContain(`edited_at_utc: ${editedAt}`);
-  expect(results[1]?.content).toContain("could not find that message in the current channel");
+  expect(results[1]?.content).toContain("message ID does not exist in the current channel");
   expect(results[2]?.content).toContain("forwarded_snapshot_1:");
   expect(results[2]?.content).toContain(forwardedContent);
   expect(results[2]?.content).not.toContain(`forwarded_from_message_id: ${parentMessageId}`);
   expect(results[3]?.content).toContain(`thread_starter_parent_channel_id: ${parentId}`);
   expect(results[3]?.content).toContain(`thread_starter_parent_message_id: ${threadId}`);
   expect(results[3]?.content).not.toContain(parentStarterContent);
+  for (const [index, { expected }] of failedLookups.entries()) {
+    expect(results[4 + index]?.content).toContain(expected);
+  }
   expect(discord.unexpectedRequests).toEqual([]);
 });
 
@@ -1326,7 +1369,7 @@ it("reads only the selected attachment from a message in the current thread", as
       }),
     ),
     http.get(`${api}/channels/${channelId}/messages/${parentMessageId}`, () =>
-      HttpResponse.json({ code: 10_008, message: "Unknown Message" }, { status: 404 }),
+      HttpResponse.json({ code: RESTJSONErrorCodes.UnknownMessage }, { status: 404 }),
     ),
     http.get(`${api}/guilds/${guildId}/members/${requesterId}`, () =>
       HttpResponse.json({ user: message.author, roles: [] }),
@@ -1365,7 +1408,7 @@ it("reads only the selected attachment from a message in the current thread", as
   const results = await discord.toolResults("readDiscordAttachment");
   expect(results[0]?.content).toMatch(/artifactId: \d+-[\da-f-]{36}/);
   expect(results[0]?.images).toEqual([{ type: "image", mimeType: "image/png", data: base64 }]);
-  expect(results[1]?.content).toContain("could not find that message in the current channel");
+  expect(results[1]?.content).toContain("message ID does not exist in the current channel");
   expect(discord.unexpectedRequests).toEqual([]);
 });
 

@@ -51,7 +51,7 @@ export function createDiscordMessageHistoryTools(
     getDiscordMessage: defineDiscordTool({
       recovery: "read",
       description:
-        "Read one Discord message by ID in the current channel or thread. Use the message_id from the live transcript or another message tool. Returns the current formatted content, author, and timestamps for the message.",
+        "Read one Discord message by ID in the current channel or thread. Use the message_id from the live transcript or another message tool when the current state of a specific message matters. Returns the current formatted content, author, and timestamps for the message.",
       input: Schema.Struct({
         messageId: discordId.annotate({
           description: "Raw Discord message ID from the current channel or thread",

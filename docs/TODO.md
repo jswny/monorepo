@@ -9,4 +9,4 @@
 ## Sturm prompt construction audit
 
 - Audit how Sturm assembles system prompts, tool definitions, and model-facing transcripts for chat turns and background tasks. Compare the implementation with Pi Durable's documented APIs and lifecycle, including where Sturm injects context and how Pi handles compaction and recovery. Check for duplicated context, unnecessary tokens, and avoidable changes to the cacheable prompt prefix.
-- Audit how the live Discord snapshot, channel brief, and message lookups contribute to the model's current view of the channel. Distinguish known deletions from messages absent from the fetched window. Check that snapshot references give Sturm the Discord message IDs it needs for on-demand lookup after reset or compaction. Preserve what Sturm originally saw in the Pi transcript.
+- Revisit automatic correction of channel briefs and guild memory if edits or deletions lead to stale background writes in practice. Check how long evidence waited for reflection before choosing a correction strategy.

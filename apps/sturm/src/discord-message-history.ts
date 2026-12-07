@@ -1,3 +1,4 @@
+import { RESTJSONErrorCodes } from "discord-api-types/v10";
 import { Cause, Effect, Result } from "effect";
 import { AttachmentSelectionError } from "./artifacts";
 import type { ArtifactFiles, StoredResponseArtifact } from "./artifacts";
@@ -91,10 +92,7 @@ const lookupDiscordMessage = Effect.fn("lookupDiscordMessage")(function* (
   if (Result.isFailure(fetched)) {
     return {
       ok: false as const,
-      error: formatDiscordMessageHistoryError(
-        fetched.failure,
-        "Discord could not find that message in the current channel.",
-      ),
+      error: formatDiscordMessageHistoryError(fetched.failure),
     };
   }
   const message = fetched.success;
@@ -265,17 +263,24 @@ function logDiscordMessageHistoryFailure(
   logError("Discord message history read failed", error, logContext);
 }
 
-function formatDiscordMessageHistoryError(
-  error: unknown,
-  notFound = "Discord could not find that channel.",
-) {
+function formatDiscordMessageHistoryError(error: unknown) {
   if (error instanceof DiscordApiError) {
     if (error.status === 403) {
       return "Discord rejected the message history read. The bot may be missing View Channel or Read Message History.";
     }
 
     if (error.status === 404) {
-      return notFound;
+      if (error.code === RESTJSONErrorCodes.UnknownMessage) {
+        return "Discord reports that this message ID does not exist in the current channel.";
+      }
+
+      if (error.code === RESTJSONErrorCodes.UnknownChannel) {
+        return "Discord could not find the current channel.";
+      }
+    }
+
+    if (error.status >= 500 && error.status < 600) {
+      return `Discord is temporarily unavailable (HTTP ${error.status}).`;
     }
 
     return `Discord API error ${error.status}.`;

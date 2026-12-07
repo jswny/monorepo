@@ -35,6 +35,11 @@ export const MessageType = {
   ThreadStarterMessage: 21,
 } as const;
 
+export const RESTJSONErrorCodes = {
+  UnknownChannel: 10_003,
+  UnknownMessage: 10_008,
+} as const;
+
 export const MessageReferenceType = {
   Forward: 1,
 } as const;
