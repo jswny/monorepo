@@ -75,36 +75,23 @@ function retryReflection(attempt: number, error: unknown, correlationId: string)
   return { status: "terminal", outcome: { status: "failed", error: { message } } } as const;
 }
 
-export function createChannelContextReflectionTask(options: {
+type ChannelContextCuratorOptions = {
   ai: ReturnType<typeof createAI>;
   modelConfig: Env["STURM_REFLECTION_MODEL"];
-  store: ChannelContextStore;
-  loadSnapshot: (
-    correlationId: string,
-  ) => Effect.Effect<ChannelContextReflectionSnapshot | undefined, Error>;
   affinity: () => string | undefined;
-}) {
-  const { ai, modelConfig, store, loadSnapshot, affinity } = options;
+};
+
+export function createChannelContextCurator({
+  ai,
+  modelConfig,
+  affinity,
+}: ChannelContextCuratorOptions) {
   const model = ai(`openai/${modelConfig.id}`);
-  const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
-
-  const propose = Effect.fn("proposeChannelContextReflection")(function* (
-    channelContextEpoch: number,
-    correlationId: string,
-  ): Effect.fn.Return<ReflectionProposal | undefined, Error | Schema.SchemaError> {
-    const current = yield* store.get();
-    if (
-      current.epoch !== channelContextEpoch ||
-      current.lastReflectionCorrelationId === correlationId
-    ) {
-      return;
-    }
-
-    const snapshot = yield* loadSnapshot(correlationId);
-    if (!snapshot || isChannelContextReflectionStale(current, snapshot)) {
-      return;
-    }
-
+  return Effect.fn("curateChannelContext")(function* (
+    currentContext: string,
+    prompt: string,
+    location: Pick<DiscordChatRequest, "correlationId" | "guildId" | "channelId">,
+  ) {
     const timestamp = yield* Clock.currentTimeMillis;
     const reply = yield* platform((signal) =>
       ai.completeSimple(
@@ -115,10 +102,7 @@ export function createChannelContextReflectionTask(options: {
           messages: [
             {
               role: "user",
-              content: createChannelContextReflectionPrompt({
-                currentContext: current.content,
-                snapshot,
-              }),
+              content: prompt,
               timestamp,
             },
           ],
@@ -131,7 +115,7 @@ export function createChannelContextReflectionTask(options: {
           samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
           metadata: createChatAiGatewayMetadata(
             CHAT_AI_GATEWAY_FLOWS.channelContextReflection,
-            snapshot.request,
+            location,
           ),
         },
       ),
@@ -150,7 +134,7 @@ export function createChannelContextReflectionTask(options: {
       });
     }
 
-    let content = current.content;
+    let content = currentContext;
     switch (call.name) {
       case "replaceChannelContext":
         content = (yield* Schema.decodeUnknownEffect(replaceChannelContextInputSchema)(
@@ -167,6 +151,45 @@ export function createChannelContextReflectionTask(options: {
           message: "Channel context reflection returned an unknown decision tool.",
         });
     }
+    return content;
+  });
+}
+
+export function createChannelContextReflectionTask(
+  options: ChannelContextCuratorOptions & {
+    store: ChannelContextStore;
+    loadSnapshot: (
+      correlationId: string,
+    ) => Effect.Effect<ChannelContextReflectionSnapshot | undefined, Error>;
+  },
+) {
+  const { store, loadSnapshot } = options;
+  const curate = createChannelContextCurator(options);
+  const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+
+  const propose = Effect.fn("proposeChannelContextReflection")(function* (
+    channelContextEpoch: number,
+    correlationId: string,
+  ): Effect.fn.Return<ReflectionProposal | undefined, Error | Schema.SchemaError> {
+    const current = yield* store.get();
+    if (
+      current.epoch !== channelContextEpoch ||
+      current.observation ||
+      current.lastReflectionCorrelationId === correlationId
+    ) {
+      return;
+    }
+
+    const snapshot = yield* loadSnapshot(correlationId);
+    if (!snapshot || isChannelContextReflectionStale(current, snapshot)) {
+      return;
+    }
+
+    const content = yield* curate(
+      current.content,
+      createChannelContextReflectionPrompt({ currentContext: current.content, snapshot }),
+      snapshot.request,
+    );
     return {
       baseVersion: current.version,
       content,
@@ -300,6 +323,18 @@ function createChannelContextReflectionPrompt(input: {
     .join("\n");
 }
 
+export function formatObservedChannelContextPrompt(
+  current: string,
+  messages: ReadonlyArray<{ text: string }>,
+) {
+  return [
+    "Current durable channel context:",
+    fence(current || "(empty)"),
+    "New Discord messages in channel order. Use message IDs for consequential decisions and corrections so they can be checked in Discord:",
+    fence(messages.map(({ text }) => text).join("\n")),
+  ].join("\n");
+}
+
 function fence(content: string) {
   return `<content>\n${content}\n</content>`;
 }
@@ -314,7 +349,7 @@ function truncate(content: string, maxLength = 4000) {
   return `${trimmed.slice(0, maxLength)}\n[truncated]`;
 }
 
-const CHANNEL_CONTEXT_REFLECTION_SYSTEM_PROMPT = `You are Sturm's private current-channel context curator. The main assistant has already replied. Maintain a compact, durable brief that helps future turns understand this Discord channel after recent messages leave the live transcript window.
+const CHANNEL_CONTEXT_REFLECTION_SYSTEM_PROMPT = `You are Sturm's private current-channel context curator. Maintain a compact, durable brief that helps future turns understand this Discord channel after recent messages leave the live transcript window.
 
 Call exactly one decision tool. Replace the complete brief only when the transcript or completed turn materially adds, corrects, or resolves durable channel context. Otherwise call noChannelContextUpdate.
 

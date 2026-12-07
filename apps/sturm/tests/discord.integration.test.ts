@@ -1,5 +1,5 @@
 import { exports } from "cloudflare:workers";
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { setupNetwork } from "@msw/cloudflare";
 import { contentText, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-ai";
@@ -23,7 +23,7 @@ import type {
 } from "discord-api-types/v10";
 import { Effect, Exit, Schema } from "effect";
 import { http, HttpResponse } from "msw";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, expect, it, onTestFailed, vi } from "vite-plus/test";
 import { getDiscordGuildChannelConversationName } from "../src/discord/conversation";
 import { DiscordDeliveryStore } from "../src/discord/delivery";
 import {
@@ -254,7 +254,15 @@ function discordChannel(
     interactionId: string,
     userId: string,
     details: TestInteraction,
-    { permissions = "0", nickname }: { permissions?: string; nickname?: string } = {},
+    {
+      permissions = "0",
+      nickname,
+      appPermissions,
+    }: {
+      permissions?: string;
+      nickname?: string;
+      appPermissions?: string;
+    } = {},
   ) {
     return worker.fetch(
       await signDiscordInteraction(
@@ -263,6 +271,7 @@ function discordChannel(
           application_id: applicationId,
           guild_id: guildId,
           channel_id: channelId,
+          app_permissions: appPermissions,
           ...((parentId || interactionChannel) && {
             channel: {
               id: channelId,
@@ -302,6 +311,7 @@ function discordChannel(
       nickname?: string;
       permissions?: string;
       memoryApproved?: boolean;
+      appPermissions?: string;
     } = {},
   ) {
     const ack = await interaction(
@@ -328,7 +338,7 @@ function discordChannel(
         delivery: { status: "delivered" },
         submission: { status: "completed" },
         memoryReflection: caller.memoryApproved ? { status: "completed" } : null,
-        channelContextReflection: { status: "completed" },
+        channelContextReflection: caller.appPermissions ? null : { status: "completed" },
       });
     expect(edits.at(-1)?.token).toBe(`test-interaction-${interactionId}`);
   }
@@ -526,6 +536,225 @@ it("refreshes the channel brief on a visible edit without a new message ID", asy
   recentMessages = [newHead, head, editedMeetup];
   await discord.chat("120000000000000461", "Check the meetup day again.");
   expect(channelContextPrompts).toHaveLength(3);
+  expect(discord.unexpectedRequests).toEqual([]);
+});
+
+it("follows an ordered Discord range across eviction and retries a stalled brief before the next chat", async () => {
+  const channelId = "120000000000020001";
+  const discord = discordChannel(channelId);
+  const makeMessage = (offset: number, content = "") => ({
+    id: String(120_000_000_000_030_000n + BigInt(offset)),
+    channel_id: channelId,
+    content,
+    author: { id: requesterId, username: "test-user" },
+    timestamp: new Date(Date.UTC(2026, 11, 6) + offset * 1000).toISOString(),
+    edited_timestamp: null,
+    type: MessageType.Default,
+    attachments: [],
+    embeds: [],
+  });
+  const boundary = makeMessage(0, "Older channel discussion.");
+  const decision = makeMessage(15, "The observatory will open on Wednesday.");
+  const reversal = makeMessage(300, "Correction: the observatory will open on Friday.");
+  const head = makeMessage(1050);
+  let messages = [boundary];
+  let denyBotHistory = false;
+  let canReadHistory = false;
+  const pages: Array<{ after: string | null; before: string | null }> = [];
+  network.use(
+    http.get(`https://discord.com/api/v10/channels/${channelId}/messages`, ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const after = params.get("after");
+      const before = params.get("before");
+      pages.push({ after, before });
+      if (denyBotHistory) {
+        return HttpResponse.json({ code: 50_001, message: "Missing Access" }, { status: 403 });
+      }
+      if (!canReadHistory) {
+        return HttpResponse.json([]);
+      }
+      return HttpResponse.json(
+        messages
+          .toReversed()
+          .filter(({ id }) => (!after || id > after) && (!before || id < before))
+          .slice(0, Number(params.get("limit") ?? 50)),
+      );
+    }),
+  );
+  const { runtimeContexts, channelContextPrompts } = await scriptModelAndReflection(
+    [],
+    Array.from({ length: 5 }, (): AssistantMessage["content"] => [
+      { type: "text", text: "I can help with the observatory schedule." },
+    ]),
+    [
+      [],
+      [],
+      [],
+      [
+        {
+          type: "toolCall",
+          id: "observe-decision",
+          name: "replaceChannelContext",
+          arguments: { content: decision.content },
+        },
+      ],
+      [
+        {
+          type: "toolCall",
+          id: "observe-reversal",
+          name: "replaceChannelContext",
+          arguments: { content: `The observatory opens on Friday, per message ${reversal.id}.` },
+        },
+      ],
+    ],
+  );
+  const agentName = getDiscordGuildChannelConversationName({ guildId, channelId });
+  const agent = env.ChatAgent.getByName(agentName);
+  onTestFailed(async () => {
+    const observer = await Effect.runPromise(getGuildMemoryObserver(env, guildId));
+    await observer.disableSource({ guildId, channelId, boundarySnowflake: "120000000000020010" });
+    await runInDurableObject(env.ChatAgent.getByName(agentName), (instance) =>
+      Effect.runPromise(
+        instance["refreshChannelObservation"](guildId, channelId, "120000000000020011", false),
+      ),
+    );
+  });
+  const observer = await Effect.runPromise(getGuildMemoryObserver(env, guildId));
+  const poll = async () => {
+    await observer.pollMemorySources();
+    await runInDurableObject(env.ChatAgent.getByName(agentName), (instance) =>
+      instance.pollChannelObservation(),
+    );
+  };
+  const getBrief = () =>
+    runInDurableObject(env.ChatAgent.getByName(agentName), (instance) =>
+      Effect.runPromise(instance["channelContext"].get()),
+    );
+
+  const canRead = String(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory);
+  const canView = String(PermissionFlagsBits.ViewChannel);
+  const cannotView = String(PermissionFlagsBits.ReadMessageHistory);
+  const hiddenChannelId = "120000000000020001";
+  await discord.chat(hiddenChannelId, "Hello.", { appPermissions: cannotView });
+  await expect.poll(() => getBrief()).toMatchObject({ observationInteractionId: hiddenChannelId });
+  expect((await getBrief()).observation).toBeUndefined();
+
+  await discord.chat("120000000000020002", "Can you help with the observatory?", {
+    appPermissions: canView,
+  });
+  await expect
+    .poll(async () => (await getBrief()).observation)
+    .toMatchObject({ floor: "120000000000020002" });
+  canReadHistory = true;
+  await poll();
+  expect((await getBrief()).observation).toMatchObject({ startedAfter: boundary.id });
+
+  messages = [
+    boundary,
+    ...Array.from({ length: 1050 }, (_, index) => {
+      const offset = index + 1;
+      if (offset === 15) {
+        return decision;
+      }
+      if (offset === 300) {
+        return reversal;
+      }
+      return makeMessage(offset, offset >= 16 && offset <= 64 ? "Checking setup." : "");
+    }),
+  ];
+  await poll();
+  expect(channelContextPrompts).toEqual([]);
+  expect((await getBrief()).observation).toMatchObject({
+    collectedThrough: boundary.id,
+    continuation: { beforeMessageId: makeMessage(51).id, newestMessageId: head.id },
+  });
+
+  await evictDurableObject(agent);
+  await poll();
+  expect(pages.at(-1)).toEqual({ before: makeMessage(51).id, after: null });
+  await poll();
+  await poll();
+  await poll();
+  expect(channelContextPrompts).toHaveLength(3);
+  expect((await getBrief()).observation).toMatchObject({
+    collectedThrough: head.id,
+    processedThrough: boundary.id,
+    failures: 3,
+  });
+
+  await discord.chat("120000000000020003", "Can you catch up?", { appPermissions: canRead });
+  expect(runtimeContexts[2]).toContain("Background brief updates are stalled.");
+  await expect.poll(async () => (await getBrief()).observation?.failures).toBe(0);
+  await poll();
+  expect(channelContextPrompts).toHaveLength(5);
+  expect(channelContextPrompts[3]).toContain(decision.content);
+  expect(channelContextPrompts[3]).not.toContain(reversal.content);
+  expect(channelContextPrompts[4]).toContain(decision.content);
+  expect(channelContextPrompts[4]).toContain(reversal.content);
+  expect((await getBrief()).observation).toMatchObject({ processedThrough: head.id, failures: 0 });
+
+  await discord.chat("120000000000020004", "When is it opening now?", { appPermissions: canRead });
+  expect(runtimeContexts[3]).toContain(
+    `The observatory opens on Friday, per message ${reversal.id}.`,
+  );
+  expect(runtimeContexts[3]).not.toContain(decision.content);
+  expect(channelContextPrompts).toHaveLength(5);
+  expect(
+    await getGuildMemoryObject(env.GuildMemory, guildId).getSourceApproval(channelId),
+  ).toBeUndefined();
+  const guildHead = makeMessage(1052, "Earlier guild baseline.");
+  messages.push(guildHead);
+  await observer.enableSource({ guildId, channelId, boundarySnowflake: "120000000000020006" });
+  const newHead = {
+    ...makeMessage(1053, "This observation feeds both consumers."),
+    timestamp: new Date().toISOString(),
+  };
+  messages.push(newHead);
+
+  const pollsBeforeShared = pages.length;
+  await observer.pollMemorySources();
+  expect(pages.slice(pollsBeforeShared)).toEqual([{ after: head.id, before: null }]);
+  expect(
+    (await observer.listSources(guildId)).find((source) => source.channelId === channelId),
+  ).toMatchObject({ cursorMessageId: newHead.id });
+  expect((await getBrief()).observation).toMatchObject({
+    collectedThrough: newHead.id,
+    processedThrough: head.id,
+  });
+  await observer.disableSource({ guildId, channelId, boundarySnowflake: "120000000000020007" });
+
+  const reset = await discord.interaction(
+    "120000000000020005",
+    requesterId,
+    {
+      type: InteractionType.ApplicationCommand,
+      data: { id: "120000000000000008", type: ApplicationCommandType.ChatInput, name: "reset" },
+    },
+    { permissions: String(PermissionFlagsBits.ManageMessages) },
+  );
+  await expect(reset.json()).resolves.toMatchObject({
+    type: InteractionResponseType.DeferredChannelMessageWithSource,
+  });
+  await expect
+    .poll(() => getBrief(), { timeout: 25_000 })
+    .toMatchObject({
+      content: "",
+      observation: { floor: "120000000000020005", failures: 0 },
+    });
+  await poll();
+  expect((await getBrief()).observation).toMatchObject({ startedAfter: newHead.id });
+  denyBotHistory = true;
+  await poll();
+  expect((await getBrief()).observation).toMatchObject({ collectedThrough: newHead.id });
+  expect(channelContextPrompts).toHaveLength(5);
+
+  const revokedId = "120000000000020006";
+  await discord.chat(revokedId, "Hello again.", { appPermissions: cannotView });
+  await expect.poll(() => getBrief()).toMatchObject({ observationInteractionId: revokedId });
+  expect((await getBrief()).observation).toBeUndefined();
+  const pollsBeforeRevocation = pages.length;
+  await poll();
+  expect(pages).toHaveLength(pollsBeforeRevocation);
   expect(discord.unexpectedRequests).toEqual([]);
 });
 

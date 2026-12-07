@@ -5,6 +5,10 @@ import type { APIMessage } from "discord-api-types/v10";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { getChannelMessages } from "../src/discord/api";
 import {
+  pollDiscordObservationConsumers,
+  projectDiscordObservation,
+} from "../src/discord/observation";
+import {
   formatGuildMemoryContext,
   formatGuildMemoryReflectionContext,
 } from "../src/guild-memory-formatter";
@@ -34,6 +38,67 @@ type ObserverInternals = {
   ): number;
   deleteBackfillEvidence(backfillId: string, messageId: string, generation: number): number;
 };
+
+describe("Discord observation coordinator", () => {
+  it("shares a live read across consumers and isolates both checkpoints and consumer failures", async () => {
+    const read = vi.mocked(getChannelMessages).mockReturnValue(Effect.succeed([]));
+    const accepted: Array<{ consumer: string; cursor: string | undefined }> = [];
+    const failures: Array<string> = [];
+    const record = (consumer: string, cursor: string | undefined) =>
+      Effect.sync(() => {
+        accepted.push({ consumer, cursor });
+      });
+    const failed = (consumer: string) => () =>
+      Effect.sync(() => {
+        failures.push(consumer);
+      });
+    try {
+      await Effect.runPromise(
+        pollDiscordObservationConsumers(env, "test-channel", [
+          {
+            range: { cursor: "190" },
+            accept: (collection) =>
+              record(
+                "recent cursor",
+                projectDiscordObservation(collection, "190", ({ id }) => id).cursor,
+              ),
+            onFailure: failed("recent cursor"),
+          },
+          {
+            range: { cursor: "100" },
+            accept: () =>
+              Effect.fail(new ObserverTestFailure({ message: "Could not stage the batch" })),
+            onFailure: failed("failed consumer"),
+          },
+          {
+            accept: (collection) => record("new source", collection.newestMessageId),
+            onFailure: failed("new source"),
+          },
+          {
+            range: {
+              cursor: "50",
+              continuation: { beforeMessageId: "90", newestMessageId: "200" },
+            },
+            accept: (collection) => record("resuming source", collection.newestMessageId),
+            onFailure: failed("resuming source"),
+          },
+        ]),
+      );
+      expect(read.mock.calls.map(([, , options]) => options)).toEqual([
+        { limit: 100, afterMessageId: "100" },
+        { limit: 100, beforeMessageId: "90" },
+      ]);
+      expect(accepted).toEqual([
+        { consumer: "recent cursor", cursor: "190" },
+        { consumer: "new source", cursor: "100" },
+        { consumer: "resuming source", cursor: "200" },
+      ]);
+      expect(failures).toEqual(["failed consumer"]);
+    } finally {
+      read.mockReset();
+    }
+  });
+});
 
 describe("guild memory observer", () => {
   it("rejects stale writes after disabling and re-enabling a source", async () => {

@@ -5,6 +5,13 @@ const DISCORD_PERMISSION_LABELS = createDiscordPermissionLabels();
 
 type DiscordPermissionRequirement = { ok: true } | { ok: false; error: string };
 
+export function canViewDiscordChannel(permissions: string) {
+  return hasParsedDiscordPermission(
+    parseDiscordPermissionBits(permissions),
+    PermissionFlagsBits.ViewChannel,
+  );
+}
+
 export function requireDiscordPermission(
   permissions: string | undefined,
   permission: bigint,

@@ -75,7 +75,9 @@ export const MessageSearchSortMode = {
 export const PermissionFlagsBits = {
   Administrator: 8n,
   ManageGuild: 32n,
+  ViewChannel: 1024n,
   ManageMessages: 8192n,
+  ReadMessageHistory: 65_536n,
   ManageNicknames: 134_217_728n,
   CreateGuildExpressions: 8_796_093_022_208n,
   ModerateMembers: 1_099_511_627_776n,

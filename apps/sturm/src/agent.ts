@@ -7,7 +7,13 @@ import { Browser, browserRun } from "agents/browser";
 import { PiTurns } from "./pi-turns";
 import { ArtifactFiles } from "./artifacts";
 import type { StoredResponseArtifact } from "./artifacts";
+import { CHANNEL_OBSERVATION_CALLBACK, createChannelObserver } from "./channel-observation";
+import { DISCORD_OBSERVATION_INTERVAL_SECONDS } from "./discord/observation";
+import type { DiscordObservationPage } from "./discord/observation";
+import type { FormattedDiscordChannelMessage } from "./discord/message-format";
+import { getGuildMemoryObserver } from "./guild-memory-observer";
 import { ChannelContextStore, formatChannelContextForPrompt } from "./channel-context";
+import type { ChannelObservationRequest } from "./channel-context";
 import { createChannelScheduledTaskController } from "./channel-scheduler";
 import { freezeDiscordRequestAttachments } from "./discord/attachment-artifacts";
 import { DiscordComponentPromptStore } from "./discord/component-prompts";
@@ -17,6 +23,7 @@ import type {
 } from "./discord/component-prompts";
 import { formatDiscordRuntimeContext, resolveDiscordChannelContext } from "./discord/context";
 import { getGuildIdFromDiscordConversationName } from "./discord/conversation";
+import { canViewDiscordChannel } from "./discord/permissions";
 import {
   DiscordDeliveryStore,
   getDeliveryCorrelationId,
@@ -137,6 +144,12 @@ export class DiscordChannelAgent extends Agent<Env> {
   private componentPrompts = new DiscordComponentPromptStore(this.ctx.storage);
   private memoryReflections = new GuildMemoryReflectionStore(this.ctx.storage);
   private channelContext = new ChannelContextStore(this.ctx.storage);
+  private observeChannel = createChannelObserver({
+    env: this.env,
+    store: this.channelContext,
+    affinity: () => this.sessionAffinity,
+  });
+  private channelObservationSettings = Semaphore.makeUnsafe(1);
   private progressReporters = new Map<string, DiscordProgressReporter>();
   private readonly turnDeliveries = new Map<string, Deferred.Deferred<void, Error>>();
   private readonly discordAdmission = Semaphore.makeUnsafe(1);
@@ -204,6 +217,61 @@ export class DiscordChannelAgent extends Agent<Env> {
         );
       }),
     );
+  }
+
+  private refreshChannelObservation = Effect.fn("refreshChannelObservation")(function* (
+    this: DiscordChannelAgent,
+    guildId: string,
+    channelId: string,
+    interactionId: string,
+    allowed: boolean,
+  ) {
+    yield* this.channelObservationSettings.withPermit(
+      Effect.gen({ self: this }, function* () {
+        const { observation: previous, observationInteractionId } =
+          yield* this.channelContext.get();
+        if (observationInteractionId && BigInt(interactionId) <= BigInt(observationInteractionId)) {
+          return;
+        }
+        if (allowed && !previous) {
+          const observer = yield* getGuildMemoryObserver(this.env, guildId);
+          yield* platform(() => observer.setChannelBriefObservation(guildId, channelId, true));
+          yield* platform(() =>
+            this.scheduleEvery(DISCORD_OBSERVATION_INTERVAL_SECONDS, CHANNEL_OBSERVATION_CALLBACK),
+          );
+        }
+        const observation = yield* this.channelContext.setObservationEligibility(allowed, {
+          guildId,
+          channelId,
+          floor: interactionId,
+        });
+        if (previous && !observation) {
+          const observer = yield* getGuildMemoryObserver(this.env, guildId);
+          yield* platform(() => observer.setChannelBriefObservation(guildId, channelId, false));
+          const schedules = yield* platform(() => this.listSchedules({ type: "interval" }));
+          yield* Effect.forEach(
+            schedules.filter(({ callback }) => callback === CHANNEL_OBSERVATION_CALLBACK),
+            ({ id }) => platform(() => this.cancelSchedule(id)),
+            { discard: true },
+          );
+        }
+      }),
+    );
+  });
+
+  getChannelObservationRequest() {
+    return Effect.runPromise(this.channelContext.getObservationRequest());
+  }
+
+  stageChannelObservation(
+    request: ChannelObservationRequest,
+    page: DiscordObservationPage<FormattedDiscordChannelMessage>,
+  ) {
+    return Effect.runPromise(this.channelContext.stageObservation(request, page));
+  }
+
+  pollChannelObservation() {
+    return this.keepAliveWhile(() => Effect.runPromise(this.observeChannel()));
   }
 
   reconcilePendingDiscordWork() {
@@ -1458,6 +1526,9 @@ export class DiscordChannelAgent extends Agent<Env> {
     turn: DiscordChatRequest,
     knownAuthor?: DiscordUserIdentitySnapshot,
   ) {
+    if (turn.appPermissions && !canViewDiscordChannel(turn.appPermissions.raw)) {
+      return Effect.undefined;
+    }
     return createLiveDiscordChannelSnapshot(this.env, turn, knownAuthor).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -1534,15 +1605,24 @@ export class DiscordChannelAgent extends Agent<Env> {
     this: DiscordChannelAgent,
     record: DiscordChatDeliveryRecord,
   ) {
-    if (
-      record.responseTarget.type !== "discord" ||
-      !record.request.guildId ||
-      !record.request.channelId
-    ) {
+    const { guildId, channelId, discordInteractionId, sourceCorrelationId, appPermissions } =
+      record.request;
+    if (record.responseTarget.type !== "discord" || !guildId || !channelId) {
       return;
     }
-
-    const { epoch } = yield* this.channelContext.get();
+    if (discordInteractionId && !sourceCorrelationId && appPermissions) {
+      yield* this.refreshChannelObservation(
+        guildId,
+        channelId,
+        discordInteractionId,
+        canViewDiscordChannel(appPermissions.raw),
+      );
+      return;
+    }
+    const { epoch, observation } = yield* this.channelContext.get();
+    if (observation) {
+      return;
+    }
     yield* this.turns.enqueueChannelContextReflection({
       correlationId: record.correlationId,
       channelContextEpoch: epoch,
@@ -1621,7 +1701,7 @@ export class DiscordChannelAgent extends Agent<Env> {
           clearMessages: () =>
             this.turns.reset().pipe(Effect.andThen(this.files.retire(reset.sequence))),
           clearWorkspace: () => this.clearWorkspace(),
-          clearChannelContext: () => this.channelContext.reset(),
+          clearChannelContext: () => this.channelContext.reset(reset.discordInteractionId),
         }),
       afterFailedDelivery: (record) =>
         Effect.sync(() => {

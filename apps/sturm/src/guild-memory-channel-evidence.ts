@@ -1,9 +1,9 @@
+import { DISCORD_OBSERVATION_BATCH, selectDiscordObservationBatch } from "./discord/observation";
 import type { RESTGetAPIChannelMessagesResult } from "discord-api-types/v10";
 import type { GuildMemoryChannelMessageEvidence } from "./guild-memory-reflection-evidence-snapshot";
 
 export const CHANNEL_REFLECTION_CHUNK_POLICY = {
-  maxMessages: 50,
-  maxContentChars: 24_000,
+  ...DISCORD_OBSERVATION_BATCH,
   maxMessageChars: 2000,
   truncationMarker: "\n[truncated]",
 } as const;
@@ -47,34 +47,22 @@ export function createChannelMessageEvidence(
 }
 
 export function selectChannelReflectionEvidence(rows: Array<GuildMemoryStoredChannelMessage>) {
-  const evidence: Array<GuildMemoryChannelMessageEvidence> = [];
-  let contentChars = 0;
-
-  for (const row of rows) {
-    if (evidence.length >= CHANNEL_REFLECTION_CHUNK_POLICY.maxMessages) {
-      break;
-    }
-
+  return selectDiscordObservationBatch<
+    GuildMemoryStoredChannelMessage,
+    GuildMemoryChannelMessageEvidence
+  >(rows, (row) => {
     const content = truncateContent(row.content, CHANNEL_REFLECTION_CHUNK_POLICY.maxMessageChars);
-
-    if (
-      evidence.length > 0 &&
-      contentChars + content.length > CHANNEL_REFLECTION_CHUNK_POLICY.maxContentChars
-    ) {
-      break;
-    }
-
-    evidence.push({
-      messageId: row.message_id,
-      ...describeMemoryChannel(row.channel_id, row.channel_name),
-      authorUserId: row.author_user_id,
-      content,
-      sentAtUtc: row.sent_at_utc,
-    });
-    contentChars += content.length;
-  }
-
-  return evidence;
+    return {
+      evidence: {
+        messageId: row.message_id,
+        ...describeMemoryChannel(row.channel_id, row.channel_name),
+        authorUserId: row.author_user_id,
+        content,
+        sentAtUtc: row.sent_at_utc,
+      },
+      contentChars: content.length,
+    };
+  });
 }
 
 export function createChannelReflectionCorrelationId(

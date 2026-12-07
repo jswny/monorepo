@@ -3,10 +3,21 @@ import { platform } from "./platform";
 import { Agent, getAgentByName } from "agents";
 import { getChannelMessages } from "./discord/api";
 import {
+  compareDiscordSnowflakes,
   getOldestDiscordMessageId,
-  readDiscordMessagesAfterCursor,
   readDiscordMessagesBeforeCursor,
 } from "./discord/channel-message-pagination";
+import {
+  DISCORD_OBSERVATION_INTERVAL_SECONDS,
+  pollDiscordObservationConsumers,
+  projectDiscordObservation,
+} from "./discord/observation";
+import type {
+  DiscordObservationCollection,
+  DiscordObservationConsumer,
+} from "./discord/observation";
+import { getDiscordGuildChannelConversationName } from "./discord/conversation";
+import { formatDiscordMessageForSnapshot } from "./discord/message-format";
 import {
   CHANNEL_REFLECTION_CHUNK_POLICY,
   createChannelMessageEvidence,
@@ -28,12 +39,10 @@ import {
 import { createSturmPiAI } from "./model";
 import { searchGuildMembers } from "./nickname";
 
-const OBSERVER_POLL_INTERVAL_SECONDS = 60;
 const OBSERVER_REFLECTION_MAX_WAIT_MS = 10 * 60 * 1000;
-const OBSERVER_MAX_POLL_PAGES = 10;
 const OBSERVER_REFLECTION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const AMBIENT_REFLECTION_MAX_FAILURES = 3;
-const AMBIENT_REFLECTION_RETRY_BASE_MS = OBSERVER_POLL_INTERVAL_SECONDS * 1000;
+const AMBIENT_REFLECTION_RETRY_BASE_MS = DISCORD_OBSERVATION_INTERVAL_SECONDS * 1000;
 export const MEMORY_BACKFILL_DEFAULT_MESSAGE_LIMIT = 500;
 export const MEMORY_BACKFILL_MAX_MESSAGE_LIMIT = 1_000_000;
 const MEMORY_BACKFILL_PAGE_SIZE = 100;
@@ -171,6 +180,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
   private memoryReflections = new GuildMemoryReflectionStore(this.ctx.storage);
   private readonly ai = createSturmPiAI(this.env);
   private readonly sourceChanges = Semaphore.makeUnsafe(1);
+  private readonly observationPolls = Semaphore.makeUnsafe(1);
 
   override onStart(props?: Parameters<Agent<Env>["onStart"]>[0]) {
     const start = async () => super.onStart(props);
@@ -178,7 +188,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       Effect.gen({ self: this }, function* () {
         yield* platform(start);
         this.initializeStorage();
-        if (!this.sourceChannelIds().length) {
+        if (!this.sourceChannelIds().length && !this.followedChannels().length) {
           return;
         }
         yield* this.ensureObserverPollSchedule().pipe(
@@ -198,6 +208,36 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     return this.sql<{ channel_id: string }>`
       SELECT channel_id FROM guild_memory_observer_sources
     `.map(({ channel_id }) => channel_id);
+  }
+
+  private followedChannels() {
+    return this.sql<{ channel_id: string }>`
+      SELECT channel_id FROM discord_observed_channel_briefs
+    `.map(({ channel_id }) => channel_id);
+  }
+
+  setChannelBriefObservation(guildId: string, channelId: string, enabled: boolean) {
+    return Effect.runPromise(
+      this.sourceChanges.withPermit(
+        Effect.gen({ self: this }, function* () {
+          this.requireGuild(guildId);
+          if (enabled) {
+            yield* this.ensureObserverPollSchedule();
+            void this.sql`INSERT OR IGNORE INTO discord_observed_channel_briefs (channel_id) VALUES (${channelId})`;
+          } else {
+            void this.sql`DELETE FROM discord_observed_channel_briefs WHERE channel_id = ${channelId}`;
+            if (this.sourceChannelIds().length === 0 && this.followedChannels().length === 0) {
+              const schedules = yield* platform(() => this.listSchedules({ type: "interval" }));
+              yield* Effect.forEach(
+                schedules.filter(({ callback }) => callback === "pollMemorySources"),
+                ({ id }) => platform(() => this.cancelSchedule(id)),
+                { discard: true },
+              );
+            }
+          }
+        }),
+      ),
+    );
   }
 
   private getSourceApprovals(guildId: string) {
@@ -535,7 +575,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
   }
 
   pollMemorySources() {
-    return Effect.runPromise(this.pollSources());
+    return Effect.runPromise(this.observationPolls.withPermit(this.pollSources()));
   }
 
   private pollSources = Effect.fn("pollGuildMemorySources")(function* (
@@ -547,9 +587,13 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         if (!metadata) {
           return undefined;
         }
+        const channels = this.sourceChannelIds();
+        if (channels.length === 0) {
+          return metadata;
+        }
         const approvals = yield* this.getSourceApprovals(metadata.guild_id);
         const approvedIds = new Set(approvals.map(({ channelId }) => channelId));
-        for (const channelId of this.sourceChannelIds()) {
+        for (const channelId of channels) {
           if (!approvedIds.has(channelId)) {
             this.removeSourceState(channelId, this.requireGuild(metadata.guild_id).generation);
           }
@@ -577,9 +621,20 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       ORDER BY channel_id ASC
     `;
 
-    yield* Effect.forEach(sources, (source) => this.pollSource(observed, source), {
-      discard: true,
-    });
+    const guildSources = new Map(sources.map((source) => [source.channel_id, source]));
+    const followed = new Set(this.followedChannels());
+    const channels = new Set([...guildSources.keys(), ...followed]);
+    yield* Effect.forEach(
+      channels,
+      (channelId) =>
+        this.pollChannelSources(
+          observed,
+          channelId,
+          guildSources.get(channelId),
+          followed.has(channelId),
+        ),
+      { discard: true },
+    );
 
     yield* this.reflectNextReadyAmbientChannel(observed.guild_id);
     const activeBackfill = this.getOldestActiveBackfill();
@@ -591,26 +646,119 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
     yield* this.memoryReflections.pruneTerminalRecords(OBSERVER_REFLECTION_RETENTION_MS);
   });
 
-  private pollSource = Effect.fn("pollMemorySource")(function* (
+  private pollChannelSources = Effect.fn("pollDiscordChannelSources")(function* (
+    this: GuildMemoryObserverAgent,
+    metadata: ObserverMetadataRow,
+    channelId: string,
+    guildSource: ObserverSourceRow | undefined,
+    followed: boolean,
+  ) {
+    const consumers: Array<DiscordObservationConsumer> = [];
+    if (guildSource) {
+      consumers.push(this.guildObservationConsumer(metadata, guildSource));
+    }
+    if (followed) {
+      const brief = yield* this.getBriefObservationConsumer(metadata.guild_id, channelId);
+      if (brief) {
+        consumers.push(brief);
+      }
+    }
+    yield* pollDiscordObservationConsumers(this.env, channelId, consumers);
+  });
+
+  private getBriefObservationConsumer = Effect.fn("getBriefObservationConsumer")(function* (
+    this: GuildMemoryObserverAgent,
+    guildId: string,
+    channelId: string,
+  ): Effect.fn.Return<DiscordObservationConsumer | undefined> {
+    const brief = this.env.ChatAgent.getByName(
+      getDiscordGuildChannelConversationName({ guildId, channelId }),
+    );
+    const request = yield* platform(async () => await brief.getChannelObservationRequest()).pipe(
+      Effect.catch(() =>
+        Effect.sync(() => {
+          logWarn("Could not read channel observation position", { guildId, channelId });
+        }),
+      ),
+    );
+    if (!request) {
+      return;
+    }
+    const context = {
+      app: { applicationId: this.env.DISCORD_APPLICATION_ID?.trim() },
+      memberDisplayNames: new Map<string, string>(),
+    };
+    return {
+      range: request.kind === "collect" ? request.range : undefined,
+      accept: (collected) => {
+        if (request.kind === "start") {
+          const head = collected.newestMessageId;
+          const cursor =
+            head && compareDiscordSnowflakes(head, request.floor) > 0 ? head : request.floor;
+          return platform(() =>
+            brief.stageChannelObservation(request, { cursor, fetchedCount: 0, evidence: [] }),
+          );
+        }
+        const page = projectDiscordObservation(collected, request.range.cursor, (message) =>
+          formatDiscordMessageForSnapshot(message, context),
+        );
+        return platform(() => brief.stageChannelObservation(request, page));
+      },
+      onFailure: () =>
+        Effect.sync(() => {
+          logWarn("Could not collect channel brief evidence", { guildId, channelId });
+        }),
+    };
+  });
+
+  private guildObservationConsumer(
+    metadata: ObserverMetadataRow,
+    source: ObserverSourceRow,
+  ): DiscordObservationConsumer {
+    return {
+      range: {
+        cursor: source.cursor_message_id,
+        continuation:
+          source.poll_before_message_id && source.poll_newest_message_id
+            ? {
+                beforeMessageId: source.poll_before_message_id,
+                newestMessageId: source.poll_newest_message_id,
+              }
+            : undefined,
+      },
+      accept: (collected) => this.stageGuildObservation(metadata, source, collected),
+      onFailure: (cause) =>
+        Effect.sync(() => {
+          const now = new Date().toISOString();
+          const message = truncateError(getErrorMessage(Cause.squash(cause)));
+          void this.sql`
+          UPDATE guild_memory_observer_sources
+          SET updated_at_utc = ${now}, last_polled_at_utc = ${now}, last_error = ${message}
+          WHERE channel_id = ${source.channel_id}
+        `;
+          logWarn("Guild memory observer channel poll failed", {
+            agentName: this.name,
+            guildId: metadata.guild_id,
+            channelId: source.channel_id,
+            error: message,
+          });
+        }),
+    };
+  }
+
+  private stageGuildObservation = Effect.fn("stageGuildMemoryObservation")(function* (
     this: GuildMemoryObserverAgent,
     metadata: ObserverMetadataRow,
     source: ObserverSourceRow,
+    collected: DiscordObservationCollection,
   ) {
     const guildId = metadata.guild_id;
-    yield* Effect.gen({ self: this }, function* () {
-      const fetched = yield* readDiscordMessagesAfterCursor(
-        this.env,
-        source.channel_id,
-        source.cursor_message_id,
-        OBSERVER_MAX_POLL_PAGES,
-        source.poll_before_message_id && source.poll_newest_message_id
-          ? {
-              beforeMessageId: source.poll_before_message_id,
-              newestMessageId: source.poll_newest_message_id,
-            }
-          : undefined,
-      );
+    const channel = describeMemoryChannel(source.channel_id, source.channel_name);
+    const fetched = projectDiscordObservation(collected, source.cursor_message_id, (message) =>
+      createChannelMessageEvidence(message, channel),
+    );
 
+    yield* Effect.sync(() => {
       const currentSource = this.getSource(source.channel_id);
       const currentMetadata = this.getMetadata();
 
@@ -623,26 +771,14 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
         return;
       }
 
-      const freshMessages = fetched.messages;
-
       const observedAtUtc = new Date().toISOString();
-      let eligibleCount = 0;
+      const eligibleCount = fetched.evidence.length;
       let insertedCount = 0;
 
-      const nextCursor = fetched.continuation ? source.cursor_message_id : fetched.newestMessageId;
+      const nextCursor = fetched.cursor;
       // Evidence and its checkpoint advance together. An interrupted poll can retry the same pages.
       this.ctx.storage.transactionSync(() => {
-        for (const message of freshMessages) {
-          const evidence = createChannelMessageEvidence(
-            message,
-            describeMemoryChannel(currentSource.channel_id, currentSource.channel_name),
-          );
-
-          if (!evidence) {
-            continue;
-          }
-          eligibleCount += 1;
-
+        for (const evidence of fetched.evidence) {
           const insert = this.ctx.storage.sql.exec(
             `INSERT OR IGNORE INTO guild_memory_observer_messages (
               message_id,
@@ -679,7 +815,7 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
           WHERE channel_id = ${source.channel_id}
         `;
       });
-      if (freshMessages.length > 0) {
+      if (fetched.fetchedCount > 0) {
         logInfo(
           insertedCount > 0
             ? "Guild memory observer ingested eligible Discord messages"
@@ -688,38 +824,16 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
             agentName: this.name,
             guildId,
             channelId: source.channel_id,
-            freshCount: freshMessages.length,
+            freshCount: fetched.fetchedCount,
             eligibleCount,
             insertedCount,
-            ignoredCount: freshMessages.length - eligibleCount,
+            ignoredCount: fetched.fetchedCount - eligibleCount,
             duplicateCount: eligibleCount - insertedCount,
             cursorMessageId: nextCursor,
           },
         );
       }
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.sync(() => {
-          const error = Cause.squash(cause);
-          const now = new Date().toISOString();
-          const message = truncateError(getErrorMessage(error));
-          void this.sql`
-        UPDATE guild_memory_observer_sources
-        SET
-          updated_at_utc = ${now},
-          last_polled_at_utc = ${now},
-          last_error = ${message}
-        WHERE channel_id = ${source.channel_id}
-      `;
-          logWarn("Guild memory observer channel poll failed", {
-            agentName: this.name,
-            guildId,
-            channelId: source.channel_id,
-            error: message,
-          });
-        }),
-      ),
-    );
+    });
   });
 
   private reflectNextReadyAmbientChannel = Effect.fn("reflectNextReadyAmbientChannel")(function* (
@@ -1526,13 +1640,15 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
       if (
         schedule.type === "interval" &&
         schedule.callback === "pollMemorySources" &&
-        schedule.intervalSeconds !== OBSERVER_POLL_INTERVAL_SECONDS
+        schedule.intervalSeconds !== DISCORD_OBSERVATION_INTERVAL_SECONDS
       ) {
         yield* platform(() => this.cancelSchedule(schedule.id));
       }
     }
 
-    yield* platform(() => this.scheduleEvery(OBSERVER_POLL_INTERVAL_SECONDS, "pollMemorySources"));
+    yield* platform(() =>
+      this.scheduleEvery(DISCORD_OBSERVATION_INTERVAL_SECONDS, "pollMemorySources"),
+    );
   });
 
   private markBackfillReflecting(backfillId: string) {
@@ -1587,6 +1703,9 @@ export class GuildMemoryObserverAgent extends Agent<Env> {
 
   private initializeStorage() {
     void this.sql`
+      CREATE TABLE IF NOT EXISTS discord_observed_channel_briefs (
+        channel_id TEXT PRIMARY KEY
+      );
       CREATE TABLE IF NOT EXISTS guild_memory_observer_metadata (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         guild_id TEXT NOT NULL,
