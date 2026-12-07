@@ -15,7 +15,7 @@ import type {
   DiscordComponentPromptInteractionInput,
   StoredComponentPrompt,
 } from "./discord/component-prompts";
-import { formatDiscordRuntimeContext } from "./discord/context";
+import { formatDiscordRuntimeContext, resolveDiscordChannelContext } from "./discord/context";
 import { getGuildIdFromDiscordConversationName } from "./discord/conversation";
 import {
   DiscordDeliveryStore,
@@ -247,13 +247,9 @@ export class DiscordChannelAgent extends Agent<Env> {
     return {
       guildMemoryPrompt: formatGuildMemoryPrompt(guildMemory ?? ""),
       runtimeContext: formatDiscordTurnContext(runtime.text),
-      request: turn,
+      request: runtime.request,
       progress,
-      tools: this.createDiscordPiTools(
-        turn,
-        runtime.recentChannelBeforeMessageId,
-        runtime.discordBotUserId,
-      ),
+      tools: this.createDiscordPiTools(runtime.request, runtime.recentChannelBeforeMessageId),
     };
   });
 
@@ -613,9 +609,7 @@ export class DiscordChannelAgent extends Agent<Env> {
                   text: createScheduledChannelTaskUserText(task),
                   guildId: task.guildId,
                   channelId: task.channelId,
-                  channel: task.channel,
                   app: task.app,
-                  appPermissions: task.appPermissions,
                   userId: task.createdByUserId,
                   user: task.createdByUser,
                 },
@@ -1098,12 +1092,10 @@ export class DiscordChannelAgent extends Agent<Env> {
   private createDiscordPiTools(
     turn: DiscordChatRequest | undefined,
     recentChannelBeforeMessageId?: string,
-    discordBotUserId?: string,
   ): DiscordTools {
     return createDiscordTools(this.env, {
       discordRequest: turn,
       recentChannelBeforeMessageId,
-      discordBotUserId,
       files: this.files,
       resolveArtifact: turn
         ? (artifactId) => this.resolveDiscordArtifact(turn, artifactId)
@@ -1362,21 +1354,28 @@ export class DiscordChannelAgent extends Agent<Env> {
     this: DiscordChannelAgent,
     turn: DiscordChatRequest,
   ) {
-    const runtimeTurn = yield* this.withResolvedDiscordAppContext(turn);
-    const sections = [formatDiscordRuntimeContext(runtimeTurn)];
+    // Scheduled turns can only use live metadata and do not have interaction permissions.
+    const request =
+      turn.trigger === "scheduled_channel_task"
+        ? { ...turn, channel: undefined, appPermissions: undefined }
+        : turn;
+    const runtimeTurn = yield* this.withResolvedDiscordAppContext(request);
     // Button continuations carry the source turn's saved user snapshot.
     const interactionCaller =
       runtimeTurn.discordInteractionId && !runtimeTurn.sourceCorrelationId
         ? runtimeTurn.user
         : undefined;
 
-    const [channelContext, liveChannelSnapshot] = yield* Effect.all(
+    const [channel, channelContext, liveChannelSnapshot] = yield* Effect.all(
       [
+        resolveDiscordChannelContext(this.env, runtimeTurn),
         this.channelContext.get(),
         this.getLiveDiscordChannelSnapshot(runtimeTurn, interactionCaller),
       ],
       { concurrency: "unbounded" },
     );
+    const resolvedTurn = { ...runtimeTurn, channel };
+    const sections = [formatDiscordRuntimeContext(resolvedTurn)];
 
     sections.push(
       turn.guildMemorySourceApproval
@@ -1400,8 +1399,8 @@ export class DiscordChannelAgent extends Agent<Env> {
 
     return {
       text: sections.filter(Boolean).join("\n\n"),
+      request: resolvedTurn,
       recentChannelBeforeMessageId: formattedLiveChannelSnapshot.oldestVisibleMessageId,
-      discordBotUserId: runtimeTurn.app?.botUserId,
     };
   });
 

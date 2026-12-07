@@ -8,6 +8,7 @@ import type {
   APIEmbed,
   APIMessageTopLevelComponent,
   RESTAPIPartialCurrentUserGuild,
+  RESTGetAPIChannelResult,
   RESTGetAPICurrentUserResult,
   RESTGetAPIChannelMessageResult,
   RESTGetAPIChannelMessagesResult,
@@ -67,6 +68,14 @@ export class DiscordApiError extends Error {
 }
 
 class DiscordRequestError extends Data.TaggedError("DiscordRequestError")<{ message: string }> {}
+
+export const getDiscordChannel = Effect.fn("getDiscordChannel")(function* (
+  env: DiscordApiEnv,
+  channelId: string,
+  options: { maxWaitMs?: number } = {},
+): Effect.fn.Return<RESTGetAPIChannelResult, Error> {
+  return yield* discordApiFetch<RESTGetAPIChannelResult>(env, `/channels/${channelId}`, options);
+});
 
 export const getChannelMessage = Effect.fn("getChannelMessage")(function* (
   env: DiscordApiEnv,

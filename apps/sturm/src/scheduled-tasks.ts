@@ -1,18 +1,8 @@
 import { Effect, Result, Semaphore, Schema } from "effect";
 import { platform } from "./platform";
-import {
-  discordAppContextSchema,
-  discordChannelContextSchema,
-  discordPermissionContextSchema,
-  discordUserIdentitySchema,
-} from "./discord/snapshot-schema";
+import { discordAppContextSchema, discordUserIdentitySchema } from "./discord/snapshot-schema";
 import type { Schedule } from "agents";
-import type {
-  DiscordAppContext,
-  DiscordChannelContext,
-  DiscordPermissionContext,
-  DiscordUserIdentitySnapshot,
-} from "./discord/types";
+import type { DiscordAppContext, DiscordUserIdentitySnapshot } from "./discord/types";
 
 export const SCHEDULED_CHANNEL_TASK_CALLBACK = "runScheduledChannelTask";
 export const MIN_RECURRING_SCHEDULE_SECONDS = 60 * 60;
@@ -23,9 +13,7 @@ export type ScheduledChannelTaskPayload = {
   revision?: string;
   guildId: string;
   channelId: string;
-  channel?: DiscordChannelContext;
   app?: DiscordAppContext;
-  appPermissions?: DiscordPermissionContext;
   createdByUserId?: string;
   createdByUser?: DiscordUserIdentitySnapshot;
   instruction: string;
@@ -188,9 +176,7 @@ const scheduledChannelTaskSchema = Schema.Struct({
   revision: Schema.optional(Schema.String),
   guildId: Schema.String,
   channelId: Schema.String,
-  channel: Schema.optional(discordChannelContextSchema),
   app: Schema.optional(discordAppContextSchema),
-  appPermissions: Schema.optional(discordPermissionContextSchema),
   createdByUserId: Schema.optional(Schema.String),
   createdByUser: Schema.optional(discordUserIdentitySchema),
   instruction: Schema.String,

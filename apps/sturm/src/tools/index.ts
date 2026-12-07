@@ -34,20 +34,13 @@ export type ToolEnv = SearchEnv &
 export type ToolOptions = ArtifactToolOptions & {
   discordRequest?: NicknameRequestContext & DiscordMessageToolContext;
   recentChannelBeforeMessageId?: string;
-  discordBotUserId?: string;
   scheduledTasks?: ScheduledTaskController;
   userPrompts?: UserPromptController;
   files: ArtifactFiles;
 };
 
 export function createDiscordTools(env: ToolEnv, options: ToolOptions) {
-  const discordToolContext = {
-    ...(options.discordRequest ?? {}),
-    app: {
-      ...options.discordRequest?.app,
-      botUserId: options.discordBotUserId ?? options.discordRequest?.app?.botUserId,
-    },
-  };
+  const discordToolContext = options.discordRequest ?? {};
 
   const expressionContext = {
     ...(options.discordRequest ?? {}),

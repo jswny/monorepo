@@ -1,19 +1,25 @@
 import { definedProperties } from "../defined-properties";
+import { logWarn } from "../logging";
+import { Effect, Result } from "effect";
 import { ChannelType } from "discord-api-types/v10";
 import type {
   APIChatInputApplicationCommandInteraction,
   APIMessageComponentInteraction,
 } from "discord-api-types/v10";
+import { DiscordApiError, getDiscordChannel } from "./api";
+import type { DiscordApiEnv } from "./api";
 import { createDiscordPermissionContext, formatDiscordPermissions } from "./permissions";
+import { isDiscordSnowflake } from "./rest-routes";
 import type { DiscordAppContext, DiscordChannelContext, DiscordChatRequest } from "./types";
 
+const DISCORD_CHANNEL_CONTEXT_MAX_WAIT_MS = 1500;
+
 type DiscordChannelFields = {
+  guild_id?: unknown;
   name?: unknown;
   type?: unknown;
   topic?: unknown;
   parent_id?: unknown;
-  id?: unknown;
-  guild_id?: unknown;
   nsfw?: unknown;
   rate_limit_per_user?: unknown;
 };
@@ -25,12 +31,56 @@ type DiscordRuntimeInteraction =
 export function createDiscordRuntimeContext(
   interaction: DiscordRuntimeInteraction,
 ): Pick<DiscordChatRequest, "channel" | "app" | "appPermissions"> {
+  const channel: DiscordChannelFields | undefined = interaction.channel;
   return {
-    channel: createDiscordChannelContext(interaction),
+    channel: createDiscordChannelContext(
+      {
+        id: interaction.channel_id,
+        guildId: interaction.guild_id ?? getString(channel, "guild_id"),
+      },
+      channel,
+    ),
     app: createDiscordAppContext(interaction),
     appPermissions: createDiscordPermissionContext(interaction.app_permissions),
   };
 }
+
+export const resolveDiscordChannelContext = Effect.fn("resolveDiscordChannelContext")(function* (
+  env: DiscordApiEnv,
+  request: Pick<DiscordChatRequest, "channel" | "channelId" | "guildId" | "correlationId">,
+) {
+  const { channel, channelId, guildId, correlationId } = request;
+  if (channel || !channelId || !guildId || !isDiscordSnowflake(channelId)) {
+    return channel;
+  }
+
+  const location = { id: channelId, guildId };
+  const fetched = yield* Effect.result(
+    getDiscordChannel(env, channelId, { maxWaitMs: DISCORD_CHANNEL_CONTEXT_MAX_WAIT_MS }),
+  );
+  if (Result.isFailure(fetched)) {
+    const error = fetched.failure;
+    logWarn("Discord channel metadata lookup failed", {
+      correlationId,
+      channelId,
+      guildId,
+      status: error instanceof DiscordApiError ? error.status : undefined,
+    });
+    return location;
+  }
+
+  const current = fetched.success;
+  if (current?.id !== channelId || !("guild_id" in current) || current.guild_id !== guildId) {
+    logWarn("Discord returned channel metadata outside the requested location", {
+      correlationId,
+      channelId,
+      guildId,
+    });
+    return location;
+  }
+
+  return createDiscordChannelContext(location, current);
+});
 
 export function formatDiscordRuntimeContext(request: DiscordChatRequest) {
   const sections = [
@@ -42,16 +92,15 @@ export function formatDiscordRuntimeContext(request: DiscordChatRequest) {
 }
 
 function createDiscordChannelContext(
-  interaction: DiscordRuntimeInteraction,
+  location: Pick<DiscordChannelContext, "id" | "guildId">,
+  channel: DiscordChannelFields | undefined,
 ): DiscordChannelContext {
-  const channel = interaction.channel as DiscordChannelFields | undefined;
-
+  const type = getNumber(channel, "type");
   return definedProperties({
-    id: interaction.channel_id,
-    guildId: interaction.guild_id ?? getString(channel, "guild_id"),
+    ...location,
     name: getString(channel, "name"),
-    type: getNumber(channel, "type"),
-    typeName: formatChannelType(getNumber(channel, "type")),
+    type,
+    typeName: formatChannelType(type),
     topic: getString(channel, "topic"),
     parentId: getString(channel, "parent_id"),
     nsfw: getBoolean(channel, "nsfw"),

@@ -211,7 +211,11 @@ async function scriptConfirmation(...afterPrompt: Array<AssistantMessage["conten
   );
 }
 
-function discordChannel(channelId: string, parentId?: string) {
+function discordChannel(
+  channelId: string,
+  parentId?: string,
+  interactionChannel?: { name: string; topic: string },
+) {
   const surface = { type: "guild_channel", guildId, channelId };
   const edits: Array<{ token: string; contentType: string | null; body: unknown }> = [];
   const messages: Array<{ authorization: string | null; body: unknown }> = [];
@@ -259,8 +263,13 @@ function discordChannel(channelId: string, parentId?: string) {
           application_id: applicationId,
           guild_id: guildId,
           channel_id: channelId,
-          ...(parentId && {
-            channel: { id: channelId, type: ChannelType.PublicThread, parent_id: parentId },
+          ...((parentId || interactionChannel) && {
+            channel: {
+              id: channelId,
+              type: parentId ? ChannelType.PublicThread : ChannelType.GuildText,
+              parent_id: parentId,
+              ...interactionChannel,
+            },
           }),
           token: `test-interaction-${interactionId}`,
           member: {
@@ -1216,13 +1225,26 @@ it("reflects on a signed /c turn only after its exact source has been approved",
   }
 });
 
-it("enforces timeout permissions for each caller and for scheduled turns", async () => {
+it("enforces caller permissions and resolves live channel metadata for scheduled turns", async () => {
   const channelId = "120000000000000015";
-  const discord = discordChannel(channelId);
+  const acceptedChannel = { name: "old-observatory", topic: "Old observatory topic" };
+  const currentChannel = { name: "new-observatory", topic: "Current observatory topic" };
+  const discord = discordChannel(channelId, undefined, acceptedChannel);
   const targetId = "120000000000000016";
   const moderator = { permissions: String(PermissionFlagsBits.ModerateMembers) };
   const memberEdits: Array<{ authorization: string | null; body: unknown }> = [];
+  const channelLookups: Array<string | null> = [];
   network.use(
+    http.get(`https://discord.com/api/v10/channels/${channelId}`, ({ request }) => {
+      channelLookups.push(request.headers.get("authorization"));
+      return HttpResponse.json({
+        ...currentChannel,
+        id: channelId,
+        guild_id: guildId,
+        type: ChannelType.GuildText,
+        rate_limit_per_user: 15,
+      });
+    }),
     http.patch(
       `https://discord.com/api/v10/guilds/${guildId}/members/${targetId}`,
       async ({ request }) => {
@@ -1244,7 +1266,7 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
     },
   ];
   const instruction = `Time out <@${targetId}> for one minute.`;
-  const { receivedPrompts } = await scriptModel(
+  const { receivedPrompts, runtimeContexts } = await scriptModel(
     timeout("moderator-timeout"),
     [{ type: "text", text: "Timeout applied." }],
     timeout("member-timeout"),
@@ -1277,6 +1299,9 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
     ...moderator,
     nickname: creatorName,
   });
+  expect(runtimeContexts.at(-1)).toContain(`channel_name: ${acceptedChannel.name}`);
+  expect(runtimeContexts.at(-1)).toContain(`topic: ${acceptedChannel.topic}`);
+  expect(channelLookups).toEqual([]);
   const agent = env.ChatAgent.getByName(
     getDiscordGuildChannelConversationName({ guildId, channelId }),
   );
@@ -1289,7 +1314,8 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
       throw new Error("Expected a scheduled Discord turn.");
     }
     expect(task.createdByUserId).toBe(requesterId);
-    await instance.runScheduledChannelTask(task, schedule);
+    const existingTask = { ...task, channel: { ...acceptedChannel, id: channelId, guildId } };
+    await instance.runScheduledChannelTask(existingTask, schedule);
     await instance.cancelSchedule(schedule.id);
   });
   await expect
@@ -1305,6 +1331,13 @@ it("enforces timeout permissions for each caller and for scheduled turns", async
   expect(scheduledPrompt).toMatch(/^Scheduled Discord channel automation is due\./);
   expect(scheduledPrompt).toContain(`created_by_user_id: ${requesterId}`);
   expect(scheduledPrompt).toContain(`created_by_display_name_at_acceptance: ${creatorName}`);
+  const scheduledContext = runtimeContexts.at(-1);
+  expect(scheduledContext).toContain(`channel_name: ${currentChannel.name}`);
+  expect(scheduledContext).toContain(`topic: ${currentChannel.topic}`);
+  expect(scheduledContext).toContain("slowmode_seconds: 15");
+  expect(scheduledContext).not.toContain(acceptedChannel.name);
+  expect(scheduledContext).not.toContain(acceptedChannel.topic);
+  expect(channelLookups).toEqual([`Bot ${DISCORD_FIXTURE_BOT_TOKEN}`]);
 
   expect(await discord.toolResults("muteGuildMember")).toEqual([
     expect.objectContaining({ content: expect.stringContaining("Temporary mute applied.") }),
