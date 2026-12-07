@@ -311,7 +311,7 @@ function discordChannel(
       userId?: string;
       nickname?: string;
       permissions?: string;
-      memoryApproved?: boolean;
+      memoryReflection?: "completed" | "failed";
       appPermissions?: string;
     } = {},
   ) {
@@ -338,7 +338,7 @@ function discordChannel(
       .toMatchObject({
         delivery: { status: "delivered" },
         submission: { status: "completed" },
-        memoryReflection: caller.memoryApproved ? { status: "completed" } : null,
+        memoryReflection: caller.memoryReflection ? { status: caller.memoryReflection } : null,
         channelContextReflection: caller.appPermissions ? null : { status: "completed" },
       });
     expect(edits.at(-1)?.token).toBe(`test-interaction-${interactionId}`);
@@ -1449,7 +1449,7 @@ it("reflects on a signed /c turn only after its exact source has been approved",
 
     expect(await approve(channelId, "120000000000000065")).toMatchObject({ status: "enabled" });
     const afterApproval = "120000000000000066";
-    await discord.chat(afterApproval, prompt, { memoryApproved: true });
+    await discord.chat(afterApproval, prompt, { memoryReflection: "completed" });
     expect((await discord.status(afterApproval)).memoryReflection).toMatchObject({
       status: "completed",
     });
@@ -1495,6 +1495,40 @@ it("reflects on a signed /c turn only after its exact source has been approved",
       boundarySnowflake: "120000000000000068",
     });
   }
+});
+
+it("rejects a guild memory proposal with a mutation after its terminal decision", async () => {
+  const channelId = "120000000000000175";
+  const interactionId = "120000000000000176";
+  const discord = discordChannel(channelId);
+  const memory = getGuildMemoryObject(env.GuildMemory, guildId);
+  await memory.setSourceApproval(channelId, "1", true);
+  const before = await memory.getMemoryCatalog();
+  await scriptModelAndReflection(
+    [
+      {
+        type: "toolCall",
+        id: "stage-first-fact",
+        name: "rememberGuildFact",
+        arguments: { content: "The astronomy meetup starts at dusk." },
+      },
+      { type: "toolCall", id: "commit", name: "commitMemoryChanges", arguments: {} },
+      {
+        type: "toolCall",
+        id: "stage-late-fact",
+        name: "rememberGuildFact",
+        arguments: { content: "The astronomy meetup always brings a telescope." },
+      },
+    ],
+    [[{ type: "text", text: followUp }]],
+  );
+
+  await discord.chat(interactionId, "Remember our astronomy meetup traditions.", {
+    memoryReflection: "failed",
+  });
+
+  expect(await memory.getMemoryCatalog()).toEqual(before);
+  expect(discord.unexpectedRequests).toEqual([]);
 });
 
 it("enforces caller permissions and resolves live channel metadata for scheduled turns", async () => {

@@ -66,11 +66,18 @@ class InvalidMemoryReflection extends Data.TaggedError("InvalidMemoryReflection"
   cause?: unknown;
 }> {}
 
-export type GuildMemoryReflectionOperation = "no_change" | "commit";
+type GuildMemoryReflectionDecision =
+  | { decision: "no_change"; mutations: [] }
+  | { decision: "commit"; mutations: [GuildMemoryMutation, ...Array<GuildMemoryMutation>] };
 
-export type GuildMemoryReflectionPlan = {
-  decision: GuildMemoryReflectionOperation;
-  mutations: Array<GuildMemoryMutation>;
+export type GuildMemoryReflectionOperation = GuildMemoryReflectionDecision["decision"];
+
+type GuildMemoryReflectionOutcome = {
+  decision?: GuildMemoryReflectionOperation;
+  failure?: InvalidMemoryReflection;
+};
+
+export type GuildMemoryReflectionPlan = GuildMemoryReflectionDecision & {
   attempts: number;
 };
 
@@ -310,7 +317,7 @@ const generateMemoryReflectionPlan = Effect.fn("generateMemoryReflectionPlan")(f
   input: ReflectGuildMemoryInput,
 ) {
   const mutations: Array<GuildMemoryMutation> = [];
-  const terminalDecisions: Array<GuildMemoryReflectionOperation> = [];
+  const outcome: GuildMemoryReflectionOutcome = {};
 
   const currentRecordsById = new Map(
     input.currentCatalog.records.map((record) => [record.memoryId, record]),
@@ -319,7 +326,6 @@ const generateMemoryReflectionPlan = Effect.fn("generateMemoryReflectionPlan")(f
   const knownUserIds = getKnownUserIds(input);
 
   let turns = 0;
-  let failure: string | undefined;
   yield* platform((signal) =>
     runAgentLoop(
       [
@@ -331,7 +337,9 @@ const generateMemoryReflectionPlan = Effect.fn("generateMemoryReflectionPlan")(f
         tools: createMemoryReflectionTools({
           input,
           mutations,
-          terminalDecisions,
+          decide: (decision) => {
+            outcome.decision = decision;
+          },
           currentRecordsById,
           knownUserIds,
         }),
@@ -343,14 +351,28 @@ const generateMemoryReflectionPlan = Effect.fn("generateMemoryReflectionPlan")(f
         samplingParams: { tool_choice: "required", text: { verbosity: "low" } },
         convertToLlm: (messages) => messages,
         toolExecution: "sequential",
+        beforeToolCall: () => {
+          if (outcome.decision === undefined) {
+            return Promise.resolve(undefined);
+          }
+
+          outcome.failure ??= new InvalidMemoryReflection({
+            message: "The terminal guild memory decision must be the final tool call.",
+          });
+          return Promise.resolve({ block: true, reason: outcome.failure.message });
+        },
         finishTurn: ({ message, toolResults }) => {
           turns++;
           if (message.stopReason === "error" || message.stopReason === "aborted") {
-            failure = message.errorMessage ?? "Guild memory model call failed.";
+            outcome.failure = new InvalidMemoryReflection({
+              message: message.errorMessage ?? "Guild memory model call failed.",
+            });
           } else if (toolResults.some((result) => result.isError)) {
-            failure = "Guild memory reflection received an invalid tool call.";
+            outcome.failure ??= new InvalidMemoryReflection({
+              message: "Guild memory reflection received an invalid tool call.",
+            });
           }
-          if (failure || terminalDecisions.length > 0 || turns >= MEMORY_REFLECTION_MAX_STEPS) {
+          if (outcome.failure || outcome.decision || turns >= MEMORY_REFLECTION_MAX_STEPS) {
             return { action: "end" };
           }
         },
@@ -360,41 +382,45 @@ const generateMemoryReflectionPlan = Effect.fn("generateMemoryReflectionPlan")(f
       input.stream,
     ),
   );
-  if (failure) {
-    return yield* new InvalidMemoryReflection({ message: failure });
+  if (outcome.failure) {
+    return yield* outcome.failure;
   }
 
-  if (terminalDecisions.length !== 1) {
+  const { decision } = outcome;
+  if (decision === undefined) {
     return yield* new InvalidMemoryReflection({
-      message: `Guild memory reflection expected exactly one terminal tool call, received ${terminalDecisions.length}.`,
+      message: "Guild memory reflection finished without a terminal tool call.",
     });
   }
 
   const normalizedMutations = normalizeMutations(mutations);
-  const decision = terminalDecisions[0];
+  if (decision === "no_change") {
+    if (normalizedMutations.length > 0) {
+      return yield* new InvalidMemoryReflection({
+        message:
+          "Guild memory reflection proposed memory changes and then selected noMemoryUpdate.",
+      });
+    }
+    return { decision, mutations: [] } satisfies GuildMemoryReflectionDecision;
+  }
 
-  if (decision === "commit" && normalizedMutations.length === 0) {
+  const [firstMutation, ...remainingMutations] = normalizedMutations;
+  if (firstMutation === undefined) {
     return yield* new InvalidMemoryReflection({
       message: "Guild memory reflection committed without proposing any memory changes.",
     });
   }
 
-  if (decision === "no_change" && normalizedMutations.length > 0) {
-    return yield* new InvalidMemoryReflection({
-      message: "Guild memory reflection proposed memory changes and then selected noMemoryUpdate.",
-    });
-  }
-
   return {
     decision,
-    mutations: normalizedMutations,
-  } satisfies Omit<GuildMemoryReflectionPlan, "attempts">;
+    mutations: [firstMutation, ...remainingMutations],
+  } satisfies GuildMemoryReflectionDecision;
 });
 
 function createMemoryReflectionTools(context: {
   input: ReflectGuildMemoryInput;
   mutations: Array<GuildMemoryMutation>;
-  terminalDecisions: Array<GuildMemoryReflectionOperation>;
+  decide: (decision: GuildMemoryReflectionOperation) => void;
   currentRecordsById: Map<string, GuildMemoryCatalog["records"][number]>;
   knownUserIds: Set<string>;
 }) {
@@ -518,7 +544,7 @@ function createMemoryReflectionTools(context: {
         "Finish reflection and atomically commit all staged add and delete proposals. Call this exactly once after staging every necessary change.",
       inputSchema: terminalInputSchema,
       execute: () => {
-        context.terminalDecisions.push("commit");
+        context.decide("commit");
 
         return "Guild memory proposals ready for atomic commit.";
       },
@@ -528,7 +554,7 @@ function createMemoryReflectionTools(context: {
         "Finish reflection without changing guild memory. Call this exactly once only when no memory proposals were staged.",
       inputSchema: terminalInputSchema,
       execute: () => {
-        context.terminalDecisions.push("no_change");
+        context.decide("no_change");
 
         return "No guild memory update recorded.";
       },
