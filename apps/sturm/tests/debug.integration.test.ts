@@ -560,21 +560,23 @@ describe("debug integration", () => {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       },
     } as const;
-    const completeSummary = vi.fn(async () => {
-      await releaseSummary.promise;
-      return {
-        ...response,
-        stopReason: "toolUse",
-        content: [
-          {
-            type: "toolCall",
-            id: "summary",
-            name: "summarizeImage",
-            arguments: { summary },
-          },
-        ],
-      } satisfies AssistantMessage;
-    });
+    const completeSummary = vi.fn<ReturnType<typeof createSturmPiAI>["completeSimple"]>(
+      async () => {
+        await releaseSummary.promise;
+        return {
+          ...response,
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "toolCall",
+              id: "summary",
+              name: "summarizeImage",
+              arguments: { summary },
+            },
+          ],
+        } satisfies AssistantMessage;
+      },
+    );
     vi.mocked(createSturmPiAI).mockImplementationOnce((bindings) => {
       const ai = actual.createSturmPiAI(bindings);
       vi.spyOn(ai, "completeSimple").mockImplementation(completeSummary);
@@ -609,6 +611,8 @@ describe("debug integration", () => {
               correlationId,
               discordAttachmentId: "synthetic-attachment",
               sourceUrl: "https://example.invalid/square.png",
+              width: 2,
+              height: 3,
             },
           }),
         );
@@ -626,6 +630,25 @@ describe("debug integration", () => {
         await Effect.runPromise(instance["submitDiscordChatDelivery"](record));
         try {
           await expect.poll(() => completeSummary.mock.calls.length).toBe(1);
+          const prompt = completeSummary.mock.calls[0]?.[1];
+          expect(prompt?.systemPrompt).toContain("Summarize the image in 2-3 concise sentences.");
+          expect(prompt?.systemPrompt).toContain(
+            "Describe visible content and important visible text.",
+          );
+          expect(prompt?.systemPrompt).toContain("Use generic labels for private people.");
+          expect(prompt?.systemPrompt).not.toContain("square.png");
+          expect(prompt?.messages).toMatchObject([
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: "filename: square.png\nmimeType: image/png\ndimensions: 2x3",
+                },
+                { type: "image", mimeType: "image/png", data: "AQID" },
+              ],
+            },
+          ]);
           await expect
             .poll(
               async () => (await Effect.runPromise(deliveries.getDelivery(correlationId)))?.status,

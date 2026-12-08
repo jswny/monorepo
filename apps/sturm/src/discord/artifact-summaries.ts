@@ -14,6 +14,11 @@ const IMAGE_SUMMARY_MAX_BYTES = 5 * 1024 * 1024;
 const IMAGE_SUMMARY_MAX_CHARS = 600;
 const IMAGE_SUMMARY_MAX_OUTPUT_TOKENS = 192;
 
+const IMAGE_SUMMARY_SYSTEM_PROMPT = `You summarize images for future conversation context.
+Summarize the image in 2-3 concise sentences.
+Describe visible content and important visible text.
+Use generic labels for private people. App, bot, product, and channel names are OK.`;
+
 const SUPPORTED_IMAGE_SUMMARY_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -153,7 +158,7 @@ const summarizeDiscordImageArtifact = Effect.fn("summarizeDiscordImageArtifact")
         ai.completeSimple(
           model,
           {
-            systemPrompt: "You summarize images for future conversation context.",
+            systemPrompt: IMAGE_SUMMARY_SYSTEM_PROMPT,
             tools: [summaryTool],
             messages: [
               {
@@ -168,9 +173,6 @@ const summarizeDiscordImageArtifact = Effect.fn("summarizeDiscordImageArtifact")
                       artifact.metadata.width && artifact.metadata.height
                         ? `dimensions: ${artifact.metadata.width}x${artifact.metadata.height}`
                         : "",
-                      "Summarize the image in 2-3 concise sentences.",
-                      "Describe visible content and important visible text.",
-                      "Use generic labels for private people. App, bot, product, and channel names are OK.",
                     ]
                       .filter(Boolean)
                       .join("\n"),
