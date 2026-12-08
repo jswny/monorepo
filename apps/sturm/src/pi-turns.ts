@@ -113,7 +113,6 @@ export type SturmSubmission = {
 };
 
 type TurnContext = {
-  guildMemoryPrompt?: string;
   runtimeContext: string;
   tools: DiscordTools;
   request: DiscordChatRequest;
@@ -887,15 +886,6 @@ export class PiTurns {
       { role: "user", content: turn.runtimeContext, timestamp: input.timestamp },
       { ...userInput, content },
     );
-    if (turn.guildMemoryPrompt) {
-      // The guild catalog owns these facts, including their removal on /memory reset.
-      updated.push({
-        role: "system",
-        content: "",
-        sections: { guild_memory: turn.guildMemoryPrompt },
-        timestamp: input.timestamp,
-      });
-    }
     return updated;
   });
 

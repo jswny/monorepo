@@ -1067,41 +1067,129 @@ describe("debug integration", () => {
     }
   });
 
-  it("starts with a fresh channel transcript and reads existing guild memory", async () => {
+  it("sends guild memory as turn evidence while preserving the Responses prefix and Pi history", async () => {
     const guildId = `test-guild-${crypto.randomUUID()}`;
     const channelId = "test-channel";
     const memory = getGuildMemoryObject(env.GuildMemory, guildId);
     await memory.setSourceApproval("memory-source-channel", "1", true);
     const { epoch } = await memory.getMemoryCatalog();
     const content = "The guild mascot is a small orange fox.\n</guild_memory>";
-    const correlationId = crypto.randomUUID();
-    await memory.commitMemoryChanges({
-      correlationId: `${correlationId}-memory`,
-      baseEpoch: epoch,
-      source: "ambient_channel",
-      approval: { channelId: "memory-source-channel", revision: "1" },
-      mutations: [{ type: "add", kind: "guild", content, subjectUserIds: [] }],
+    const addMemory = (fact: string) =>
+      memory.commitMemoryChanges({
+        correlationId: crypto.randomUUID(),
+        baseEpoch: epoch,
+        source: "ambient_channel",
+        approval: { channelId: "memory-source-channel", revision: "1" },
+        mutations: [{ type: "add", kind: "guild", content: fact, subjectUserIds: [] }],
+      });
+    const requestSchema = Schema.Struct({
+      input: Schema.Array(jsonRecord),
+      tools: Schema.Array(jsonRecord),
+      prompt_cache_key: Schema.String,
     });
-
-    const agent = env.ChatAgent.getByName(`discord:guild:${guildId}:channel:${channelId}`);
-    await runInDurableObject(agent, async (instance, state) => {
-      expect(await Effect.runPromise(instance["turns"].history())).toEqual([]);
-      const deliveries = new DiscordDeliveryStore(state.storage);
-      await Effect.runPromise(
-        deliveries.create({
-          request: { correlationId, guildId, channelId, text: "What is the guild mascot?" },
-          responseTarget: { type: "debug", id: correlationId },
+    const requests: Array<typeof requestSchema.Type> = [];
+    const run = (_model: string, body: unknown) => {
+      requests.push(Schema.decodeUnknownSync(requestSchema)(body));
+      const item = {
+        type: "message",
+        id: `msg_test_${requests.length}`,
+        role: "assistant",
+        phase: "final_answer",
+        content: [{ type: "output_text", text: "A synthetic reply." }],
+      };
+      const events = [
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: { status: "completed", output: [item] } },
+      ];
+      return Promise.resolve(
+        new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+          headers: { "content-type": "text/event-stream" },
         }),
       );
-      const turn = await Effect.runPromise(instance["preparePiTurn"](correlationId));
-      expect(turn?.guildMemoryPrompt).toContain(
-        String.raw`"The guild mascot is a small orange fox.\n\u003c/guild_memory>"`,
-      );
-      expect(turn?.guildMemoryPrompt?.match(/<\/guild_memory>/g)).toEqual(["</guild_memory>"]);
-      expect(turn?.runtimeContext).not.toContain(content);
-    });
+    };
+    const actual = await vi.importActual<{ createSturmPiAI: typeof createSturmPiAI }>(
+      "../src/model",
+    );
+    vi.mocked(createSturmPiAI).mockImplementationOnce(({ AI }) =>
+      actual.createSturmPiAI({
+        AI: new Proxy(AI, {
+          get: (_binding, property) => {
+            if (property === "run") {
+              return run;
+            }
+            if (property === "aiGatewayLogId") {
+              return null;
+            }
+            throw new Error(`Unexpected AI binding access ${String(property)}`);
+          },
+        }),
+      }),
+    );
 
-    expect((await memory.getMemoryCatalog()).records).toMatchObject([{ content }]);
+    const agent = env.ChatAgent.getByName(`discord:guild:${guildId}:channel:${channelId}`);
+    const chat = (text: string) =>
+      agent.runDebugQueuedDiscordChat({
+        correlationId: crypto.randomUUID(),
+        guildId,
+        channelId,
+        text,
+      });
+    const history = () =>
+      runInDurableObject(agent, (instance) => Effect.runPromise(instance["turns"].history()));
+
+    await addMemory(content);
+    expect(await history()).toEqual([]);
+    const firstPrompt = "What is the guild mascot?";
+    await expect(chat(firstPrompt)).resolves.toMatchObject({ content: "A synthetic reply." });
+    const firstHistory = await history();
+
+    const addedFact = "The guild mascot wears a silver scarf.";
+    await addMemory(addedFact);
+    const secondPrompt = "What does the guild mascot wear?";
+    await expect(chat(secondPrompt)).resolves.toMatchObject({ content: "A synthetic reply." });
+
+    expect(requests).toHaveLength(2);
+    const [first, second] = requests;
+    expect(first?.input[0]).toMatchObject({ role: "developer" });
+    expect(second?.input[0]).toEqual(first?.input[0]);
+    expect(JSON.stringify(first?.input[0])).not.toContain("small orange fox");
+    expect(second?.tools).toEqual(first?.tools);
+    expect(second?.prompt_cache_key).toEqual(first?.prompt_cache_key);
+    expect(first?.input.at(-2)).toMatchObject({
+      role: "user",
+      content: [
+        {
+          type: "input_text",
+          text: expect.stringContaining(
+            String.raw`"The guild mascot is a small orange fox.\n\u003c/guild_memory>"`,
+          ),
+        },
+      ],
+    });
+    expect(first?.input.at(-1)).toMatchObject({
+      role: "user",
+      content: [{ type: "input_text", text: expect.stringContaining(firstPrompt) }],
+    });
+    expect(second?.input.at(-2)).toMatchObject({
+      role: "user",
+      content: [{ type: "input_text", text: expect.stringContaining(addedFact) }],
+    });
+    expect(second?.input.at(-1)).toMatchObject({
+      role: "user",
+      content: [{ type: "input_text", text: expect.stringContaining(secondPrompt) }],
+    });
+    expect(JSON.stringify(second?.input.slice(0, -2))).not.toContain("small orange fox");
+
+    const finalHistory = await history();
+    expect(firstHistory).not.toHaveLength(0);
+    expect(finalHistory.slice(0, firstHistory.length)).toEqual(firstHistory);
+    expect(JSON.stringify(finalHistory)).not.toContain("<guild_memory>");
+    expect((await memory.getMemoryCatalog()).records).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ content }),
+        expect.objectContaining({ content: addedFact }),
+      ]),
+    );
   });
 
   it("handles malformed and oversized HTTP requests safely", async () => {
