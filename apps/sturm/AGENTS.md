@@ -55,6 +55,14 @@
 - Preserve reset scope. `/reset` clears channel-scoped state, including history and derived channel context, while retaining guild memory and the channel’s observation eligibility. Re-establish the observation boundary after reset and fence older writes. `/memory reset` clears guild memory and pending observations and backfills, advances the observer generation and source boundaries, and invalidates old reflections. Advancing the generation for a disabled source must preserve surviving sources' work. Keep prompt-cache revisions separate from the reset epoch.
 - Record the approved evidence channel or thread ID on each new guild-memory record. Keep memory admin commands ephemeral. Show source provenance on operational surfaces and keep it out of the model-facing guild memory block.
 
+### Memory design references
+
+- Separate source evidence, searchable notes, derived summaries, and the context loaded automatically into a turn. [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory)
+- Compare curated memory with plain source search on group conversations that depend on speaker identity, thread context, and changes over time. [GroupMemBench](https://arxiv.org/html/2605.14498)
+- Review how a background curation pass can produce candidate memory for evaluation before publication. [Claude Dreams](https://platform.claude.com/docs/en/managed-agents/dreams)
+- Consider provenance, source access, and the audience of a derived note when designing shared memory. [Collaborative Memory](https://arxiv.org/html/2505.18279)
+- Design evaluations for recall across sessions, changed facts, unsupported questions, and obsolete memories resurfacing. [LongMemEval](https://arxiv.org/html/2410.10813v2) · [Memora](https://aclanthology.org/2026.findings-acl.1337/)
+
 ## Tools and artifacts
 
 - Use the native Pi browser tool with Cloudflare Browser Run. Reuse browser state within a turn and clear it before another turn starts. Close the browser on `/reset` so channel users do not inherit a previous user's tabs, cookies, or logins.
