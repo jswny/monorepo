@@ -19,6 +19,7 @@ export type GuildMemoryRecord = {
   subjectUserIds: Array<string>;
   assertedByUserId?: string;
   sourceChannelId?: string;
+  sourceMessageId?: string;
   sourceCorrelationId?: string;
   createdAt: string;
 };
@@ -35,6 +36,7 @@ export type GuildMemoryAddMutation = {
   kind: GuildMemoryKind;
   content: string;
   subjectUserIds: Array<string>;
+  sourceMessage?: { id: string; authorUserId: string };
 };
 
 export type GuildMemoryDeleteMutation = {
@@ -93,6 +95,7 @@ type StoredMemoryRow = {
   subject_user_ids: string;
   asserted_by_user_id: string | null;
   source_channel_id: string | null;
+  source_message_id: string | null;
   source_correlation_id: string | null;
   created_at: string;
 };
@@ -292,18 +295,20 @@ export class GuildMemoryObject extends DurableObject<Env> {
           subject_user_ids,
           asserted_by_user_id,
           source_channel_id,
+          source_message_id,
           source_correlation_id,
           created_at,
           dedupe_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         crypto.randomUUID(),
         nextOrdinal,
         prepared.kind,
         input.source,
         prepared.content,
         JSON.stringify(prepared.subjectUserIds),
-        input.assertedByUserId ?? null,
+        mutation.sourceMessage?.authorUserId ?? input.assertedByUserId ?? null,
         input.approval.channelId,
+        mutation.sourceMessage?.id ?? null,
         input.correlationId,
         now,
         createMemoryDedupeKey(prepared),
@@ -553,6 +558,15 @@ export class GuildMemoryObject extends DurableObject<Env> {
         `);
       });
     }
+
+    if (schemaVersion < 6) {
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(`
+          ALTER TABLE guild_memory_records ADD COLUMN source_message_id TEXT;
+          INSERT INTO _sql_schema_migrations (id, applied_at) VALUES (6, datetime('now'));
+        `);
+      });
+    }
   }
 
   private readCatalog(): GuildMemoryCatalog {
@@ -568,6 +582,7 @@ export class GuildMemoryObject extends DurableObject<Env> {
           subject_user_ids,
           asserted_by_user_id,
           source_channel_id,
+          source_message_id,
           source_correlation_id,
           created_at
          FROM guild_memory_records
@@ -606,6 +621,7 @@ export class GuildMemoryObject extends DurableObject<Env> {
           subject_user_ids,
           asserted_by_user_id,
           source_channel_id,
+          source_message_id,
           source_correlation_id,
           created_at
          FROM guild_memory_records
@@ -685,6 +701,9 @@ function parseStoredMemoryRow(row: StoredMemoryRow): GuildMemoryRecord {
   }
   if (row.source_channel_id) {
     memory.sourceChannelId = row.source_channel_id;
+  }
+  if (row.source_message_id) {
+    memory.sourceMessageId = row.source_message_id;
   }
   if (row.source_correlation_id) {
     memory.sourceCorrelationId = row.source_correlation_id;

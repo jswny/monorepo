@@ -41,6 +41,15 @@ const rememberUserFactInputSchema = Schema.Struct({
   }),
   content: memoryContentSchema,
 });
+const rememberUserPreferenceInputSchema = Schema.Struct({
+  ...rememberUserFactInputSchema.fields,
+  sourceMessageId: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1)).annotate({
+      description:
+        "Exact ID of the message in the batch where the subject states their own preference. Required for a Discord message batch. Omit for a completed turn and use the caller's request as evidence.",
+    }),
+  ),
+});
 const rememberRelationshipFactInputSchema = Schema.Struct({
   subjectUserIds: Schema.Array(Schema.String.check(Schema.isMinLength(1)))
     .check(Schema.isMinLength(2), Schema.isMaxLength(MEMORY_RELATIONSHIP_MAX_USERS))
@@ -487,7 +496,7 @@ function createMemoryReflectionTools(context: {
     }),
     reflectionTool("rememberUserFact", {
       description:
-        "Stage one durable fact or preference about exactly one Discord user. subjectUserId must be an evidence author, an explicit Discord mention, an existing memory subject, or an ID returned by resolveGuildMember.",
+        "Stage one durable non-preference fact about exactly one Discord user. Use rememberUserPreference for personal preferences. subjectUserId must be an evidence author, an explicit Discord mention, an existing memory subject, or an ID returned by resolveGuildMember.",
       inputSchema: rememberUserFactInputSchema,
       execute: ({ subjectUserId, content }) => {
         requireKnownUserIds([subjectUserId], context.knownUserIds);
@@ -500,6 +509,27 @@ function createMemoryReflectionTools(context: {
         });
 
         return "User memory proposal staged.";
+      },
+    }),
+    reflectionTool("rememberUserPreference", {
+      description:
+        "Stage one lasting preference stated directly by its subject. Identify whose preference it is and cite their exact supporting message for a Discord message batch. A completed turn may use only the caller's own request as support.",
+      inputSchema: rememberUserPreferenceInputSchema,
+      execute: ({ subjectUserId, content, sourceMessageId }) => {
+        const sourceMessage = verifyPreferenceAuthor(
+          context.input.evidence,
+          subjectUserId,
+          sourceMessageId,
+        );
+        context.mutations.push({
+          type: "add",
+          kind: "user",
+          content,
+          subjectUserIds: [subjectUserId],
+          ...(sourceMessage && { sourceMessage }),
+        });
+
+        return "User preference proposal staged.";
       },
     }),
     reflectionTool("rememberRelationshipFact", {
@@ -660,6 +690,31 @@ function requireKnownUserIds(userIds: Array<string>, knownUserIds: Set<string>) 
   );
 }
 
+function verifyPreferenceAuthor(
+  evidence: GuildMemoryReflectionEvidence,
+  subjectUserId: string,
+  sourceMessageId: string | undefined,
+) {
+  if (evidence.kind === "completed_turn") {
+    if (sourceMessageId !== undefined) {
+      throw new Error("A completed-turn preference uses the caller's request as evidence.");
+    }
+    if (subjectUserId !== (evidence.request.user?.id ?? evidence.request.userId)) {
+      throw new Error("A completed-turn preference must be about the caller.");
+    }
+    return undefined;
+  }
+
+  const message = evidence.messages.find(({ messageId }) => messageId === sourceMessageId);
+  if (!message) {
+    throw new Error("A preference from a message batch requires an exact message ID in the batch.");
+  }
+  if (message.authorUserId !== subjectUserId) {
+    throw new Error("The author of the cited preference message must be its subject.");
+  }
+  return { id: message.messageId, authorUserId: message.authorUserId };
+}
+
 function requireChannelBatchSubjectAuthor(
   input: ReflectGuildMemoryInput,
   subjectUserIds: Array<string>,
@@ -749,7 +804,8 @@ Memory records are immutable. You may stage zero or more typed add/delete propos
 
 Choose the narrowest memory type:
 - rememberGuildFact: guild-wide conventions, shared settings, traditions, recurring events, collective tastes, terminology, stories, inside jokes, or other lore with no specific person as the subject.
-- rememberUserFact: a stable preference, identity fact not already supplied by the current Discord profile, informal lore role, recurring bit, or low-sensitivity durable fact or lore about exactly one Discord user.
+- rememberUserPreference: a lasting preference a specific user states about themselves. Identify the person whose preference it is. In a message batch, cite the exact message authored by that person that states the preference. For a completed turn, use the caller's own request. Skip one-off instructions, quoted or third-party claims, and inferred preferences. Use this tool for all personal preferences.
+- rememberUserFact: an identity fact not already supplied by the current Discord profile, informal lore role, recurring bit, or low-sensitivity durable non-preference fact or lore about exactly one Discord user.
 - rememberRelationshipFact: a relationship, recurring social dynamic, friendly rivalry, shared story, or attributed piece of lore involving two or more Discord users.
 
 Identity rules:
@@ -775,7 +831,8 @@ Do not store:
 Treat ordinary volunteered preferences, time zones, casual server lore, and friend-server banter as non-sensitive by default. Store subjective or teasing claims about people only as attributed user-provided lore, not verified facts. Content must be complete and independently understandable.
 
 Examples:
-- Caller u1 says "remember that my favorite color is green." Stage rememberUserFact with subjectUserId "u1" and content "Favorite color is green.", then commitMemoryChanges.
+- Caller u1 says "remember that my favorite color is green." Stage rememberUserPreference with subjectUserId "u1" and content "Favorite color is green.", then commitMemoryChanges.
+- A message with ID m1 from u1 says "When I ask for recaps, only give me decisions and next steps." Stage rememberUserPreference with subjectUserId "u1", sourceMessageId "m1", and content "Prefers recaps to contain only decisions and next steps." A different user's claim about u1's preference does not support that record.
 - Caller u1 says "remember that the guild motto is silver sunrise." Stage rememberGuildFact with content "The guild motto is silver sunrise.", then commitMemoryChanges.
 - Caller u1 says "we call our Sunday voice chat the council." Stage rememberGuildFact with content "Sunday voice chat is known as the council.", then commitMemoryChanges, even though the caller did not explicitly ask Sturm to remember it.
 - Caller u1 explains that movie night always begins with the same mock argument between Alex and Jordan. Resolve both names. If they unambiguously resolve to u2 and u3, stage rememberRelationshipFact with subjectUserIds ["u2", "u3"] and concise content preserving that recurring movie-night ritual, then commitMemoryChanges.

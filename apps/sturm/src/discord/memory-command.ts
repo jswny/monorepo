@@ -521,9 +521,10 @@ function formatMemoryRecord(record: GuildMemoryRecord, index?: number) {
     record.subjectUserIds.length > 0 ? ` subjects=${record.subjectUserIds.join(",")}` : "";
 
   const sourceChannel = record.sourceChannelId ? ` sourceChannelId=${record.sourceChannelId}` : "";
+  const sourceMessage = record.sourceMessageId ? ` sourceMessageId=${record.sourceMessageId}` : "";
   const assertedBy = record.assertedByUserId ? ` assertedBy=${record.assertedByUserId}` : "";
 
-  return `${prefix}[${record.memoryId}] [${record.kind} source=${record.source}${sourceChannel}${subjects}${assertedBy}] ${record.content}`;
+  return `${prefix}[${record.memoryId}] [${record.kind} source=${record.source}${sourceChannel}${sourceMessage}${subjects}${assertedBy}] ${record.content}`;
 }
 
 function createMemoryAttachmentSummary() {

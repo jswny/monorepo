@@ -1531,6 +1531,166 @@ it("rejects a guild memory proposal with a mutation after its terminal decision"
   expect(discord.unexpectedRequests).toEqual([]);
 });
 
+it.each([
+  { subject: "caller", channelId: "120000000000040001", interactionId: "120000000000040002" },
+  {
+    subject: "another member",
+    channelId: "120000000000040003",
+    interactionId: "120000000000040004",
+  },
+] as const)(
+  "checks /c preference authorship for $subject",
+  async ({ subject, channelId, interactionId }) => {
+    const ownPreference = subject === "caller";
+    const discord = discordChannel(channelId);
+    const memory = getGuildMemoryObject(env.GuildMemory, guildId);
+    const content = "Prefers recaps with decisions and next steps only.";
+    await memory.setSourceApproval(channelId, "1", true);
+    await scriptModelAndReflection(
+      preferenceProposal(ownPreference ? requesterId : otherUserId, content),
+      [[{ type: "text", text: "Understood." }]],
+    );
+
+    const prompt = ownPreference
+      ? "When I ask for recaps, just give decisions and next steps."
+      : `I hear <@${otherUserId}> likes short recaps.`;
+    await discord.chat(interactionId, prompt, {
+      memoryReflection: ownPreference ? "completed" : "failed",
+    });
+
+    const { records } = await memory.getMemoryCatalog();
+    const channelRecords = records.filter(({ sourceChannelId }) => sourceChannelId === channelId);
+    expect(channelRecords).toEqual(
+      ownPreference
+        ? [
+            expect.objectContaining({
+              kind: "user",
+              source: "discord_turn",
+              content,
+              subjectUserIds: [requesterId],
+              assertedByUserId: requesterId,
+              sourceCorrelationId: interactionId,
+            }),
+          ]
+        : [],
+    );
+    expect(discord.unexpectedRequests).toEqual([]);
+  },
+);
+
+it.each([
+  { source: "ambient_channel", evidence: "own", offset: 1n },
+  { source: "ambient_channel", evidence: "third-party", offset: 2n },
+  { source: "channel_backfill", evidence: "own", offset: 3n },
+  { source: "channel_backfill", evidence: "absent", offset: 4n },
+] as const)(
+  "checks $evidence preference evidence from $source",
+  async ({ source, evidence, offset }) => {
+    const testGuildId = String(120_000_000_000_040_010n + offset);
+    const channelId = String(120_000_000_000_040_020n + offset);
+    const discord = discordChannel(channelId);
+    const memory = getGuildMemoryObject(env.GuildMemory, testGuildId);
+    const content = "Prefers to receive meetup reminders in the evening.";
+    const ownMessage = {
+      id: "120000000000040031",
+      channel_id: channelId,
+      author: { id: requesterId, username: "alex" },
+      timestamp: "2025-01-01T00:00:01.000Z",
+      content: "Please send my meetup reminders in the evening from now on.",
+      type: MessageType.Default,
+    };
+    const otherMessage = {
+      ...ownMessage,
+      id: "120000000000040032",
+      author: { id: otherUserId, username: "jordan" },
+      timestamp: "2025-01-01T00:00:02.000Z",
+      content: "Alex likes evening reminders.",
+    };
+    const citedId =
+      evidence === "own"
+        ? ownMessage.id
+        : evidence === "third-party"
+          ? otherMessage.id
+          : "120000000000040033";
+    network.use(
+      http.get(`https://discord.com/api/v10/channels/${channelId}/messages`, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const expectedRange = source === "ambient_channel" ? "after" : "before";
+        return HttpResponse.json(params.has(expectedRange) ? [otherMessage, ownMessage] : []);
+      }),
+    );
+    await scriptModelAndReflection(preferenceProposal(requesterId, content, citedId), []);
+
+    const observer = await Effect.runPromise(getGuildMemoryObserver(env, testGuildId));
+    await observer.enableSource({
+      guildId: testGuildId,
+      channelId,
+      boundarySnowflake: source === "ambient_channel" ? "120000000000040030" : "120000000000040034",
+    });
+    try {
+      if (source === "ambient_channel") {
+        await observer.pollMemorySources();
+      } else {
+        const { backfill } = await observer.startBackfill({
+          guildId: testGuildId,
+          channelId,
+          messageLimit: 2,
+        });
+        if (!backfill) {
+          throw new Error("Expected the channel backfill to start.");
+        }
+        await observer.processBackfill({ backfillId: backfill.backfillId });
+        await observer.processBackfill({ backfillId: backfill.backfillId });
+      }
+
+      const { records } = await memory.getMemoryCatalog();
+      if (evidence === "own") {
+        expect(records).toEqual([
+          expect.objectContaining({
+            source,
+            content,
+            subjectUserIds: [requesterId],
+            assertedByUserId: requesterId,
+            sourceChannelId: channelId,
+            sourceMessageId: ownMessage.id,
+          }),
+        ]);
+      } else {
+        expect(records).toEqual([]);
+        const [status] = await observer.listSources(testGuildId);
+        if (source === "ambient_channel") {
+          expect(status?.pendingMessageCount).toBe(2);
+        } else {
+          expect(status?.latestBackfill?.lastError).toContain("invalid tool call");
+        }
+      }
+      expect(discord.unexpectedRequests).toEqual([]);
+    } finally {
+      await observer.disableSource({
+        guildId: testGuildId,
+        channelId,
+        boundarySnowflake: "120000000000040035",
+      });
+    }
+  },
+);
+
+function preferenceProposal(
+  subjectUserId: string,
+  content: string,
+  sourceMessageId?: string,
+): AssistantMessage["content"] {
+  return [
+    {
+      type: "toolCall",
+      id: "remember-preference",
+      name: "rememberUserPreference",
+      arguments: { subjectUserId, content, ...(sourceMessageId && { sourceMessageId }) },
+    },
+    { type: "toolCall", id: "commit-preference", name: "commitMemoryChanges", arguments: {} },
+  ];
+}
+
 it("enforces caller permissions and resolves live channel metadata for scheduled turns", async () => {
   const channelId = "120000000000000015";
   const acceptedChannel = { name: "old-observatory", topic: "Old observatory topic" };
