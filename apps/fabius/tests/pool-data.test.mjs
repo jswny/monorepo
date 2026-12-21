@@ -5,7 +5,11 @@ import { parseXlsxWorkbook } from "../src/data/xlsx-workbook.ts";
 import { poolSnapshotFromWorkbook, summarizePool } from "../src/data/pool-data.ts";
 import { summarizePoolPickWeeks } from "../src/data/pool-picks.ts";
 import { pickMatchup } from "../src/data/pick-matchup.ts";
-import { getPoolEntry, listPoolEntries } from "../src/data/pool-entries.ts";
+import {
+  getPoolEntry,
+  getPoolTeamAvailability,
+  listPoolEntries,
+} from "../src/data/pool-entries.ts";
 import { resolvePoolResults } from "../src/data/pool-results.ts";
 import { fromPoolTeamName } from "../src/data/team-codes.ts";
 
@@ -307,4 +311,47 @@ test("selected entry inherits completed picks while current pick remains a previ
   snapshot.weeks[2].entries[0].result = "won";
   assert.deepEqual(getPoolEntry(snapshot, "my entry").used_teams, ["NYJ", "CAR", "KC"]);
   assert.equal(getPoolEntry(snapshot, "my entry").current_pick, null);
+});
+
+function entry(display_name, pick, result, buyback = "none") {
+  return { entry_id: display_name.toLowerCase(), display_name, pick, result, buyback };
+}
+
+test("team availability retains buyback pick history and excludes eliminated or unconfirmed entries", () => {
+  const snapshot = {
+    retrieved_at: "2026-10-10T00:00:00Z",
+    weeks: [
+      {
+        week: 1,
+        entries: [
+          entry("Bay", "BUF", "lost"),
+          entry("Cedar", "NYJ", "won"),
+          entry("Delta", "LV", "won"),
+          entry("Elm", "CLE", "lost"),
+          entry("Fir", "TEN", "won"),
+          entry("Grove", "DAL", "won"),
+        ],
+      },
+      {
+        week: 2,
+        entries: [
+          entry("Bay", "KC", "pending", "confirmed"),
+          { ...entry("Cedar", "BAL", "won"), historical_picks: [{ week: 1, team: "NYJ" }] },
+          entry("Delta", "ATL", "lost"),
+          entry("Elm", null, "pending", "uncertain"),
+          entry("Fir", "HOU", "tied"),
+        ],
+      },
+    ],
+  };
+
+  assert.deepEqual(getPoolTeamAvailability(snapshot), {
+    week: 2,
+    uncertain_entries: 1,
+    entries: [
+      { entry_id: "bay", display_name: "Bay", used_teams: ["BUF"], current_pick: "KC" },
+      { entry_id: "cedar", display_name: "Cedar", used_teams: ["NYJ", "BAL"], current_pick: null },
+      { entry_id: "grove", display_name: "Grove", used_teams: ["DAL"], current_pick: null },
+    ],
+  });
 });

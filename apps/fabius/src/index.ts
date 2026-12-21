@@ -15,7 +15,7 @@ import {
 import type { KnownCurrentPick } from "./data/known-picks";
 import { summarizePoolPickWeeks } from "./data/pool-picks";
 import { pickMatchup } from "./data/pick-matchup";
-import { getPoolEntry, listPoolEntries } from "./data/pool-entries";
+import { getPoolEntry, getPoolTeamAvailability, listPoolEntries } from "./data/pool-entries";
 import { resolvePoolResults } from "./data/pool-results";
 import { sourceMayBeStale, sourceStatus } from "./stores/source-status";
 import { parseTeamCode } from "./data/team-codes";
@@ -365,6 +365,33 @@ app.get("/pool/entries", async (c) => {
     });
   } catch {
     return c.json({ error: "Pool entries are unavailable" }, 502);
+  }
+});
+
+app.get("/pool/team-availability", async (c) => {
+  if (!c.env.POOL_WORKBOOK_URL) {
+    return c.json({ error: "Pool data is not configured" }, 503);
+  }
+  try {
+    const [stored, games] = await Promise.all([
+      c.env.POOL_STORE.getByName("primary").getSnapshot(),
+      c.env.GAME_STORE.getByName("nfl-2026").getSnapshot(),
+    ]);
+    if (!stored || !games) {
+      return c.json({ error: "Pool or game data is loading" }, 503);
+    }
+    const resolved = resolvePoolResults(
+      stored.snapshot,
+      games.snapshot.games,
+      finalOutcomes(games.snapshot.games),
+    );
+    return c.json({
+      ...getPoolTeamAvailability(resolved),
+      data_may_be_stale: sourceMayBeStale(stored) || sourceMayBeStale(games),
+    });
+  } catch (error) {
+    logError("Team availability is unavailable", error);
+    return c.json({ error: "Team availability is unavailable" }, 502);
   }
 });
 

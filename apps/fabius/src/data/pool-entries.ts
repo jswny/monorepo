@@ -1,5 +1,6 @@
 import type { NflTeamCode } from "./team-codes";
-import type { BuybackStatus, PoolResult, PoolSnapshot } from "./pool-data";
+import type { BuybackStatus, PoolResult, PoolSnapshot, PoolWeekEntry } from "./pool-data";
+import { defaultPoolModelRules } from "../model/pool-model-rules.ts";
 
 export type PoolEntryOption = {
   entry_id: string;
@@ -15,6 +16,104 @@ export type PoolEntryProfile = PoolEntryOption & {
   latest_buyback: BuybackStatus | null;
   retrieved_at: string;
 };
+
+export type PoolTeamAvailability = {
+  week: number;
+  uncertain_entries: number;
+  entries: Array<{
+    entry_id: string;
+    display_name: string;
+    used_teams: Array<NflTeamCode>;
+    current_pick: NflTeamCode | null;
+  }>;
+};
+
+type PoolEntryParticipation = {
+  status: "certain" | "uncertain" | "out";
+  buybackUnrecorded: boolean;
+};
+
+export function poolEntryParticipation(
+  week: number,
+  current: PoolWeekEntry | undefined,
+  previousResult: PoolResult | undefined,
+  lastRebuyLossWeek: number,
+): PoolEntryParticipation {
+  if (week === 1) {
+    return { status: current ? "certain" : "out", buybackUnrecorded: false };
+  }
+  if (previousResult === "won") {
+    return { status: "certain", buybackUnrecorded: false };
+  }
+
+  const canRebuy = week <= lastRebuyLossWeek + 1;
+  if (previousResult === "lost" || previousResult === "tied") {
+    if (!canRebuy || current?.buyback === "none") {
+      return { status: "out", buybackUnrecorded: false };
+    }
+    const confirmed = current?.buyback === "confirmed";
+    const currentPickImpliesBuyback = current?.buyback === "unrecorded" && Boolean(current.pick);
+    return {
+      status: confirmed || currentPickImpliesBuyback ? "certain" : "uncertain",
+      buybackUnrecorded: !confirmed,
+    };
+  }
+
+  if (!current && (previousResult === undefined || !canRebuy)) {
+    return { status: "out", buybackUnrecorded: false };
+  }
+  // Once buybacks close, a current sheet listing is evidence of participation.
+  const certain = !canRebuy || (previousResult === "pending" && current?.buyback === "confirmed");
+  return { status: certain ? "certain" : "uncertain", buybackUnrecorded: false };
+}
+
+/** List confirmed participants who have yet to lose or tie their latest pick. */
+export function getPoolTeamAvailability(snapshot: PoolSnapshot): PoolTeamAvailability {
+  const latest = snapshot.weeks.at(-1);
+  if (!latest) {
+    throw new Error("Pool snapshot has no weeks");
+  }
+  const previous = snapshot.weeks.find((week) => week.week === latest.week - 1);
+  const currentById = new Map(latest.entries.map((entry) => [entry.entry_id, entry]));
+  const previousById = new Map(previous?.entries.map((entry) => [entry.entry_id, entry]));
+  const entries: PoolTeamAvailability["entries"] = [];
+  let uncertainEntries = 0;
+
+  for (const entryId of new Set([...currentById.keys(), ...previousById.keys()])) {
+    const current = currentById.get(entryId);
+    const prior = previousById.get(entryId);
+    if (current?.result === "lost" || current?.result === "tied") {
+      continue;
+    }
+    const { status } = poolEntryParticipation(
+      latest.week,
+      current,
+      prior?.result,
+      defaultPoolModelRules.last_rebuy_loss_week,
+    );
+    if (status === "uncertain") {
+      uncertainEntries++;
+    }
+    if (status !== "certain") {
+      continue;
+    }
+    const usedTeams = observedPoolPicks(snapshot, entryId)
+      .filter(({ week, result }) => week < latest.week || result === "won")
+      .map(({ team }) => team);
+    entries.push({
+      entry_id: entryId,
+      display_name: current?.display_name ?? prior?.display_name ?? entryId,
+      used_teams: [...new Set(usedTeams)],
+      current_pick: current?.result === "pending" ? current.pick : null,
+    });
+  }
+
+  return {
+    week: latest.week,
+    uncertain_entries: uncertainEntries,
+    entries: entries.sort((a, b) => a.display_name.localeCompare(b.display_name)),
+  };
+}
 
 export function observedPoolPicks(
   snapshot: PoolSnapshot,

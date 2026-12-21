@@ -1,5 +1,5 @@
 import type { GameOutcome, GameRecord } from "../data/game-data.ts";
-import { observedPoolPicks } from "../data/pool-entries.ts";
+import { observedPoolPicks, poolEntryParticipation } from "../data/pool-entries.ts";
 import { poolAwareOwnFuturePickStrategy } from "./ev-pick-policy.ts";
 import type { OwnFuturePickStrategy } from "./ev-pick-policy.ts";
 import { hash } from "./model-random.ts";
@@ -385,40 +385,13 @@ function modelPoolControlledBatchInternal(
     }
     const currentEntry = currentById.get(id);
     const prior = previousById.get(id);
-    let initial_status: Rival["initial_status"] = "out";
-    let initial_buyback_unrecorded = false;
-    if (week === 1) {
-      initial_status = currentEntry ? "certain" : "out";
-    } else if (prior) {
-      const result = resultForPick(prior, week - 1, games, completed);
-      if (result === "won") {
-        initial_status = "certain";
-      } else if (result === "lost" || result === "tied") {
-        if (week <= rules.last_rebuy_loss_week + 1) {
-          initial_status =
-            currentEntry?.buyback === "confirmed" ||
-            (currentEntry?.buyback === "unrecorded" && Boolean(currentEntry.pick))
-              ? "certain"
-              : currentEntry?.buyback === "uncertain" ||
-                  currentEntry?.buyback === "unrecorded" ||
-                  !currentEntry
-                ? "uncertain"
-                : "out";
-          initial_buyback_unrecorded =
-            initial_status !== "out" && currentEntry?.buyback !== "confirmed";
-        }
-      } else if (week > rules.last_rebuy_loss_week + 1) {
-        // After the rebuy window, a listed entry is conservatively treated as active;
-        // an absent entry cannot return through a simulated buyback.
-        initial_status = currentEntry ? "certain" : "out";
-      } else {
-        initial_status = currentEntry?.buyback === "confirmed" ? "certain" : "uncertain";
-      }
-    } else if (currentEntry) {
-      // A current-only entry has no prior result to resolve. Once buybacks close,
-      // its presence is evidence of participation rather than a rebuy decision.
-      initial_status = week > rules.last_rebuy_loss_week + 1 ? "certain" : "uncertain";
-    }
+    const { status: initial_status, buybackUnrecorded: initial_buyback_unrecorded } =
+      poolEntryParticipation(
+        week,
+        currentEntry,
+        prior && resultForPick(prior, week - 1, games, completed),
+        rules.last_rebuy_loss_week,
+      );
     if (initial_status === "out") {
       continue;
     }

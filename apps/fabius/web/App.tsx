@@ -5,7 +5,11 @@ import type { PoolPickStatus, PoolWeekPickSummary } from "../src/data/pool-picks
 import type { PickMatchup } from "../src/data/pick-matchup";
 import type { GameRecord } from "../src/data/game-data";
 import type { KnownCurrentPick } from "../src/data/known-picks";
-import type { PoolEntryOption, PoolEntryProfile } from "../src/data/pool-entries";
+import type {
+  PoolEntryOption,
+  PoolEntryProfile,
+  PoolTeamAvailability,
+} from "../src/data/pool-entries";
 import type { PoolGroupModelResult, PoolModelResult } from "../src/model/pool-model";
 import type { SensitivityReport } from "../src/model/decision-sensitivity";
 import type { SourceStatus } from "../src/stores/source-status";
@@ -205,6 +209,182 @@ function TeamLogo({ code }: { code: NflTeamCode }) {
       loading="lazy"
       decoding="async"
     />
+  );
+}
+
+const availabilityStates = {
+  available: { label: "Available", symbol: "✓" },
+  used: { label: "Used", symbol: "–" },
+  picked: { label: "Pending pick", symbol: "◆" },
+};
+
+function TeamAvailability() {
+  const [availability, setAvailability] = useState<
+    (PoolTeamAvailability & { data_may_be_stale: boolean }) | null
+  >(null);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    async function refresh() {
+      let nextRefresh = 60_000;
+      try {
+        const response = await fetch("/pool/team-availability", { signal: controller.signal });
+        if (response.status === 503) {
+          nextRefresh = 5000;
+        }
+        const result = await readJson<PoolTeamAvailability & { data_may_be_stale: boolean }>(
+          response,
+        );
+        if (!controller.signal.aborted) {
+          setAvailability(result);
+          setError(null);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setError(errorMessage(error));
+        }
+      }
+      if (!controller.signal.aborted) {
+        timer = window.setTimeout(() => void refresh(), nextRefresh);
+      }
+    }
+    void refresh();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  if (!availability) {
+    return (
+      <p className="availability-status" role="status">
+        {error ?? "Loading team availability…"}
+      </p>
+    );
+  }
+
+  const query = filter.trim().toLocaleLowerCase();
+  const matching = availability.entries.filter(({ display_name }) =>
+    display_name.toLocaleLowerCase().includes(query),
+  );
+
+  return (
+    <div className="availability-view">
+      <div className="availability-toolbar">
+        <div>
+          <p className="availability-heading">
+            Week {availability.week} · {availability.entries.length} surviving{" "}
+            {availability.entries.length === 1 ? "entry" : "entries"}
+          </p>
+          <p className="availability-description">Season availability based on recorded picks.</p>
+        </div>
+        {availability.entries.length > 0 && (
+          <label className="availability-search">
+            Filter entries
+            <input
+              type="search"
+              placeholder="Entry name"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          </label>
+        )}
+      </div>
+      {(error || availability.data_may_be_stale) && (
+        <p className="pool-warning" role="status">
+          Showing the last checked availability.
+        </p>
+      )}
+      {availability.uncertain_entries > 0 && (
+        <p className="availability-description">
+          {availability.uncertain_entries}{" "}
+          {availability.uncertain_entries === 1 ? "entry has" : "entries have"} unconfirmed
+          participation and {availability.uncertain_entries === 1 ? "is" : "are"} excluded.
+        </p>
+      )}
+      {matching.length > 0 ? (
+        <>
+          <ul className="availability-legend" aria-label="Team availability legend">
+            {Object.entries(availabilityStates).map(([state, { label, symbol }]) => (
+              <li key={state}>
+                <span className="availability-marker" data-state={state} aria-hidden="true">
+                  {symbol}
+                </span>
+                {label}
+              </li>
+            ))}
+          </ul>
+          <div
+            className="availability-scroll"
+            role="region"
+            aria-label="Team availability grid"
+            tabIndex={0}
+          >
+            <table
+              className="availability-table"
+              aria-label={`Week ${availability.week} surviving entries and team availability`}
+            >
+              <thead>
+                <tr>
+                  <th scope="col">Entry</th>
+                  {NFL_TEAM_CODES.map((code) => (
+                    <th key={code} scope="col" aria-label={teamName(code)} title={teamName(code)}>
+                      <TeamLogo code={code} />
+                      <span>{code}</span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {matching.map((entry) => {
+                  const used = new Set(entry.used_teams);
+                  const available = NFL_TEAM_CODES.filter(
+                    (code) => !used.has(code) && entry.current_pick !== code,
+                  ).length;
+                  return (
+                    <tr key={entry.entry_id}>
+                      <th scope="row">
+                        <strong>{entry.display_name}</strong>
+                        <span>{available} available</span>
+                      </th>
+                      {NFL_TEAM_CODES.map((code) => {
+                        const state = used.has(code)
+                          ? "used"
+                          : entry.current_pick === code
+                            ? "picked"
+                            : "available";
+                        const { label, symbol } = availabilityStates[state];
+                        return (
+                          <td key={code} title={`${teamName(code)} · ${label}`}>
+                            <span
+                              className="availability-marker"
+                              data-state={state}
+                              aria-hidden="true"
+                            >
+                              {symbol}
+                            </span>
+                            <span className="availability-cell-label">{label}</span>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <p className="availability-status" role="status">
+          {availability.entries.length
+            ? "No entries match your filter."
+            : "No surviving entries to show."}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -591,6 +771,7 @@ export default function App() {
   const [pool, setPool] = useState<PoolResponse | null>(null);
   const [poolError, setPoolError] = useState<string | null>(null);
   const [showPoolPicks, setShowPoolPicks] = useState(false);
+  const [showTeamAvailability, setShowTeamAvailability] = useState(false);
   const [poolPicks, setPoolPicks] = useState<PoolPicksResponse | null>(null);
   const [poolPicksError, setPoolPicksError] = useState<string | null>(null);
   const [selectedPickWeek, setSelectedPickWeek] = useState<number | null>(null);
@@ -1439,6 +1620,13 @@ export default function App() {
                 snapshot.
               </p>
             )}
+            <details
+              className="pool-picks-details"
+              onToggle={(event) => setShowTeamAvailability(event.currentTarget.open)}
+            >
+              <summary>Team availability</summary>
+              {showTeamAvailability && <TeamAvailability key={pool.latest_week} />}
+            </details>
             <details className="known-picks-details">
               <summary>
                 Known Week {pool.latest_week} picks not in the sheet

@@ -337,6 +337,170 @@ button {
   outline: 2px solid #317da3;
   outline-offset: 3px;
 }
+.availability-view {
+  margin-top: 15px;
+}
+.availability-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 10px 18px;
+}
+.availability-heading {
+  margin: 0 0 4px;
+  color: #29485a;
+  font-size: 13px;
+  font-weight: 750;
+}
+.availability-description,
+.availability-status {
+  margin: 0;
+  color: #536a77;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.availability-view > .availability-description,
+.availability-status {
+  margin-top: 10px;
+}
+.availability-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #536a77;
+  font-size: 11px;
+  font-weight: 650;
+}
+.availability-search input {
+  width: 138px;
+  padding: 6px 8px;
+  border: 1px solid #ccd9df;
+  border-radius: 5px;
+  background: #fff;
+  color: #29485a;
+}
+.availability-search input:focus-visible,
+.availability-scroll:focus-visible {
+  outline: 2px solid #317da3;
+  outline-offset: 2px;
+}
+.availability-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 12px 0 8px;
+  padding: 0;
+  list-style: none;
+  color: #536a77;
+  font-size: 11px;
+}
+.availability-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.availability-scroll {
+  max-height: min(56vh, 440px);
+  overflow: auto;
+  border: 1px solid #dce4e8;
+  border-radius: 7px;
+}
+.availability-table {
+  width: 100%;
+  min-width: 1030px;
+  table-layout: fixed;
+  border-spacing: 0;
+  text-align: center;
+  font-size: 11px;
+}
+.availability-table thead th {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  padding: 5px 0;
+  border-bottom: 1px solid #dce4e8;
+  background: #f3f7f9;
+  color: #385464;
+  font-size: 9px;
+}
+.availability-table tr > th:first-child {
+  position: sticky;
+  z-index: 1;
+  left: 0;
+  padding: 7px 9px;
+  box-shadow: 1px 0 #dce4e8;
+  text-align: left;
+  font-size: 11px;
+}
+.availability-table thead tr > th:first-child {
+  z-index: 3;
+  width: 150px;
+}
+.availability-table thead .team-logo {
+  width: 21px;
+  height: 21px;
+  margin: 0 auto 2px;
+}
+.availability-table tbody tr {
+  --availability-row: #fff;
+}
+.availability-table tbody tr:nth-child(even) {
+  --availability-row: #f7f9fa;
+}
+.availability-table tbody tr:hover {
+  --availability-row: #edf4f8;
+}
+.availability-table tbody th,
+.availability-table td {
+  border-bottom: 1px solid #ecf0f2;
+  background: var(--availability-row);
+}
+.availability-table td {
+  position: relative;
+}
+.availability-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.availability-table tbody th strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.availability-table tbody th span {
+  display: block;
+  margin-top: 2px;
+  color: #536a77;
+  font-size: 10px;
+  font-weight: 500;
+}
+.availability-marker {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 4px;
+  color: #667985;
+  font-size: 11px;
+  font-weight: 750;
+}
+.availability-marker[data-state="available"] {
+  background: #e6f3eb;
+  color: #1a6845;
+}
+.availability-marker[data-state="picked"] {
+  background: #f9ecd5;
+  color: #8a570e;
+  font-size: 8px;
+}
+.availability-cell-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
 .pool-picks-heading {
   display: flex;
   justify-content: space-between;
@@ -1246,6 +1410,12 @@ button {
   }
   .pool-stats {
     gap: 12px 19px;
+  }
+  .availability-table thead tr > th:first-child {
+    width: 116px;
+  }
+  .availability-search input {
+    font-size: 16px;
   }
   .pool-picks-heading {
     align-items: start;
