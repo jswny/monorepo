@@ -2,6 +2,7 @@ import type { NflTeamCode } from "./team-codes";
 import type { BuybackStatus, PoolResult, PoolSnapshot, PoolWeekEntry } from "./pool-data";
 import { defaultPoolModelRules } from "../model/pool-model-rules.ts";
 import type { RemainingTeamValue } from "../model/future-survival.ts";
+import type { SurvivorPick } from "../model/survivor.ts";
 
 export type PoolEntryOption = {
   entry_id: string;
@@ -35,6 +36,7 @@ export type PoolTeamAvailabilityResponse = PoolTeamAvailability & {
     from_week: number;
     through_week: number;
     forecast_may_be_stale: boolean;
+    by_team: Partial<Record<NflTeamCode, SurvivorPick>>;
     by_entry: Record<string, RemainingTeamValue>;
   } | null;
 };

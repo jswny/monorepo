@@ -218,20 +218,22 @@ const availabilityStates = {
   picked: { label: "Pending pick", symbol: "◆" },
 };
 
-function teamValueColor(value: number, maxValue: number): string {
-  const midpoint = maxValue / 2;
-  const upperHalf = value >= midpoint;
+function availabilityColor(value: number, min: number, max: number): string {
+  if (min === max) {
+    return "var(--availability-neutral)";
+  }
+  const position = (value - min) / (max - min);
+  const upperHalf = position >= 0.5;
   const start = upperHalf ? "mid" : "low";
   const end = upperHalf ? "high" : "mid";
-  const mix = ((value - (upperHalf ? midpoint : 0)) / midpoint) * 100;
-  return `color-mix(in srgb, var(--team-value-${start}), var(--team-value-${end}) ${mix}%)`;
+  const mix = (position - (upperHalf ? 0.5 : 0)) * 200;
+  return `color-mix(in srgb, var(--availability-${start}), var(--availability-${end}) ${mix}%)`;
 }
 
 function TeamAvailability() {
   const [availability, setAvailability] = useState<PoolTeamAvailabilityResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const [showValue, setShowValue] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -272,27 +274,32 @@ function TeamAvailability() {
     );
   }
 
-  const values = showValue ? availability.values : null;
+  const projection = availability.values;
   const forecastWeeks =
-    values &&
-    (values.from_week === values.through_week
-      ? `Week ${values.through_week}`
-      : `Weeks ${values.from_week}–${values.through_week}`);
+    projection &&
+    (projection.from_week === projection.through_week
+      ? `Week ${projection.through_week}`
+      : `Weeks ${projection.from_week}–${projection.through_week}`);
   const query = filter.trim().toLocaleLowerCase();
   const matching = availability.entries.filter(({ display_name }) =>
     display_name.toLocaleLowerCase().includes(query),
   );
-  const maxValue = values
-    ? Object.values(values.by_entry).reduce(
-        (max, entry) => Math.max(max, ...Object.values(entry.team_value)),
-        0.01,
-      )
-    : 1;
-  if (values) {
+  const teamChances = Object.values(projection?.by_team ?? {}).map((pick) => pick.win_probability);
+  const minTeamChance = Math.min(...teamChances);
+  const maxTeamChance = Math.max(...teamChances);
+  const entryValues = Object.values(projection?.by_entry ?? {});
+  const survivalChances = entryValues.map((value) => value.survival_probability);
+  const minSurvival = Math.min(...survivalChances);
+  const maxSurvival = Math.max(...survivalChances);
+  const maxValue = entryValues.reduce(
+    (max, entry) => Math.max(max, ...Object.values(entry.team_value)),
+    0.01,
+  );
+  if (projection) {
     matching.sort(
       (a, b) =>
-        values.by_entry[b.entry_id].survival_probability -
-          values.by_entry[a.entry_id].survival_probability ||
+        projection.by_entry[b.entry_id].survival_probability -
+          projection.by_entry[a.entry_id].survival_probability ||
         a.display_name.localeCompare(b.display_name),
     );
   }
@@ -306,36 +313,21 @@ function TeamAvailability() {
             {availability.entries.length === 1 ? "entry" : "entries"}
           </p>
           <p className="availability-description">
-            {values
-              ? `Elway projection for ${forecastWeeks}, assuming each entry advances this week.`
+            {projection
+              ? `Elway forecasts for ${forecastWeeks}. Survival assumes each entry advances this week.`
               : "Season availability based on recorded picks."}
           </p>
         </div>
         {availability.entries.length > 0 && (
-          <div className="availability-controls">
-            <div className="availability-modes" role="group" aria-label="Grid view">
-              <button type="button" aria-pressed={!values} onClick={() => setShowValue(false)}>
-                Availability
-              </button>
-              <button
-                type="button"
-                aria-pressed={Boolean(values)}
-                disabled={!availability.values}
-                onClick={() => setShowValue(true)}
-              >
-                Team value
-              </button>
-            </div>
-            <label className="availability-search">
-              Filter entries
-              <input
-                type="search"
-                placeholder="Entry name"
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-              />
-            </label>
-          </div>
+          <label className="availability-search">
+            Filter entries
+            <input
+              type="search"
+              placeholder="Entry name"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          </label>
         )}
       </div>
       {(error || availability.data_may_be_stale) && (
@@ -343,16 +335,14 @@ function TeamAvailability() {
           Showing the last checked availability.
         </p>
       )}
-      {values?.forecast_may_be_stale && (
+      {projection?.forecast_may_be_stale && (
         <p className="pool-warning" role="status">
           Showing team values from the last checked Elway forecast.
         </p>
       )}
-      {!availability.values && availability.entries.length > 0 && (
+      {!projection && availability.week < 18 && availability.entries.length > 0 && (
         <p className="availability-description">
-          {availability.week >= 18
-            ? "Team value covers the remaining regular season."
-            : "Team value appears when Elway forecasts cover the remaining weeks."}
+          Team values appear when Elway forecasts cover the remaining weeks.
         </p>
       )}
       {availability.uncertain_entries > 0 && (
@@ -365,16 +355,23 @@ function TeamAvailability() {
       {matching.length > 0 ? (
         <>
           <ul className="availability-legend" aria-label="Team availability legend">
-            {values && (
+            {projection?.by_team && (
               <li>
-                <span className="availability-value-key" aria-hidden="true">
-                  Low <span className="availability-value-scale" /> High
-                </span>
-                Survival lost without the team (percentage points)
+                <span className="availability-team-strength">Header %</span>
+                Best remaining matchup win chance
               </li>
             )}
+            {projection && (
+              <>
+                <li>Cells · Survival lost without the team (percentage points)</li>
+                <li>
+                  <span className="availability-value-scale" aria-hidden="true" />
+                  Low to high within each score
+                </li>
+              </>
+            )}
             {Object.entries(availabilityStates)
-              .filter(([state]) => !values || state !== "available")
+              .filter(([state]) => !projection || state !== "available")
               .map(([state, { label, symbol }]) => (
                 <li key={state}>
                   <span className="availability-marker" data-state={state} aria-hidden="true">
@@ -396,20 +393,42 @@ function TeamAvailability() {
             >
               <thead>
                 <tr>
-                  <th scope="col" aria-sort={values ? "descending" : undefined}>
-                    {values ? "Entry / survival" : "Entry"}
+                  <th scope="col" aria-sort={projection ? "descending" : undefined}>
+                    {projection ? "Entry / survival" : "Entry"}
                   </th>
-                  {NFL_TEAM_CODES.map((code) => (
-                    <th key={code} scope="col" aria-label={teamName(code)} title={teamName(code)}>
-                      <TeamLogo code={code} />
-                      <span>{code}</span>
-                    </th>
-                  ))}
+                  {NFL_TEAM_CODES.map((code) => {
+                    const name = teamName(code);
+                    const best = projection?.by_team?.[code];
+                    const chance = best ? `${(100 * best.win_probability).toFixed(0)}%` : null;
+                    const label = best
+                      ? `${name} · Best matchup: ${chance} win chance in Week ${best.week} against ${teamName(best.opponent)}`
+                      : name;
+                    return (
+                      <th key={code} scope="col" aria-label={label} title={label}>
+                        <TeamLogo code={code} />
+                        <span>{code}</span>
+                        {best && (
+                          <span
+                            className="availability-team-strength"
+                            style={{
+                              backgroundColor: availabilityColor(
+                                best.win_probability,
+                                minTeamChance,
+                                maxTeamChance,
+                              ),
+                            }}
+                          >
+                            {chance}
+                          </span>
+                        )}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
                 {matching.map((entry) => {
-                  const value = values?.by_entry[entry.entry_id];
+                  const value = projection?.by_entry[entry.entry_id];
                   const used = new Set(entry.used_teams);
                   const available = NFL_TEAM_CODES.filter(
                     (code) => !used.has(code) && entry.current_pick !== code,
@@ -419,7 +438,16 @@ function TeamAvailability() {
                       <th scope="row">
                         <strong>{entry.display_name}</strong>
                         {value ? (
-                          <span className="availability-survival">
+                          <span
+                            className="availability-survival"
+                            style={{
+                              backgroundColor: availabilityColor(
+                                value.survival_probability,
+                                minSurvival,
+                                maxSurvival,
+                              ),
+                            }}
+                          >
                             {(100 * value.survival_probability).toFixed(1)}% survival
                           </span>
                         ) : (
@@ -444,7 +472,7 @@ function TeamAvailability() {
                                 style={
                                   points === "0.0"
                                     ? undefined
-                                    : { backgroundColor: teamValueColor(teamValue, maxValue) }
+                                    : { backgroundColor: availabilityColor(teamValue, 0, maxValue) }
                                 }
                                 data-zero={points === "0.0" ? "" : undefined}
                                 aria-hidden="true"

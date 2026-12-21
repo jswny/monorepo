@@ -338,9 +338,10 @@ button {
   outline-offset: 3px;
 }
 .availability-view {
-  --team-value-low: #f6a09a;
-  --team-value-mid: #ffda7b;
-  --team-value-high: #60c589;
+  --availability-low: #f6a09a;
+  --availability-mid: #ffda7b;
+  --availability-high: #60c589;
+  --availability-neutral: #eef2f4;
   margin-top: 15px;
 }
 .availability-toolbar {
@@ -367,38 +368,6 @@ button {
 .availability-status {
   margin-top: 10px;
 }
-.availability-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-}
-.availability-modes {
-  display: inline-flex;
-  padding: 2px;
-  gap: 2px;
-  border: 1px solid #dce4e8;
-  border-radius: 6px;
-  background: #f3f7f9;
-}
-.availability-modes button {
-  padding: 5px 9px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #425d6c;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 650;
-}
-.availability-modes button[aria-pressed="true"] {
-  background: #dcecf6;
-  color: #164870;
-}
-.availability-modes button:disabled {
-  color: #6b7e89;
-  cursor: default;
-}
 .availability-search {
   display: flex;
   align-items: center;
@@ -415,7 +384,6 @@ button {
   background: #fff;
   color: #29485a;
 }
-.availability-modes button:focus-visible,
 .availability-search input:focus-visible,
 .availability-scroll:focus-visible {
   outline: 2px solid #317da3;
@@ -437,14 +405,6 @@ button {
   align-items: center;
   gap: 4px;
 }
-.availability-value-key {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-right: 5px;
-  font-size: 10px;
-  font-weight: 650;
-}
 .availability-value-scale {
   width: 48px;
   height: 9px;
@@ -452,9 +412,9 @@ button {
   border-radius: 2px;
   background: linear-gradient(
     90deg,
-    var(--team-value-low),
-    var(--team-value-mid),
-    var(--team-value-high)
+    var(--availability-low),
+    var(--availability-mid),
+    var(--availability-high)
   );
 }
 .availability-scroll {
@@ -499,6 +459,21 @@ button {
   height: 21px;
   margin: 0 auto 2px;
 }
+.availability-team-strength {
+  display: block;
+  width: fit-content;
+  margin: 3px auto 0;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--availability-neutral);
+  color: #24392d;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+.availability-legend .availability-team-strength {
+  margin: 0 2px 0 0;
+  white-space: nowrap;
+}
 .availability-table tbody tr {
   --availability-row: #fff;
 }
@@ -531,7 +506,10 @@ button {
   font-weight: 500;
 }
 .availability-table tbody th .availability-survival {
-  color: #245a81;
+  width: fit-content;
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: #24392d;
   font-variant-numeric: tabular-nums;
   font-weight: 750;
 }
@@ -566,7 +544,7 @@ button {
   font-weight: 750;
 }
 .availability-value[data-zero] {
-  background: #eef2f4;
+  background: var(--availability-neutral);
   color: #627684;
   font-weight: 500;
 }

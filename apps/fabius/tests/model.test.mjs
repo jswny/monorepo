@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
 import { estimateRemainingTeamValue } from "../src/model/future-survival.ts";
-import { planSurvivorPicks, rankCurrentWeekPicks } from "../src/model/survivor.ts";
+import {
+  bestRemainingPicks,
+  planSurvivorPicks,
+  rankCurrentWeekPicks,
+} from "../src/model/survivor.ts";
 import {
   joinElwayProjections,
   parseElwayProjections,
@@ -63,6 +67,22 @@ test("a remaining team's value depends on the entry's alternatives across weeks"
   assert.equal(withDetroit.team_value.KC ?? 0, 0);
   assert.equal(withoutDetroit.survival_probability, 0.72 * 0.8);
   assert.equal(withoutDetroit.team_value.KC, 0.72 * 0.8 - 0.81 * 0.42);
+});
+
+test("each team gets its best remaining matchup, including games away", () => {
+  const best = bestRemainingPicks([
+    option("w18-buf", 18, "BUF", "MIA", 0.82, 0.18),
+    option("w17-buf", 17, "BUF", "NYJ", 0.8, 0.2),
+    option("w16-buf", 16, "NE", "BUF", 0.18, 0.82),
+    option("w18-det", 18, "DET", "MIN", 0.58, 0.42),
+    option("w17-det", 17, "DET", "CHI", 0.79, 0.21),
+  ]);
+  assert.equal(best.BUF.week, 16);
+  assert.equal(best.BUF.opponent, "NE");
+  assert.equal(best.BUF.win_probability, 0.82);
+  assert.equal(best.DET.week, 17);
+  assert.equal(best.DET.win_probability, 0.79);
+  assert.equal(best.KC, undefined);
 });
 
 test("current-week picks rank by the best full-season route", () => {

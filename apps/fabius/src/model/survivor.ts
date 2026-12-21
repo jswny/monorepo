@@ -45,6 +45,26 @@ function gamePicks(game: SurvivorGame): Array<SurvivorPick> {
   }));
 }
 
+/** Each team can be picked once, so use its best remaining matchup. */
+export function bestRemainingPicks(
+  forecasts: ReadonlyArray<SurvivorGame>,
+): Partial<Record<NflTeamCode, SurvivorPick>> {
+  const best: Partial<Record<NflTeamCode, SurvivorPick>> = {};
+  for (const game of forecasts) {
+    for (const pick of gamePicks(game)) {
+      const previous = best[pick.team];
+      if (
+        !previous ||
+        pick.win_probability > previous.win_probability ||
+        (pick.win_probability === previous.win_probability && pick.week < previous.week)
+      ) {
+        best[pick.team] = pick;
+      }
+    }
+  }
+  return best;
+}
+
 // Minimum-cost assignment: one team per week, each team used at most once.
 function assignWeeks(costs: Array<Array<number>>): Array<number> {
   const rows = costs.length;

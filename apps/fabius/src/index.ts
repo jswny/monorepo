@@ -25,6 +25,7 @@ import { parseTeamCode } from "./data/team-codes";
 import type { NflTeamCode } from "./data/team-codes";
 import { POOL_MODEL_VERSION } from "./model/pool-decision";
 import { estimateRemainingTeamValue } from "./model/future-survival";
+import { bestRemainingPicks } from "./model/survivor";
 import { SENSITIVITY_AUDIT_VERSION } from "./model/decision-sensitivity";
 import { gameAnalysisVersion } from "./stores/analysis-cache";
 import type { StoredForecast } from "./stores/forecast-store";
@@ -399,6 +400,7 @@ function poolTeamAvailabilityValues(
       from_week: fromWeek,
       through_week: throughWeek,
       forecast_may_be_stale: sourceMayBeStale(forecast),
+      by_team: bestRemainingPicks(forecasts),
       by_entry: Object.fromEntries(
         availability.entries.map(({ entry_id, current_pick, used_teams }) => [
           entry_id,
