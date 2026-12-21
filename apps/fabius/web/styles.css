@@ -424,8 +424,9 @@ button {
   border-radius: 7px;
 }
 .availability-table {
+  --availability-entry-width: 150px;
   width: 100%;
-  min-width: 1030px;
+  min-width: calc(var(--availability-entry-width) + var(--availability-team-count) * 28px);
   table-layout: fixed;
   border-spacing: 0;
   text-align: center;
@@ -452,7 +453,7 @@ button {
 }
 .availability-table thead tr > th:first-child {
   z-index: 3;
-  width: 150px;
+  width: var(--availability-entry-width);
 }
 .availability-table thead .team-logo {
   width: 21px;
@@ -1466,8 +1467,8 @@ button {
   .pool-stats {
     gap: 12px 19px;
   }
-  .availability-table thead tr > th:first-child {
-    width: 116px;
+  .availability-table {
+    --availability-entry-width: 116px;
   }
   .availability-search input {
     font-size: 16px;

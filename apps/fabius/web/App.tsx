@@ -276,13 +276,19 @@ function TeamAvailability() {
 
   const projection = availability.values;
   const byTeam = projection?.by_team;
-  const teams = byTeam
-    ? [...NFL_TEAM_CODES].sort(
-        (a, b) =>
-          (byTeam[b]?.win_probability ?? -1) - (byTeam[a]?.win_probability ?? -1) ||
-          a.localeCompare(b),
-      )
-    : NFL_TEAM_CODES;
+  const teams = NFL_TEAM_CODES.filter((code) =>
+    availability.entries.some(({ used_teams }) => !used_teams.includes(code)),
+  );
+  if (byTeam) {
+    teams.sort(
+      (a, b) =>
+        (byTeam[b]?.win_probability ?? -1) - (byTeam[a]?.win_probability ?? -1) ||
+        a.localeCompare(b),
+    );
+  }
+  const gridStyle: CSSProperties & { "--availability-team-count": number } = {
+    "--availability-team-count": teams.length,
+  };
   const forecastWeeks =
     projection &&
     (projection.from_week === projection.through_week
@@ -397,6 +403,7 @@ function TeamAvailability() {
           >
             <table
               className="availability-table"
+              style={gridStyle}
               aria-label={`Week ${availability.week} surviving entries and team availability`}
             >
               <thead>
