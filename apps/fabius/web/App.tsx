@@ -275,6 +275,14 @@ function TeamAvailability() {
   }
 
   const projection = availability.values;
+  const byTeam = projection?.by_team;
+  const teams = byTeam
+    ? [...NFL_TEAM_CODES].sort(
+        (a, b) =>
+          (byTeam[b]?.win_probability ?? -1) - (byTeam[a]?.win_probability ?? -1) ||
+          a.localeCompare(b),
+      )
+    : NFL_TEAM_CODES;
   const forecastWeeks =
     projection &&
     (projection.from_week === projection.through_week
@@ -284,7 +292,7 @@ function TeamAvailability() {
   const matching = availability.entries.filter(({ display_name }) =>
     display_name.toLocaleLowerCase().includes(query),
   );
-  const teamChances = Object.values(projection?.by_team ?? {}).map((pick) => pick.win_probability);
+  const teamChances = Object.values(byTeam ?? {}).map((pick) => pick.win_probability);
   const minTeamChance = Math.min(...teamChances);
   const maxTeamChance = Math.max(...teamChances);
   const entryValues = Object.values(projection?.by_entry ?? {});
@@ -355,7 +363,7 @@ function TeamAvailability() {
       {matching.length > 0 ? (
         <>
           <ul className="availability-legend" aria-label="Team availability legend">
-            {projection?.by_team && (
+            {byTeam && (
               <li>
                 <span className="availability-team-strength">Header %</span>
                 Best remaining matchup win chance
@@ -396,9 +404,9 @@ function TeamAvailability() {
                   <th scope="col" aria-sort={projection ? "descending" : undefined}>
                     {projection ? "Entry / survival" : "Entry"}
                   </th>
-                  {NFL_TEAM_CODES.map((code) => {
+                  {teams.map((code) => {
                     const name = teamName(code);
-                    const best = projection?.by_team?.[code];
+                    const best = byTeam?.[code];
                     const chance = best ? `${(100 * best.win_probability).toFixed(0)}%` : null;
                     const label = best
                       ? `${name} · Best matchup: ${chance} win chance in Week ${best.week} against ${teamName(best.opponent)}`
@@ -454,7 +462,7 @@ function TeamAvailability() {
                           <span>{available} available</span>
                         )}
                       </th>
-                      {NFL_TEAM_CODES.map((code) => {
+                      {teams.map((code) => {
                         const state = used.has(code)
                           ? "used"
                           : entry.current_pick === code
