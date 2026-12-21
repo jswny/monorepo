@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
+import { estimateRemainingTeamValue } from "../src/model/future-survival.ts";
 import { planSurvivorPicks, rankCurrentWeekPicks } from "../src/model/survivor.ts";
 import {
   joinElwayProjections,
@@ -45,6 +46,23 @@ test("survivor planner uses only game probabilities and plans across weeks", () 
 
   const withPriorPick = planSurvivorPicks(games, ["BUF"]);
   assert.ok(withPriorPick.picks.every((pick) => pick.team !== "BUF"));
+});
+
+test("a remaining team's value depends on the entry's alternatives across weeks", () => {
+  const games = [
+    option("w17-buf", 17, "BUF", "NYJ", 0.81, 0.19),
+    option("w17-det", 17, "DET", "CHI", 0.79, 0.21),
+    option("w17-kc", 17, "KC", "LV", 0.72, 0.28),
+    option("w18-buf", 18, "BUF", "MIA", 0.8, 0.2),
+    option("w18-det", 18, "DET", "MIN", 0.58, 0.42),
+    option("w18-kc", 18, "KC", "DEN", 0.62, 0.38),
+  ];
+  const withDetroit = estimateRemainingTeamValue(games, []);
+  const withoutDetroit = estimateRemainingTeamValue(games, ["DET"]);
+  assert.equal(withDetroit.survival_probability, 0.79 * 0.8);
+  assert.equal(withDetroit.team_value.KC ?? 0, 0);
+  assert.equal(withoutDetroit.survival_probability, 0.72 * 0.8);
+  assert.equal(withoutDetroit.team_value.KC, 0.72 * 0.8 - 0.81 * 0.42);
 });
 
 test("current-week picks rank by the best full-season route", () => {

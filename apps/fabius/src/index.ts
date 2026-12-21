@@ -1,6 +1,8 @@
 import { errorMessage, logError } from "./logging";
 import { Hono } from "hono";
 import { finalOutcomes } from "./data/game-data";
+import type { GameSnapshot } from "./data/game-data";
+import { forecastsFromSnapshot } from "./data/elway-projections";
 import {
   historicalOddsCoverage,
   unverifiedHistoricalOddsGameIds,
@@ -16,13 +18,16 @@ import type { KnownCurrentPick } from "./data/known-picks";
 import { summarizePoolPickWeeks } from "./data/pool-picks";
 import { pickMatchup } from "./data/pick-matchup";
 import { getPoolEntry, getPoolTeamAvailability, listPoolEntries } from "./data/pool-entries";
+import type { PoolTeamAvailability, PoolTeamAvailabilityResponse } from "./data/pool-entries";
 import { resolvePoolResults } from "./data/pool-results";
 import { sourceMayBeStale, sourceStatus } from "./stores/source-status";
 import { parseTeamCode } from "./data/team-codes";
 import type { NflTeamCode } from "./data/team-codes";
 import { POOL_MODEL_VERSION } from "./model/pool-decision";
+import { estimateRemainingTeamValue } from "./model/future-survival";
 import { SENSITIVITY_AUDIT_VERSION } from "./model/decision-sensitivity";
 import { gameAnalysisVersion } from "./stores/analysis-cache";
+import type { StoredForecast } from "./stores/forecast-store";
 import { contentVersion } from "./stores/source-version";
 
 export { AnalysisStore } from "./stores/analysis-store";
@@ -368,14 +373,62 @@ app.get("/pool/entries", async (c) => {
   }
 });
 
+function poolTeamAvailabilityValues(
+  availability: PoolTeamAvailability,
+  games: GameSnapshot,
+  forecast: StoredForecast | null,
+): PoolTeamAvailabilityResponse["values"] {
+  const fromWeek = availability.week + 1;
+  const throughWeek = 18;
+  if (!forecast || fromWeek > throughWeek || !availability.entries.length) {
+    return null;
+  }
+
+  try {
+    const inRange = ({ week }: { week: number }) => week >= fromWeek && week <= throughWeek;
+    const remainingGames = games.games.filter(inRange);
+    const forecasts = forecastsFromSnapshot(forecast.snapshot, games.games, games.season).filter(
+      inRange,
+    );
+    const weeks = new Set(forecasts.map(({ week }) => week));
+    if (forecasts.length !== remainingGames.length || weeks.size !== throughWeek - fromWeek + 1) {
+      return null;
+    }
+
+    return {
+      from_week: fromWeek,
+      through_week: throughWeek,
+      forecast_may_be_stale: sourceMayBeStale(forecast),
+      by_entry: Object.fromEntries(
+        availability.entries.map(({ entry_id, current_pick, used_teams }) => [
+          entry_id,
+          estimateRemainingTeamValue(
+            forecasts,
+            current_pick ? [...used_teams, current_pick] : used_teams,
+          ),
+        ]),
+      ),
+    };
+  } catch (error) {
+    logError("Team availability forecasts are unavailable", error);
+    return null;
+  }
+}
+
 app.get("/pool/team-availability", async (c) => {
   if (!c.env.POOL_WORKBOOK_URL) {
     return c.json({ error: "Pool data is not configured" }, 503);
   }
   try {
-    const [stored, games] = await Promise.all([
+    const [stored, games, forecast] = await Promise.all([
       c.env.POOL_STORE.getByName("primary").getSnapshot(),
       c.env.GAME_STORE.getByName("nfl-2026").getSnapshot(),
+      c.env.FORECAST_STORE.getByName("elway-2026")
+        .getSnapshot()
+        .catch((error: unknown) => {
+          logError("Forecast data is unavailable for team availability", error);
+          return null;
+        }),
     ]);
     if (!stored || !games) {
       return c.json({ error: "Pool or game data is loading" }, 503);
@@ -385,10 +438,12 @@ app.get("/pool/team-availability", async (c) => {
       games.snapshot.games,
       finalOutcomes(games.snapshot.games),
     );
+    const availability = getPoolTeamAvailability(resolved);
     return c.json({
-      ...getPoolTeamAvailability(resolved),
+      ...availability,
       data_may_be_stale: sourceMayBeStale(stored) || sourceMayBeStale(games),
-    });
+      values: poolTeamAvailabilityValues(availability, games.snapshot, forecast),
+    } satisfies PoolTeamAvailabilityResponse);
   } catch (error) {
     logError("Team availability is unavailable", error);
     return c.json({ error: "Team availability is unavailable" }, 502);

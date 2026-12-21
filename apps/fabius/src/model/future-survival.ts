@@ -2,6 +2,38 @@ import type { NflTeamCode } from "../data/team-codes.ts";
 import { planSurvivorPicks } from "./survivor.ts";
 import type { SurvivorGame } from "./survivor.ts";
 
+export type RemainingTeamValue = {
+  survival_probability: number;
+  team_value: Partial<Record<NflTeamCode, number>>;
+};
+
+function feasibleSurvivorPlan(
+  forecasts: ReadonlyArray<SurvivorGame>,
+  usedTeams: ReadonlyArray<NflTeamCode>,
+) {
+  try {
+    return planSurvivorPicks(forecasts, usedTeams);
+  } catch {
+    return null;
+  }
+}
+
+/** Measure the survival lost when each team is removed from an entry's options. */
+export function estimateRemainingTeamValue(
+  forecasts: ReadonlyArray<SurvivorGame>,
+  usedTeams: ReadonlyArray<NflTeamCode>,
+): RemainingTeamValue {
+  const plan = feasibleSurvivorPlan(forecasts, usedTeams);
+  const survival = plan?.survival_probability ?? 0;
+  const teamValue: RemainingTeamValue["team_value"] = {};
+  // Removing a team outside this plan leaves an equally good plan available.
+  for (const { team } of plan?.picks ?? []) {
+    const replacement = feasibleSurvivorPlan(forecasts, [...usedTeams, team]);
+    teamValue[team] = Math.max(0, survival - (replacement?.survival_probability ?? 0));
+  }
+  return { survival_probability: survival, team_value: teamValue };
+}
+
 /** Exact fixed-forecast survival continuation under the no-repeat-team rule. */
 export function createFutureSurvivalEstimate(
   forecasts: ReadonlyArray<SurvivorGame>,
@@ -18,15 +50,11 @@ export function createFutureSurvivalEstimate(
     if (cached !== undefined) {
       return cached;
     }
-    let chance: number;
-    try {
-      chance = planSurvivorPicks(
+    const chance =
+      feasibleSurvivorPlan(
         laterGames.get(afterWeek) ?? forecasts.filter((game) => game.week > afterWeek),
         [...usedTeams],
-      ).survival_probability;
-    } catch {
-      chance = 0;
-    }
+      )?.survival_probability ?? 0;
     if (cache.size >= 50_000) {
       cache.clear();
     }

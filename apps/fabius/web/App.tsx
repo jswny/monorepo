@@ -8,7 +8,7 @@ import type { KnownCurrentPick } from "../src/data/known-picks";
 import type {
   PoolEntryOption,
   PoolEntryProfile,
-  PoolTeamAvailability,
+  PoolTeamAvailabilityResponse,
 } from "../src/data/pool-entries";
 import type { PoolGroupModelResult, PoolModelResult } from "../src/model/pool-model";
 import type { SensitivityReport } from "../src/model/decision-sensitivity";
@@ -218,12 +218,20 @@ const availabilityStates = {
   picked: { label: "Pending pick", symbol: "◆" },
 };
 
+function teamValueColor(value: number, maxValue: number): string {
+  const midpoint = maxValue / 2;
+  const upperHalf = value >= midpoint;
+  const start = upperHalf ? "mid" : "low";
+  const end = upperHalf ? "high" : "mid";
+  const mix = ((value - (upperHalf ? midpoint : 0)) / midpoint) * 100;
+  return `color-mix(in srgb, var(--team-value-${start}), var(--team-value-${end}) ${mix}%)`;
+}
+
 function TeamAvailability() {
-  const [availability, setAvailability] = useState<
-    (PoolTeamAvailability & { data_may_be_stale: boolean }) | null
-  >(null);
+  const [availability, setAvailability] = useState<PoolTeamAvailabilityResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [showValue, setShowValue] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -235,9 +243,7 @@ function TeamAvailability() {
         if (response.status === 503) {
           nextRefresh = 5000;
         }
-        const result = await readJson<PoolTeamAvailability & { data_may_be_stale: boolean }>(
-          response,
-        );
+        const result = await readJson<PoolTeamAvailabilityResponse>(response);
         if (!controller.signal.aborted) {
           setAvailability(result);
           setError(null);
@@ -266,10 +272,30 @@ function TeamAvailability() {
     );
   }
 
+  const values = showValue ? availability.values : null;
+  const forecastWeeks =
+    values &&
+    (values.from_week === values.through_week
+      ? `Week ${values.through_week}`
+      : `Weeks ${values.from_week}–${values.through_week}`);
   const query = filter.trim().toLocaleLowerCase();
   const matching = availability.entries.filter(({ display_name }) =>
     display_name.toLocaleLowerCase().includes(query),
   );
+  const maxValue = values
+    ? Object.values(values.by_entry).reduce(
+        (max, entry) => Math.max(max, ...Object.values(entry.team_value)),
+        0.01,
+      )
+    : 1;
+  if (values) {
+    matching.sort(
+      (a, b) =>
+        values.by_entry[b.entry_id].survival_probability -
+          values.by_entry[a.entry_id].survival_probability ||
+        a.display_name.localeCompare(b.display_name),
+    );
+  }
 
   return (
     <div className="availability-view">
@@ -279,23 +305,54 @@ function TeamAvailability() {
             Week {availability.week} · {availability.entries.length} surviving{" "}
             {availability.entries.length === 1 ? "entry" : "entries"}
           </p>
-          <p className="availability-description">Season availability based on recorded picks.</p>
+          <p className="availability-description">
+            {values
+              ? `Elway projection for ${forecastWeeks}, assuming each entry advances this week.`
+              : "Season availability based on recorded picks."}
+          </p>
         </div>
         {availability.entries.length > 0 && (
-          <label className="availability-search">
-            Filter entries
-            <input
-              type="search"
-              placeholder="Entry name"
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-            />
-          </label>
+          <div className="availability-controls">
+            <div className="availability-modes" role="group" aria-label="Grid view">
+              <button type="button" aria-pressed={!values} onClick={() => setShowValue(false)}>
+                Availability
+              </button>
+              <button
+                type="button"
+                aria-pressed={Boolean(values)}
+                disabled={!availability.values}
+                onClick={() => setShowValue(true)}
+              >
+                Team value
+              </button>
+            </div>
+            <label className="availability-search">
+              Filter entries
+              <input
+                type="search"
+                placeholder="Entry name"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            </label>
+          </div>
         )}
       </div>
       {(error || availability.data_may_be_stale) && (
         <p className="pool-warning" role="status">
           Showing the last checked availability.
+        </p>
+      )}
+      {values?.forecast_may_be_stale && (
+        <p className="pool-warning" role="status">
+          Showing team values from the last checked Elway forecast.
+        </p>
+      )}
+      {!availability.values && availability.entries.length > 0 && (
+        <p className="availability-description">
+          {availability.week >= 18
+            ? "Team value covers the remaining regular season."
+            : "Team value appears when Elway forecasts cover the remaining weeks."}
         </p>
       )}
       {availability.uncertain_entries > 0 && (
@@ -308,14 +365,24 @@ function TeamAvailability() {
       {matching.length > 0 ? (
         <>
           <ul className="availability-legend" aria-label="Team availability legend">
-            {Object.entries(availabilityStates).map(([state, { label, symbol }]) => (
-              <li key={state}>
-                <span className="availability-marker" data-state={state} aria-hidden="true">
-                  {symbol}
+            {values && (
+              <li>
+                <span className="availability-value-key" aria-hidden="true">
+                  Low <span className="availability-value-scale" /> High
                 </span>
-                {label}
+                Survival lost without the team (percentage points)
               </li>
-            ))}
+            )}
+            {Object.entries(availabilityStates)
+              .filter(([state]) => !values || state !== "available")
+              .map(([state, { label, symbol }]) => (
+                <li key={state}>
+                  <span className="availability-marker" data-state={state} aria-hidden="true">
+                    {symbol}
+                  </span>
+                  {label}
+                </li>
+              ))}
           </ul>
           <div
             className="availability-scroll"
@@ -329,7 +396,9 @@ function TeamAvailability() {
             >
               <thead>
                 <tr>
-                  <th scope="col">Entry</th>
+                  <th scope="col" aria-sort={values ? "descending" : undefined}>
+                    {values ? "Entry / survival" : "Entry"}
+                  </th>
                   {NFL_TEAM_CODES.map((code) => (
                     <th key={code} scope="col" aria-label={teamName(code)} title={teamName(code)}>
                       <TeamLogo code={code} />
@@ -340,6 +409,7 @@ function TeamAvailability() {
               </thead>
               <tbody>
                 {matching.map((entry) => {
+                  const value = values?.by_entry[entry.entry_id];
                   const used = new Set(entry.used_teams);
                   const available = NFL_TEAM_CODES.filter(
                     (code) => !used.has(code) && entry.current_pick !== code,
@@ -348,7 +418,13 @@ function TeamAvailability() {
                     <tr key={entry.entry_id}>
                       <th scope="row">
                         <strong>{entry.display_name}</strong>
-                        <span>{available} available</span>
+                        {value ? (
+                          <span className="availability-survival">
+                            {(100 * value.survival_probability).toFixed(1)}% survival
+                          </span>
+                        ) : (
+                          <span>{available} available</span>
+                        )}
                       </th>
                       {NFL_TEAM_CODES.map((code) => {
                         const state = used.has(code)
@@ -357,6 +433,28 @@ function TeamAvailability() {
                             ? "picked"
                             : "available";
                         const { label, symbol } = availabilityStates[state];
+                        if (value && state === "available") {
+                          const teamValue = value.team_value[code] ?? 0;
+                          const points = (100 * teamValue).toFixed(1);
+                          const description = `${points} percentage points of survival value`;
+                          return (
+                            <td key={code} title={`${teamName(code)} · ${description}`}>
+                              <span
+                                className="availability-value"
+                                style={
+                                  points === "0.0"
+                                    ? undefined
+                                    : { backgroundColor: teamValueColor(teamValue, maxValue) }
+                                }
+                                data-zero={points === "0.0" ? "" : undefined}
+                                aria-hidden="true"
+                              >
+                                {points === "0.0" ? "0" : points}
+                              </span>
+                              <span className="availability-cell-label">{description}</span>
+                            </td>
+                          );
+                        }
                         return (
                           <td key={code} title={`${teamName(code)} · ${label}`}>
                             <span

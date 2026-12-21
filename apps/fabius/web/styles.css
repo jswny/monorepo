@@ -338,6 +338,9 @@ button {
   outline-offset: 3px;
 }
 .availability-view {
+  --team-value-low: #f6a09a;
+  --team-value-mid: #ffda7b;
+  --team-value-high: #60c589;
   margin-top: 15px;
 }
 .availability-toolbar {
@@ -364,6 +367,38 @@ button {
 .availability-status {
   margin-top: 10px;
 }
+.availability-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.availability-modes {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid #dce4e8;
+  border-radius: 6px;
+  background: #f3f7f9;
+}
+.availability-modes button {
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #425d6c;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+}
+.availability-modes button[aria-pressed="true"] {
+  background: #dcecf6;
+  color: #164870;
+}
+.availability-modes button:disabled {
+  color: #6b7e89;
+  cursor: default;
+}
 .availability-search {
   display: flex;
   align-items: center;
@@ -380,6 +415,7 @@ button {
   background: #fff;
   color: #29485a;
 }
+.availability-modes button:focus-visible,
 .availability-search input:focus-visible,
 .availability-scroll:focus-visible {
   outline: 2px solid #317da3;
@@ -400,6 +436,26 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.availability-value-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 5px;
+  font-size: 10px;
+  font-weight: 650;
+}
+.availability-value-scale {
+  width: 48px;
+  height: 9px;
+  border: 1px solid #0002;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--team-value-low),
+    var(--team-value-mid),
+    var(--team-value-high)
+  );
 }
 .availability-scroll {
   max-height: min(56vh, 440px);
@@ -474,6 +530,11 @@ button {
   font-size: 10px;
   font-weight: 500;
 }
+.availability-table tbody th .availability-survival {
+  color: #245a81;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
 .availability-marker {
   display: inline-grid;
   width: 20px;
@@ -492,6 +553,22 @@ button {
   background: #f9ecd5;
   color: #8a570e;
   font-size: 8px;
+}
+.availability-value {
+  display: grid;
+  min-height: 22px;
+  margin: 0 1px;
+  place-items: center;
+  border-radius: 3px;
+  color: #24392d;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+.availability-value[data-zero] {
+  background: #eef2f4;
+  color: #627684;
+  font-weight: 500;
 }
 .availability-cell-label {
   position: absolute;
