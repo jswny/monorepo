@@ -11,6 +11,7 @@ import type {
   PoolTeamAvailabilityResponse,
 } from "../src/data/pool-entries";
 import type { PoolGroupModelResult, PoolModelResult } from "../src/model/pool-model";
+import type { SurvivorPlan } from "../src/model/survivor";
 import type { SensitivityReport } from "../src/model/decision-sensitivity";
 import type { SourceStatus } from "../src/stores/source-status";
 import { NFL_TEAM_CODES } from "../src/data/team-codes";
@@ -34,7 +35,10 @@ type AnalysisFreshness = {
   };
   historical_odds_coverage: { eligible_games: number; complete_games: number };
 };
-type PoolAnalysisResponse = PoolModelResult & AnalysisFreshness;
+type PoolAnalysisResponse = PoolModelResult &
+  AnalysisFreshness & {
+    survival_paths?: Partial<Record<NflTeamCode, SurvivorPlan>>;
+  };
 type PoolGroupAnalysisResponse = PoolGroupModelResult & AnalysisFreshness;
 
 type PoolResponse = PoolSummary & {
@@ -228,6 +232,36 @@ function availabilityColor(value: number, min: number, max: number): string {
   const end = upperHalf ? "high" : "mid";
   const mix = (position - (upperHalf ? 0.5 : 0)) * 200;
   return `color-mix(in srgb, var(--availability-${start}), var(--availability-${end}) ${mix}%)`;
+}
+
+function ProjectedSurvivalPath({ plan }: { plan: SurvivorPlan }) {
+  const lastWeek = plan.picks.at(-1)?.week;
+  return (
+    <details className="survival-path" open={plan.picks.length <= 4}>
+      <summary>
+        <span>Projected path through Week {lastWeek}</span>
+        <strong>{percent(plan.survival_probability)} survival</strong>
+      </summary>
+      <ol className="survival-path-weeks">
+        {plan.picks.map((pick) => (
+          <li key={pick.week} style={teamStyle(pick.team)}>
+            <div className="survival-path-week">
+              <span>Week {pick.week}</span>
+              <strong>{percent(pick.win_probability)} win</strong>
+            </div>
+            <div className="survival-path-team">
+              <TeamLogo code={pick.team} />
+              <div>
+                <strong>{teamName(pick.team)}</strong>
+                <span>vs. {teamName(pick.opponent)}</span>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p>Best survival path under current forecasts. Picks are reevaluated each week.</p>
+    </details>
+  );
 }
 
 function TeamAvailability() {
@@ -1568,6 +1602,9 @@ export default function App() {
     (candidate) => candidate.team === preferredPick,
   );
   const activeCandidate = chosenCandidate ?? poolRecommendation;
+  const activeSurvivalPath = activeCandidate
+    ? poolModel?.survival_paths?.[activeCandidate.team]
+    : undefined;
   const shouldSkipBuyback = Boolean(poolModel?.own_buyback_assumed && !poolModel.recommended_team);
   const shownPickWeek =
     poolPicks?.weeks.find((item) => item.week === selectedPickWeek) ?? poolPicks?.weeks.at(-1);
@@ -2576,6 +2613,7 @@ export default function App() {
                       .
                     </p>
                   )}
+                  {activeSurvivalPath && <ProjectedSurvivalPath plan={activeSurvivalPath} />}
                   <SensitivityNotice state={sensitivityState} />
                   <p className="pool-outlook-note">
                     {poolModel.entries_considered} entries modeled ·{" "}

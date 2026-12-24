@@ -25,7 +25,8 @@ import { parseTeamCode } from "./data/team-codes";
 import type { NflTeamCode } from "./data/team-codes";
 import { POOL_MODEL_VERSION } from "./model/pool-decision";
 import { estimateRemainingTeamValue } from "./model/future-survival";
-import { bestRemainingPicks } from "./model/survivor";
+import { bestRemainingPicks, planSurvivalAfterPick } from "./model/survivor";
+import type { SurvivorPlan } from "./model/survivor";
 import { SENSITIVITY_AUDIT_VERSION } from "./model/decision-sensitivity";
 import { gameAnalysisVersion } from "./stores/analysis-cache";
 import type { StoredForecast } from "./stores/forecast-store";
@@ -299,8 +300,40 @@ app.get("/pool/analysis", async (c) => {
           [game.home_team, game.away_team].map((team) => [team, pickMatchup(team, game)] as const),
         ),
     );
+    let survivalPaths: Partial<Record<NflTeamCode, SurvivorPlan>> | undefined;
+    if ("selected_entry_id" in analysis.result && analysis.result.week < 18) {
+      try {
+        const resolved = resolvePoolResults(
+          known.pool,
+          games.snapshot.games,
+          finalOutcomes(games.snapshot.games),
+        );
+        const spent =
+          explicitUsed === undefined ? getPoolEntry(resolved, entryId)?.used_teams : usedTeams;
+        const week = analysis.result.week;
+        const laterGames = forecastsFromSnapshot(
+          forecast.snapshot,
+          games.snapshot.games,
+          games.snapshot.season,
+          now,
+        ).filter((game) => game.week > week);
+        const coveredWeeks = new Set(laterGames.map((game) => game.week));
+        if (spent && coveredWeeks.size === 18 - week) {
+          survivalPaths = {};
+          for (const { decision: _decision, ...pick } of analysis.result.candidates) {
+            const plan = planSurvivalAfterPick({ ...pick, week }, laterGames, spent);
+            if (plan) {
+              survivalPaths[pick.team] = plan;
+            }
+          }
+        }
+      } catch (error) {
+        logError("Survival paths are unavailable", error);
+      }
+    }
     return c.json({
       ...analysis.result,
+      survival_paths: survivalPaths,
       known_picks_applied: known.applied,
       current_week_matchups: currentWeekMatchups,
       analysis_calculated_at: analysis.computed_at,

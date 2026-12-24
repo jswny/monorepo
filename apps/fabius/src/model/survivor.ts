@@ -175,6 +175,24 @@ export function planSurvivorPicks(
   };
 }
 
+/** Anchor the best fixed-forecast continuation to the chosen opening pick. */
+export function planSurvivalAfterPick(
+  pick: SurvivorPick,
+  laterGames: ReadonlyArray<SurvivorGame>,
+  usedTeams: ReadonlyArray<NflTeamCode>,
+): SurvivorPlan | null {
+  try {
+    const tail = planSurvivorPicks(laterGames, [...usedTeams, pick.team]);
+    return {
+      next_pick: pick,
+      picks: [pick, ...tail.picks],
+      survival_probability: pick.win_probability * tail.survival_probability,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Rank each eligible pick in the earliest remaining week after optimizing all later picks. */
 export function rankCurrentWeekPicks(
   forecasts: ReadonlyArray<SurvivorGame>,
@@ -199,17 +217,8 @@ export function rankCurrentWeekPicks(
   const laterGames = forecasts.filter((game) => game.week > week);
   return [...choices.values()]
     .map((pick) => {
-      try {
-        const tail = planSurvivorPicks(laterGames, [...usedTeams, pick.team]);
-        const plan = {
-          next_pick: pick,
-          picks: [pick, ...tail.picks],
-          survival_probability: pick.win_probability * tail.survival_probability,
-        };
-        return { pick, plan, survival_probability: plan.survival_probability };
-      } catch {
-        return { pick, plan: null, survival_probability: 0 };
-      }
+      const plan = planSurvivalAfterPick(pick, laterGames, usedTeams);
+      return { pick, plan, survival_probability: plan?.survival_probability ?? 0 };
     })
     .sort(
       (a, b) =>
