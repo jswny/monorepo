@@ -22,6 +22,7 @@ function feasibleSurvivorPlan(
 export function estimateRemainingTeamValue(
   forecasts: ReadonlyArray<SurvivorGame>,
   usedTeams: ReadonlyArray<NflTeamCode>,
+  openingWinProbability = 1,
 ): RemainingTeamValue {
   const plan = feasibleSurvivorPlan(forecasts, usedTeams);
   const survival = plan?.survival_probability ?? 0;
@@ -29,9 +30,10 @@ export function estimateRemainingTeamValue(
   // Removing a team outside this plan leaves an equally good plan available.
   for (const { team } of plan?.picks ?? []) {
     const replacement = feasibleSurvivorPlan(forecasts, [...usedTeams, team]);
-    teamValue[team] = Math.max(0, survival - (replacement?.survival_probability ?? 0));
+    teamValue[team] =
+      Math.max(0, survival - (replacement?.survival_probability ?? 0)) * openingWinProbability;
   }
-  return { survival_probability: survival, team_value: teamValue };
+  return { survival_probability: survival * openingWinProbability, team_value: teamValue };
 }
 
 /** Exact fixed-forecast survival continuation under the no-repeat-team rule. */

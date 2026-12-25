@@ -409,39 +409,74 @@ app.get("/pool/entries", async (c) => {
 
 function poolTeamAvailabilityValues(
   availability: PoolTeamAvailability,
+  pool: PoolSnapshot,
   games: GameSnapshot,
   forecast: StoredForecast | null,
 ): PoolTeamAvailabilityResponse["values"] {
-  const fromWeek = availability.week + 1;
+  const fromWeek = availability.week;
   const throughWeek = 18;
   if (!forecast || fromWeek > throughWeek || !availability.entries.length) {
     return null;
   }
 
   try {
-    const inRange = ({ week }: { week: number }) => week >= fromWeek && week <= throughWeek;
-    const remainingGames = games.games.filter(inRange);
+    const isLaterWeek = ({ week }: { week: number }) => week > fromWeek && week <= throughWeek;
+    const remainingGames = games.games.filter(isLaterWeek);
     const forecasts = forecastsFromSnapshot(forecast.snapshot, games.games, games.season).filter(
-      inRange,
+      ({ week }) => week >= fromWeek && week <= throughWeek,
     );
-    const weeks = new Set(forecasts.map(({ week }) => week));
-    if (forecasts.length !== remainingGames.length || weeks.size !== throughWeek - fromWeek + 1) {
+    const laterForecasts = forecasts.filter(isLaterWeek);
+    const laterWeeks = new Set(laterForecasts.map(({ week }) => week));
+    if (
+      laterForecasts.length !== remainingGames.length ||
+      laterWeeks.size !== throughWeek - fromWeek
+    ) {
       return null;
     }
 
+    const openThisWeek = forecasts.some(({ week }) => week === fromWeek);
+    const winners = new Set(
+      pool.weeks
+        .at(-1)
+        ?.entries.filter(({ result }) => result === "won")
+        .map(({ entry_id }) => entry_id),
+    );
+    // A recorded pick stays assigned after kickoff and uses its saved pregame chance until final.
+    const currentWinChances = new Map(
+      forecast.snapshot.projections
+        .filter(({ week }) => week === fromWeek)
+        .flatMap(
+          ({ home, away, homeWin, awayWin }) =>
+            [
+              [home, homeWin],
+              [away, awayWin],
+            ] as const,
+        ),
+    );
     return {
       from_week: fromWeek,
       through_week: throughWeek,
       forecast_may_be_stale: sourceMayBeStale(forecast),
       by_team: bestRemainingPicks(forecasts),
       by_entry: Object.fromEntries(
-        availability.entries.map(({ entry_id, current_pick, used_teams }) => [
-          entry_id,
-          estimateRemainingTeamValue(
-            forecasts,
-            current_pick ? [...used_teams, current_pick] : used_teams,
-          ),
-        ]),
+        availability.entries.map(({ entry_id, current_pick, used_teams }) => {
+          if (current_pick) {
+            const chance = currentWinChances.get(current_pick);
+            return [
+              entry_id,
+              chance === undefined
+                ? null
+                : estimateRemainingTeamValue(laterForecasts, [...used_teams, current_pick], chance),
+            ];
+          }
+          if (winners.has(entry_id)) {
+            return [entry_id, estimateRemainingTeamValue(laterForecasts, used_teams)];
+          }
+          return [
+            entry_id,
+            openThisWeek ? estimateRemainingTeamValue(forecasts, used_teams) : null,
+          ];
+        }),
       ),
     };
   } catch (error) {
@@ -477,7 +512,7 @@ app.get("/pool/team-availability", async (c) => {
     return c.json({
       ...availability,
       data_may_be_stale: sourceMayBeStale(stored) || sourceMayBeStale(games),
-      values: poolTeamAvailabilityValues(availability, games.snapshot, forecast),
+      values: poolTeamAvailabilityValues(availability, resolved, games.snapshot, forecast),
     } satisfies PoolTeamAvailabilityResponse);
   } catch (error) {
     logError("Team availability is unavailable", error);

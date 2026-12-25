@@ -335,7 +335,7 @@ function TeamAvailability() {
   const teamChances = Object.values(byTeam ?? {}).map((pick) => pick.win_probability);
   const minTeamChance = Math.min(...teamChances);
   const maxTeamChance = Math.max(...teamChances);
-  const entryValues = Object.values(projection?.by_entry ?? {});
+  const entryValues = Object.values(projection?.by_entry ?? {}).filter((value) => value !== null);
   const survivalChances = entryValues.map((value) => value.survival_probability);
   const minSurvival = Math.min(...survivalChances);
   const maxSurvival = Math.max(...survivalChances);
@@ -346,8 +346,8 @@ function TeamAvailability() {
   if (projection) {
     matching.sort(
       (a, b) =>
-        projection.by_entry[b.entry_id].survival_probability -
-          projection.by_entry[a.entry_id].survival_probability ||
+        (projection.by_entry[b.entry_id]?.survival_probability ?? -1) -
+          (projection.by_entry[a.entry_id]?.survival_probability ?? -1) ||
         a.display_name.localeCompare(b.display_name),
     );
   }
@@ -362,7 +362,7 @@ function TeamAvailability() {
           </p>
           <p className="availability-description">
             {projection
-              ? `Elway forecasts for ${forecastWeeks}. Survival assumes each entry advances this week.`
+              ? `Elway forecasts for ${forecastWeeks}. Best survival chance with recorded picks fixed.`
               : "Season availability based on recorded picks."}
           </p>
         </div>
@@ -388,7 +388,7 @@ function TeamAvailability() {
           Showing team values from the last checked Elway forecast.
         </p>
       )}
-      {!projection && availability.week < 18 && availability.entries.length > 0 && (
+      {!projection && availability.week <= 18 && availability.entries.length > 0 && (
         <p className="availability-description">
           Team values appear when Elway forecasts cover the remaining weeks.
         </p>
@@ -500,7 +500,9 @@ function TeamAvailability() {
                             {(100 * value.survival_probability).toFixed(1)}% survival
                           </span>
                         ) : (
-                          <span>{available} available</span>
+                          <span>
+                            {projection ? "Survival unavailable" : `${available} available`}
+                          </span>
                         )}
                       </th>
                       {teams.map((code) => {

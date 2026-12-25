@@ -37,7 +37,7 @@ export type PoolTeamAvailabilityResponse = PoolTeamAvailability & {
     through_week: number;
     forecast_may_be_stale: boolean;
     by_team: Partial<Record<NflTeamCode, SurvivorPick>>;
-    by_entry: Record<string, RemainingTeamValue>;
+    by_entry: Record<string, RemainingTeamValue | null>;
   } | null;
 };
 
